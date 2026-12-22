@@ -61,6 +61,9 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float dbg = u.p6.z;
     float3 cam = u.camPosTime.xyz;
     float3 toCam = cam - wp;
+    float camSurf = waterSurfaceElevation(cam.xz, t, tide, u.p2.x, heightTex, sampClamp, swashTex);
+    bool camUnder = (u.camFwd.w < 0.5) && (cam.y < camSurf - 0.003);
+    (void)toCam;
     float dist = length(toCam);
     float3 V = toCam / max(dist, 1e-4);
     float2 uvS = i.pos.xy * u.p0.zw;
@@ -214,6 +217,44 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         foamCol *= 0.92 + 0.12 * bubbles;
         foamCol = lerp(foamCol, foamCol * float3(0.92, 0.84, 0.72), sedTint * 0.35);
         col = lerp(col, foamCol, foam);
+    }
+
+    // ---- camera underwater: shade the water surface from below (Snell window + total internal reflection)
+    if (camUnder) {
+        float3 I = normalize(wp - cam);
+        float cosI = saturate(dot(I, N));
+        float eta = 1.333;
+        float sin2 = eta * eta * (1.0 - cosI * cosI);
+        float3 skyAmbU = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
+        float3 uwFog = underwaterAmbient(I, sunRad, skyAmbU * 0.5);
+        float3 underCol;
+        if (sin2 < 1.0) {
+            float cosT = sqrt(1.0 - sin2);
+            float3 T = normalize(eta * I + (cosT - eta * cosI) * N);
+            float3 skyT = sampleSky(skyTex, sampSky, T);
+            float cosSun = saturate(dot(T, L));
+            float disc = smoothstep(0.9988, 0.9997, cosSun);
+            skyT += sunRad * (disc * 16.0 + pow(cosSun, 140.0) * 0.9) * 0.7;
+            float Fu = FresnelSchlick(cosI, 0.02);
+            underCol = skyT * (1.0 - Fu) + uwFog * Fu;
+        } else {
+            // total internal reflection: mirror of the underwater column / caustic glow
+            float3 R = reflect(I, N);
+            underCol = underwaterAmbient(R, sunRad, skyAmbU * 0.5) * 1.35;
+            underCol += sunRad * float3(0.05, 0.15, 0.14) * pow(saturate(dot(R, -L)), 10.0) * 0.6;
+            float cc = dot(uwCausticLight(wp.xz + float2(N.x, N.z) * 0.6, t), float3(0.33, 0.34, 0.33));
+            underCol *= 0.85 + 0.35 * cc;
+        }
+        if (foam > 0.001) {
+            float3 foamU = float3(0.52, 0.66, 0.67) * (sunRad * 0.20 + skyAmbU * 0.85);
+            underCol = lerp(underCol, foamU, foam * 0.70);
+        }
+        float dCam = length(wp - cam);
+        float3 trU = exp(-UW_SIGMA * dCam);
+        underCol = underCol * trU + uwFog * (1.0 - trU);
+        // rippled crest glints where the refracted cone points toward the sun
+        underCol += sunRad * float3(0.10, 0.22, 0.20) * pow(saturate(dot(I, N)), 28.0) * 0.12;
+        return float4(underCol, 1.0);
     }
 
     float3 vdir = normalize(wp - cam);

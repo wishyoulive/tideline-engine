@@ -194,6 +194,17 @@ static LRESULT CALLBACK tlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         if(in && in->focused) in->wheel += (float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA;
         return 0;
 
+    case WM_MOUSEMOVE:
+        if(in){
+            int mx = (int)(short)LOWORD(lp);
+            int my = (int)(short)HIWORD(lp);
+            if(mx < 0) mx = 0;
+            if(my < 0) my = 0;
+            in->mouseX = mx; in->mouseY = my;
+            in->mouseHasPos = true;
+        }
+        return 0;
+
     case WM_LBUTTONDOWN:
         if(in){ if(!in->lButton) in->keyPressed[VK_LBUTTON] = true; in->lButton = true; }
         return 0;
@@ -501,6 +512,18 @@ void windowInjectMouseDelta(Window* w, int dx, int dy){
     if(!w || !w->in) return;
     w->in->mouseDX += dx;
     w->in->mouseDY += dy;
+}
+
+void windowInjectMouseMove(Window* w, int x, int y){
+    if(!w || !w->hwnd) return;
+    if(x < 0) x = 0;
+    if(y < 0) y = 0;
+    SendMessageW(w->hwnd, WM_MOUSEMOVE, 0, MAKELPARAM((short)x, (short)y));
+}
+
+void windowInjectMouseButton(Window* w, bool down){
+    if(!w || !w->hwnd) return;
+    SendMessageW(w->hwnd, down ? WM_LBUTTONDOWN : WM_LBUTTONUP, MK_LBUTTON, MAKELPARAM(0, 0));
 }
 
 const char* windowSurfaceExtensionName(){

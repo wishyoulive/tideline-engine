@@ -1,4 +1,5 @@
-// Particle rendering: sub-pixel energy-conserving dust specks, saltating sand, sunlit surf mist.
+// Particle rendering: saltating sand grains (types 0/1) and water spray/splash droplets (types 2/3).
+// Sub-pixel energy conservation for grains; small lit droplets for spray (no floating soft puffs).
 #include "common.slang"
 
 [[vk::binding(2, 0)]] Texture2D<float4> skyTex;
@@ -31,35 +32,34 @@ PSOut particles_vs_main(uint vid : SV_VertexID) {
     float tanH = max(u.camRight.w, 0.05);
     // projected radius in pixels of the true particle radius
     float pxRadius = worldSize * 0.5 / (dist * tanH) * resY * 0.5;
-    float minPx = (type > 1.5) ? 1.4 : 1.15;
+    float minPx = (type > 1.5) ? 1.15 : 0.95;
     float renderPx = max(pxRadius, minPx);
-    // energy conservation for sub-pixel motes: spread energy over at least min pixel footprint
     float energy = clamp((pxRadius * pxRadius) / (renderPx * renderPx), 0.02, 1.0);
-    // billboard world half-size so the quad covers renderPx pixels
     float halfW = renderPx * dist * tanH * 2.0 / resY;
     float3 wpv = wp + (u.camRight.xyz * c.x + u.camUp.xyz * c.y) * halfW;
     o.pos = worldToClip(wpv);
     o.uv = c;
-    // lighting: forward-scattered sunlight (dust glowing toward the sun) + cool sky ambient
+
     float3 L = u.sunDir.xyz;
-    float cosViewSun = saturate(dot(V, L));
+    float cosViewSun = saturate(dot(-V, L));   // forward scattering toward the sun
     float3 sunRad = u.sunColor.rgb * u.sunDir.w;
-    float phase = pow(cosViewSun, 5.0);
-    float seed = hashUf(pi * 2654435761u);
-    float glint = pow(hashUf(pi * 747796405u + 7u), 6.0);
+    float phase = pow(cosViewSun, 8.0);
+    float seed = hashUf(pi * 2654435761u + 17u);
+    float glint = pow(hashUf(pi * 747796405u + 7u), 8.0);
     float3 skyAmb = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
     float3 col;
-    if (type < 0.5) {
-        // dust / salt: strongly forward scattering, warm glints when backlit
-        float ph2 = pow(cosViewSun, 12.0);
-        col = sunRad * (0.0015 + 0.85 * ph2 * (0.20 + 0.9 * glint)) + skyAmb * 0.025;
-        col *= 0.45 + 1.2 * seed;
-    } else if (type < 1.5) {
-        // saltating sand grains: warm lit specks, less forward scattering
-        col = sunRad * (0.004 + 0.16 * phase) * float3(1.0, 0.82, 0.62) + skyAmb * 0.025;
+    if (type < 1.5) {
+        // Solid sand grains: warm diffuse-lit specks with occasional quartz glints.
+        col = sunRad * (0.0035 + 0.10 * phase) * float3(1.0, 0.80, 0.58) * (0.5 + 0.7 * seed)
+            + skyAmb * 0.028 * float3(1.0, 0.86, 0.70);
+        col += sunRad * glint * 0.25 * step(0.86, seed);
     } else {
-        // surf mist/spray: bright white droplets, forward lit
-        col = sunRad * (0.06 + 0.55 * phase) * float3(0.95, 0.97, 1.0) + skyAmb * 0.20;
+        // Water droplets: white-ish forward-scattered glints, small; not self-lit smoke.
+        float3 dropCol = float3(0.90, 0.95, 1.0);
+        col = sunRad * dropCol * (0.025 + 0.75 * phase + 0.35 * glint * (0.4 + 0.6 * cosViewSun))
+            + skyAmb * dropCol * 0.22;
+        // underwater view: droplets mostly dissolve into the water tint
+        col *= 0.8 + 0.2 * seed;
     }
     o.col = float4(col, 1.0);
     o.misc = float2(type, energy);
@@ -74,15 +74,14 @@ float4 particles_fs_main(PSOut i) : SV_Target {
     float energy = i.misc.y;
     float mask;
     if (type > 1.5) {
-        // soft mist puff with noisy breakup
-        float n = vnoise2(i.uv * 2.3 + float2(float(i.pos.x) * 0.013, float(i.pos.y) * 0.017), 901u);
-        mask = smoothstep(1.0, 0.15, r2) * (0.45 + 0.65 * n);
-        mask *= 0.30;
+        // crisp droplet disc with a soft anti-aliased rim
+        mask = smoothstep(1.0, 0.55, r2) * 0.75;
+        // tiny specular highlight in upper-left of the droplet
+        float hl = smoothstep(0.22, 0.0, dot(i.uv - float2(-0.28, 0.32), i.uv - float2(-0.28, 0.32)));
+        mask += hl * 0.35;
     } else {
-        // hard little grain with soft edge (anti-aliased dot)
-        mask = smoothstep(1.0, 0.35, r2);
-        mask *= (type < 0.5) ? 0.22 : 0.20;
+        mask = smoothstep(1.0, 0.30, r2) * 0.85;
     }
     float3 col = i.col.rgb * mask * energy;
-    return float4(col, mask * energy);
+    return float4(col, saturate(mask * energy));
 }

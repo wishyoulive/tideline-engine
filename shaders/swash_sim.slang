@@ -28,9 +28,10 @@
 //   u[6]=(inflowAmp2,inflowPeriod2,inflowPhase,minDepth)
 //   u[7]=(sedimentErode,sedimentDeposit,maxSpeed,pad)
 //   u[8]=(turbCs,turbDamp,shieldsCrit,settling) u[9]=(windDrag,windSpeed,windAngle,pad)
+//   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,pad)
 
 struct SwashUB {
-    float4 u[10];
+    float4 u[12];
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SwashUB> ub;
@@ -349,6 +350,13 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float windDrag = max(ub.u[9].x, 0.0);
     float windSpeed = ub.u[9].y;
     float windAngle = ub.u[9].z;
+    float playerX = ub.u[10].x;
+    float playerZ = ub.u[10].y;
+    float playerRad = max(ub.u[10].z, 0.05);
+    float wadeStrength = ub.u[10].w;
+    float playerVX = ub.u[11].x;
+    float playerVZ = ub.u[11].y;
+    float footImpulse = ub.u[11].z;
 
     if (!(dt > 0.0) || !(cell > 0.0) || !(g > 0.0)) return;
 
@@ -563,6 +571,43 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     foam = clamp(safeVal(foam), 0.0, foamMax);
     foam *= exp(-foamDecay * dt);
     strandNew = clamp(safeVal(strandNew) * exp(-foamDecay * 0.25 * dt), 0.0, 2.0);
+
+    // ---- live player wading coupling: moving body drag/entrainment + footstep pressure pulse ----
+    // Guarded so wadeStrength == 0 (headless --shot / non-walking) changes nothing bit-wise.
+    if (wadeStrength > 0.0 && h > minDepth) {
+        float cxp = x0 + (float(i) + 0.5) * cell;
+        float czp = z0 + (float(j) + 0.5) * cell;
+        float2 relP = float2(cxp - playerX, czp - playerZ);
+        float d2p = dot(relP, relP);
+        float R = playerRad;
+        float R2 = R * R;
+        if (d2p < R2 * 10.0) {
+            float rr = sqrt(max(d2p, 1e-8));
+            float2 radDir = d2p > 1e-10 ? relP / rr : float2(0.0, 0.0);
+            float inside = saturate(1.0 - rr / R);
+            float falloff = exp(-d2p / max(R2, 1e-4));
+            float2 pvel = float2(playerVX, playerVZ);
+            float pspeed = length(pvel);
+            float2 ucur = float2(qx, qy) / max(h, 1e-4);
+            float2 accel = (pvel - ucur) * (inside * 2.6 + falloff * 0.7);
+            float ahead = saturate(dot(radDir, pvel) / max(pspeed, 0.05));
+            accel += radDir * ahead * pspeed * falloff * 1.1;
+            qx += h * accel.x * dt;
+            qy += h * accel.y * dt;
+            float dragB = 1.0 / (1.0 + dt * (inside * 6.0 + falloff * 1.2));
+            qx *= dragB; qy *= dragB;
+            if (footImpulse > 0.0 && ub.u[0].z < 0.5) {
+                float rs = rr / 0.55;
+                float bump = exp(-rs * rs * 2.2) - 0.32 * exp(-pow((rs - 1.15) / 0.32, 2.0));
+                float amp = 0.016 * (0.35 + 0.65 * saturate(h / 0.12));
+                h += footImpulse * amp * bump;
+                if (h < 0.0) h = 0.0;
+                float cwave = sqrt(g * max(h, 1e-3));
+                qx += radDir.x * footImpulse * 0.020 * bump * cwave;
+                qy += radDir.y * footImpulse * 0.020 * bump * cwave;
+            }
+        }
+    }
 
     // final sanitisation and write
     h = (h == h && abs(h) < 1e6) ? max(h, 0.0) : 0.0;

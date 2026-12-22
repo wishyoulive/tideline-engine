@@ -8,6 +8,7 @@
 #include "render/renderer.h"
 #include "ui/ui.h"
 #include "ui/console.h"
+#include "ui/settings.h"
 #include "world/world.h"
 
 #include <algorithm>
@@ -164,7 +165,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     st.dir = opt.selftestDir;
     if(st.active){
         ensureDirRec(st.dir);
-        if(opt.maxFrames == 0) opt.maxFrames = 260;
+        if(opt.maxFrames == 0) opt.maxFrames = 420;
         if(opt.fixedDt <= 0.0) opt.fixedDt = 1.0 / 60.0;
     }
     if(!opt.shotDir.empty()) ensureDirRec(opt.shotDir);
@@ -187,6 +188,9 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         P.set("render.fov", pre.fovDeg, false);
     };
     applyPreset(presetIdx);
+    if(opt.camOverride){
+        cam.pos = opt.camPos; cam.yawDeg = opt.camYaw; cam.pitchDeg = opt.camPitch;
+    }
 
     InputState in;
     WindowDesc wd;
@@ -195,11 +199,24 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     Window* win = windowCreate(wd, &in);
     if(!win){ fprintf(stderr, "[tideline] failed to create window\n"); return 2; }
 
-    // Resolve initial client size (physical pixels).
+    // Resolve initial client size (physical pixels). windowCreate clamps huge requests to the
+    // desktop work area; if the user explicitly asked for a large canvas (e.g. --width 3840
+    // --height 2160) force the real client size so the swapchain and shaders run at 4K.
     int initW = opt.width, initH = opt.height;
     {
         int cw = 0, ch = 0;
-        if(windowClientSize(win, cw, ch) && cw >= 32 && ch >= 32){ initW = cw; initH = ch; }
+        windowClientSize(win, cw, ch);
+        bool wantLarge = (opt.width >= 2560 || opt.height >= 1440) && opt.width <= 7680 && opt.height <= 4320;
+        if(wantLarge && (cw != opt.width || ch != opt.height)){
+            windowResizeClient(win, opt.width, opt.height);
+            windowPumpMessages(win);
+            in.resized = false;
+            windowClientSize(win, cw, ch);
+            SetWindowPos((HWND)windowNativeHandle(win), nullptr, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            fprintf(stderr, "[tideline] forced client size %dx%d for requested %dx%d\n", cw, ch, opt.width, opt.height);
+        }
+        if(cw >= 32 && ch >= 32){ initW = cw; initH = ch; }
+        in.clientW = initW; in.clientH = initH;
     }
 
     Gpu gpu;
@@ -242,7 +259,10 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     Console console;
     CameraCtl ctl;
     ctl.resetFromParams(P);
-    consoleAppend(console, "Tideline Engine ready.  ~ console   F12 screenshot   F walk   Esc release/quit",
+    SettingsGui gui;
+    double stepAccum = 0.0;
+    bool stepFoot = false;
+    consoleAppend(console, "Tideline Engine ready.  F1 settings   ~ console   F12 screenshot   F walk   Esc release/quit",
                   consoleCols(ui));
 
     // --exec commands before sim init (same order as headless --shot).
@@ -316,6 +336,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         hud.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
         hud.status = console.status.empty() ? nullptr : console.status.c_str();
         drawHud(ui, hud);
+        if(gui.open) settingsDraw(ui, gui);
         ui.dirty = true;
     };
 
@@ -360,12 +381,25 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(f == 120) windowResizeClient(win, 1024, 600);
             if(f == 132){ st.presentedBeforeMin = framesPresented; windowMinimize(win, true); }
             if(f == 144) windowMinimize(win, false);
-            if(f == 168) key(0xC0, true);           // reopen console for fps + quit
-            if(f == 169) key(0xC0, false);
-            if(f == 172) chars("fps");
-            if(f == 174) windowInjectChar(win, 13);
-            if(f == 177) chars("quit");
-            if(f == 179) windowInjectChar(win, 13);
+            if(f == 161) key(VK_F1, true);
+            if(f == 163){ key(VK_F1, false); windowInjectMouseMove(win, 250, 77); windowInjectMouseButton(win, true); }
+            if(f == 164) windowInjectMouseButton(win, false);
+            if(f == 165) key(VK_F12, true);
+            if(f == 166) key(VK_F12, false);
+            if(f == 170) key(VK_F1, true);
+            if(f == 172) key(VK_F1, false);
+            if(f == 176) key('F', true);
+            if(f == 177) key('F', false);
+            if(f == 178) key('W', true);
+            if(f == 238) key('W', false);
+            if(f == 240) key(VK_F12, true);         // scene with footprints after walking
+            if(f == 241) key(VK_F12, false);
+            if(f == 246) key(0xC0, true);           // reopen console for fps + quit
+            if(f == 248) key(0xC0, false);
+            if(f == 252) chars("fps");
+            if(f == 254) windowInjectChar(win, 13);
+            if(f == 258) chars("quit");
+            if(f == 260) windowInjectChar(win, 13);
         }
 
         if(in.quitRequested) break;
@@ -400,8 +434,19 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             : std::min(std::max(dtReal, 1.0 / 240.0), (double)P.getf("sim.maxDt", 0.0333333)) * P.getf("sim.timeScale", 1.0));
         if(dtSim < 0.0f) dtSim = 0.0f;
 
-        // ---------------- input: console / camera ----------------
-        if(in.keyPressed[0xC0]){   // `~`
+        // ---------------- input: settings GUI / console / camera ----------------
+        if(in.keyPressed[VK_F1]){
+            if(gui.open){
+                settingsOpen(gui, false, in);
+                in.clearAll();
+            } else {
+                if(console.open) consoleOpen(console, false, in);
+                windowSetMouseCaptured(win, false);
+                settingsOpen(gui, true, in);
+                in.clearAll();
+            }
+        }
+        if(!gui.open && in.keyPressed[0xC0]){   // `~`
             bool opening = !console.open;
             consoleOpen(console, opening, in);
             if(opening){
@@ -412,7 +457,17 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
 
         if(in.keyPressed[VK_F12]) pendingShot = nextShotPath();
 
-        if(console.open){
+        float footImp = 0.0f;
+        if(gui.open){
+            if(in.keyPressed[VK_ESCAPE]){ settingsOpen(gui, false, in); in.clearAll(); }
+            else {
+                bool gch = settingsUpdate(gui, in, ui, dtReal);
+                if(gch){ renderer.skyDirty = true; }
+                if(gui.requestScreenshot){ pendingShot = nextShotPath(); gui.requestScreenshot = false; }
+                if(gui.requestQuit){ in.quitRequested = true; gui.requestQuit = false; }
+            }
+            consoleTick(console, dtReal);
+        } else if(console.open){
             std::string submitted;
             ConsoleAction act;
             if(consoleEdit(console, in, dtReal, consoleCols(ui), submitted)){
@@ -437,12 +492,44 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 }
             }
             ctl.update(in, dtSim, world, cam, P);
+            if(ctl.walkMode){
+                float hs = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
+                if(hs > 0.35f && dtSim > 0.0f){
+                    stepAccum += (double)hs * (double)dtSim;
+                    if(stepAccum >= 0.68){ stepAccum = 0.0; stepFoot = !stepFoot; footImp = 1.0f; }
+                } else stepAccum = 0.0;
+            }
             if(opt.captureOnClick && !in.mouseCaptured && in.lButton && in.focused){
                 windowSetMouseCaptured(win, true);
                 in.clearAll();
             }
         }
         if(in.quitRequested) break;
+
+        // Player interaction state (feet world position/velocity/footstep impulse) for pickups,
+        // wading wakes, splash particles and sand footprints. Zero while UI panels are open.
+        {
+            V3 feet = cam.pos;
+            V3 pvel{0.0f, 0.0f, 0.0f};
+            feet.y = world.heightAt(cam.pos.x, cam.pos.z);
+            float fi = 0.0f;
+            if(ctl.walkMode && !gui.open && !console.open){
+                float yawR = radians(cam.yawDeg);
+                float lat = stepFoot ? 0.15f : -0.15f;
+                feet.x += std::cos(yawR) * lat; feet.z += std::sin(yawR) * lat;
+                pvel = V3{ctl.vel.x, 0.0f, ctl.vel.z};
+                fi = footImp;
+            }
+            renderer.setPlayerInteraction(feet, pvel, fi);
+            if(fi > 0.0f && ctl.walkMode){
+                float ground = world.heightAt(feet.x, feet.z);
+                float sea = P.getf("ocean.tide", 0.0f);
+                if(ground > sea - 0.30f){
+                    float wetness = ground < sea + 0.40f ? 0.92f : 0.14f;
+                    renderer.stampFootprint(feet.x, feet.z, radians(cam.yawDeg), 0.95f, wetness);
+                }
+            }
+        }
 
         // ---------------- UI overlay redraw ----------------
         ctx.fps = (float)fpsDisplay; ctx.frameMs = msDisplay; ctx.W = renderer.W; ctx.H = renderer.H;
@@ -458,7 +545,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             char sig[256];
             snprintf(sig, sizeof(sig), "%d|%zu|%zu|%d|%zu|%s", (int)console.open, console.input.size(), console.cursor,
                      (int)console.blinkOn, console.log.size(), console.status.c_str());
-            if(ui.dirty || lastHudLine != hudLine || lastConsoleSig != sig){
+            if(ui.dirty || gui.open || lastHudLine != hudLine || lastConsoleSig != sig){
                 redrawUi();
                 lastHudLine = hudLine;
                 lastConsoleSig = sig;
@@ -600,13 +687,37 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                          (int)st.minSeen, (unsigned long long)st.presentedBeforeMin, (unsigned long long)framesPresented);
                 st.check(st.minSeen && framesPresented > st.presentedBeforeMin, "minimize_restore_present", d);
             }
-            if(f == 170){
-                st.check(console.open, "console_reopen", "backtick reopened console");
+            if(f == 162){
+                st.check(gui.open && !in.mouseCaptured, "settings_gui_open", "F1 opened settings panel, mouse released");
             }
-            if(f == 175){
+            if(f == 164){
+                st.check(gui.tab == 1, "settings_tab_click", "mouse click switched settings tab to Water & Sky");
+            }
+            if(f == 168){
+                std::string p = st.dir + "/selftest_shot_3.png";
+                st.check(gui.open && fileOk(p, 50000), "screenshot_settings_png", p);
+            }
+            if(f == 173){
+                st.check(!gui.open, "settings_gui_close", "F1 closed settings panel");
+            }
+            if(f == 177){
+                st.check(ctl.walkMode, "walk_mode_toggle", "F toggled walk mode");
+            }
+            if(f == 239){
+                char d[96]; snprintf(d, sizeof(d), "footprint_stamps=%d", renderer.footprintStampCount());
+                st.check(renderer.footprintStampCount() > 0, "sand_footprints_stamped", d);
+            }
+            if(f == 244){
+                std::string p = st.dir + "/selftest_shot_4.png";
+                st.check(fileOk(p, 50000), "screenshot_after_walk_png", p);
+            }
+            if(f == 249){
+                st.check(console.open, "console_reopen", "backtick reopened console");
+                st.logStart = (int)console.log.size();
+            }
+            if(f == 255){
                 st.check(logContains(console, "simT", st.logStart), "console_fps", "fps command output logged");
             }
-            if(f == 177) st.logStart = (int)console.log.size();
         }
 
         in.endFrame();

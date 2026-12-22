@@ -31,6 +31,9 @@ struct FrameUB {
     float4 p7;           // x=shadowBias, y=shadowTexel, z=?, w=?
     float4 p8;           // x=particles.dust, y=particles.spray, z=?, w=?
     float4 p9;           // x=sunEl, y=sunAz, z=mirrorY, w=?
+    float4 p10;          // xyz=player feet world pos, w=player speed m/s
+    float4 p11;          // xyz=player velocity, w=footstep impulse 0..1
+    float4 p12;          // x,y=wind direction xz, z=wading flag (0/1), w=unused
 };
 
 struct Particle {
@@ -377,10 +380,71 @@ float ggxSpec(float3 N, float3 L, float3 V, float rough) {
     return D * G / (4.0 * max(nl * nv, 0.001));
 }
 float3 sandBaseColor(float2 p, float wet) {
-    float n1 = fbm2(p * 0.11, 3, 41u);
-    float n2 = vnoise2(p * 2.9, 77u);
-    float3 dry = lerp(float3(0.47, 0.36, 0.25), float3(0.60, 0.47, 0.33), n1);
-    dry *= 0.88 + 0.22 * n2;
-    float3 wetC = dry * float3(0.42, 0.39, 0.37);
-    return lerp(dry, wetC, wet);
+    // Natural quartz/feldspar sand with large-scale mineral variation; wetting darkens and
+    // slightly warms the albedo smoothly (porous water saturation, no abrupt switch).
+    float n1 = fbm2(p * 0.075, 3, 41u);
+    float n2 = fbm2(p * 0.65 + float2(3.0, 1.0), 2, 77u);
+    float3 dry = lerp(float3(0.50, 0.43, 0.35), float3(0.63, 0.54, 0.43), n1);
+    dry *= 0.93 + 0.14 * n2;
+    float3 wetC = dry * float3(0.48, 0.47, 0.46);
+    float w = saturate(wet);
+    w = w * w * (3.0 - 2.0 * w);
+    return lerp(dry, wetC, w);
+}
+
+// ---------------------------------------------------------------- water surface / underwater
+// Spectral absorption and scattering of coastal seawater for in-water view paths [1/m].
+static const float3 UW_SIGMA = float3(0.32, 0.080, 0.052);
+static const float3 UW_SCATTER = float3(0.020, 0.085, 0.105);
+
+// Free-surface elevation at world xz: analytic swell outside, blended to the simulated swash
+// free surface where the solver owns the shallow water.
+float waterSurfaceElevation(float2 xz, float t, float sea, float swell,
+                            Texture2D<float> hmap, SamplerState smp, Texture2D<float4> swTex) {
+    float bed = heightSample(hmap, smp, xz);
+    float depth = sea - bed;
+    float2 gr; float cr; float fb;
+    float wh = oceanWaveHeight(xz, t, swell, depth, hmap, smp, gr, cr, fb);
+    float eta = sea + wh;
+    float inside; float4 sw = swashSample(swTex, xz, inside);
+    if (inside > 0.5) {
+        float simH = max(sw.r, 0.0);
+        float rectW = swashDomainWeight(xz, 3.0);
+        float simW = rectW * (1.0 - smoothstep(SWASH_SIM_D0, SWASH_SIM_D1, simH));
+        eta = lerp(eta, bed + simH, simW);
+    }
+    return eta;
+}
+
+float3 underwaterAmbient(float3 dir, float3 sunRad, float3 skyAmb) {
+    // Downwelling daylight from the surface, deep teal horizontally, dark toward the bed.
+    float up = saturate(dir.y * 0.5 + 0.5);
+    float3 base = lerp(float3(0.006, 0.024, 0.036), float3(0.026, 0.105, 0.125), up * up);
+    float light = 0.35 * dot(sunRad, float3(0.33, 0.5, 0.17)) + 0.55 * dot(skyAmb, float3(0.33, 0.5, 0.17)) + 0.12;
+    return base * light * 2.2;
+}
+
+float3 applyUnderwaterFog(float3 col, float3 cam, float3 wp, float3 sunRad, float3 skyAmb) {
+    float d = length(wp - cam);
+    float3 dir = (wp - cam) / max(d, 1e-4);
+    float3 tr = exp(-UW_SIGMA * d);
+    return col * tr + underwaterAmbient(dir, sunRad, skyAmb) * (1.0 - tr);
+}
+
+// UV-ish lookup of the water column: caustic network projected from the wavy surface.
+float3 uwCausticLight(float2 p, float t) {
+    float c1 = worley2(p * float2(0.85, 1.05) + float2(0.12 * t, -0.08 * t), 731u);
+    float c2 = worley2(p * float2(1.45, 1.80) + float2(-0.09 * t, 0.14 * t), 732u);
+    float c3 = worley2(p * float2(2.60, 2.35) + float2(0.06 * t, 0.11 * t), 733u);
+    float c = pow(saturate(1.0 - (c1 * 0.55 + c2 * 0.45 + c3 * 0.20) * 0.80), 3.0) * 2.6;
+    return float3(0.62, 0.95, 0.88) * (0.55 + 0.95 * c);
+}
+
+// Underwater sky background (when the camera is below the free surface).
+float3 underwaterBackground(float3 dir, float3 sunRad, float3 skyAmb) {
+    float3 c = underwaterAmbient(dir, sunRad, skyAmb);
+    // faint sun glow through the surface overhead
+    float up = saturate(dir.y);
+    c += sunRad * float3(0.06, 0.16, 0.15) * pow(up, 6.0) * 0.5;
+    return c;
 }

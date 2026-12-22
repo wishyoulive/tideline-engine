@@ -11,6 +11,7 @@
 [[vk::binding(7, 0)]] SamplerState sampSky;
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;   // r=h, g=qx, b=qy, a=foam F
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;     // r=wetness, g=suspended sediment, b=stranded foam, a=TKE
+[[vk::binding(11, 0)]] Texture2D<float4> footprintTex; // stateful sand deformation: r=depression, g=compaction, b=wet imprint, a=rim
 
 struct VSIn {
     [[vk::location(0)]] float2 xz : POSITION;
@@ -42,6 +43,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float dist = length(toCam);
     float3 V = toCam / max(dist, 1e-4);
     float2 uvS = i.pos.xy * u.p0.zw;
+    float camSurf = waterSurfaceElevation(cam.xz, t, sea, u.p2.x, heightTex, sampClamp, swashTex);
+    bool camUnder = (u.camFwd.w < 0.5) && (cam.y < camSurf - 0.003);
 
     // ---------------- simulation state (manual bilinear .Load, no sampler dependence)
     float inDom;
@@ -53,6 +56,14 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float wetRaw = clamp(bd.r, 0.0, 1.0);
     float sed = max(bd.g, 0.0);
     float strand = clamp(bd.b, 0.0, 1.0);
+    // fade simulation-driven substrate state smoothly across the sim-domain boundary
+    float domBlend = swashDomainWeight(p, 2.0) * inDom;
+    h *= domBlend; foamF *= domBlend; wetRaw *= domBlend; sed *= domBlend; strand *= domBlend;
+    // stateful player footprint / sand compaction map (world x -80..80, z -24..136)
+    float2 fpUV = (p - float2(-80.0, -24.0)) / 160.0;
+    bool fpIn = fpUV.x > 0.0 && fpUV.x < 1.0 && fpUV.y > 0.0 && fpUV.y < 1.0;
+    float4 fp = fpIn ? footprintTex.SampleLevel(sampClamp, fpUV, 0.0) : float4(0.0, 0.0, 0.0, 0.0);
+    float fpDep = fp.r, fpComp = fp.g, fpWet = fp.b, fpRim = fp.a;
 
     if (dbg > 9.5 && dbg < 14.5) return swashDebugView(dbg, sw, bd, inDom, wp.y, sea);
 
@@ -60,9 +71,10 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float wetParam = clamp(u.p3.x, 0.0, 1.5);
     float patchN = fbm2(p * 0.16 + float2(4.0, 2.0), 3, 402u);
     float wet = saturate(wetRaw * (0.86 + 0.14 * patchN) * wetParam);
-    wet = max(wet, saturate(h * 250.0));          // submerged bed always wet
+    wet = max(wet, smoothstep(0.0, 0.018, h));     // submerged bed wets smoothly, no hard step
+    wet = max(wet, fpWet * 0.85);                  // wet sand pressed up by footprints
     float sedTint = saturate(sed * 20.0);          // bed.g [kg/m^2], cap 0.2
-    float sheetCover = smoothstep(SWASH_DRY_EPS, 0.0025, h) * inDom;
+    float sheetCover = smoothstep(SWASH_DRY_EPS, 0.004, h);
 
     // ---------------- bed geometry normal + wind bedform micro relief
     float2 g = heightGrad(heightTex, sampClamp, p);
@@ -77,27 +89,63 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     ripGrad += float2(3.1, -5.6) * cos(ripPhase2) * 0.0022 * ripAmp * (0.4 + 0.6 * (1.0 - wet));
     float2 ng1; noiseGrad2(p * 3.9, 421u, ng1);
     float2 ng2; noiseGrad2(p * 17.0, 422u, ng2);
+    float2 ng3; noiseGrad2(p * 64.0, 423u, ng3);
     float roughMicro = lerp(0.045, 0.020, saturate(wet + 0.5 * saturate(h / 0.2))) * (1.0 + 0.5 * wet);
-    float2 microG = (ng1 * 0.10 + ng2 * 0.17) * roughMicro;
+    float2 microG = (ng1 * 0.10 + ng2 * 0.17 + ng3 * 0.14) * roughMicro;
     Ns = normalize(Ns + float3(-(ripGrad.x + microG.x), 0.0, -(ripGrad.y + microG.y)));
+    // footprint relief: depressed sole + raised rim from the deformation map gradient
+    if (fpIn && (fpDep > 0.002 || fpRim > 0.002)) {
+        float eUV = 0.10 / 160.0;
+        float4 fx1 = footprintTex.SampleLevel(sampClamp, fpUV + float2(eUV, 0.0), 0.0);
+        float4 fx0 = footprintTex.SampleLevel(sampClamp, fpUV - float2(eUV, 0.0), 0.0);
+        float4 fz1 = footprintTex.SampleLevel(sampClamp, fpUV + float2(0.0, eUV), 0.0);
+        float4 fz0 = footprintTex.SampleLevel(sampClamp, fpUV - float2(0.0, eUV), 0.0);
+        float hL = -0.026 * fx0.r + 0.007 * fx0.a, hR = -0.026 * fx1.r + 0.007 * fx1.a;
+        float hD = -0.026 * fz0.r + 0.007 * fz0.a, hU = -0.026 * fz1.r + 0.007 * fz1.a;
+        float2 fg = float2(hR - hL, hU - hD) / 0.20;
+        Ns = normalize(Ns + float3(-fg.x * 0.9, 0.0, -fg.y * 0.9));
+    }
 
-    // ---------------- sand albedo (quartz/feldspar/dark grains/shell flecks), wetness-driven
-    float grainN = vnoise2(p * 26.0, 431u);
-    float grainN2 = vnoise2(p * 83.0 + float2(3.1, 7.7), 432u);
-    float3 sand = sandBaseColor(p, wet * 0.90);
-    float darkSpeck = smoothstep(0.70, 0.88, grainN) * 0.34 + smoothstep(0.80, 0.94, grainN2) * 0.26;
-    float shellSpeck = smoothstep(0.86, 0.97, vnoise2(p * 38.0 + float2(11.0, 5.0), 433u)) * 0.45;
-    sand *= 1.0 - darkSpeck * (0.55 - 0.30 * wet);
-    sand = lerp(sand, float3(0.80, 0.76, 0.70), shellSpeck * (1.0 - 0.5 * wet));
+    // ---------------- sand albedo: multi-scale mineral grains (anti-aliased by pixel footprint)
+    float2 dpx = ddx(p); float2 dpy = ddy(p);
+    float pix = max(0.5 * (length(dpx) + length(dpy)), 1e-5);
+    float aaM = exp(-pix * pix * 70.0 * 70.0 * 2.2);
+    float aa2 = exp(-pix * pix * 180.0 * 180.0 * 2.2);
+    float aa3 = exp(-pix * pix * 420.0 * 420.0 * 2.2);
+    float aa4 = exp(-pix * pix * 900.0 * 900.0 * 2.2);
+    float vCoarse = vnoise2(p * 13.0, 430u);
+    float vMott = vnoise2(p * 70.0, 431u);
+    float vGrain = vnoise2(p * 180.0 + float2(3.1, 7.7), 432u);
+    float vFine = vnoise2(p * 420.0 + float2(11.3, 2.4), 433u);
+    float vMicro = vnoise2(p * 900.0 + float2(5.7, 9.1), 434u);
+    float vMid = vnoise2(p * 34.0 + float2(1.7, 4.2), 436u);
+    float3 sand = sandBaseColor(p, wet * 0.92);
+    float microVar = (vCoarse - 0.5) * 0.18 + (vMott - 0.5) * 0.28 * aaM
+                   + (vGrain - 0.5) * 0.34 * aa2 + (vFine - 0.5) * 0.38 * aa3 + (vMicro - 0.5) * 0.30 * aa4;
+    sand *= 1.0 + microVar;
+    // dark heavy-mineral grains and pale shell/quartz fragments, resolved only where pixels can hold them
+    float darkSpeck = smoothstep(0.64, 0.84, vMid) * 0.20 + smoothstep(0.74, 0.90, vGrain) * aa2 * 0.30
+                    + smoothstep(0.72, 0.88, vFine) * aa3 * 0.42;
+    sand *= 1.0 - darkSpeck * (0.85 - 0.35 * wet);
+    float shellSpeck = smoothstep(0.78, 0.92, vMott) * 0.26 + smoothstep(0.82, 0.95, vMicro) * aa4 * 0.55
+                     + smoothstep(0.88, 0.97, vFine) * aa3 * 0.32;
+    sand = lerp(sand, float3(0.84, 0.80, 0.72) * (0.70 + 0.30 * (1.0 - wet)), shellSpeck * 0.60);
     // suspended sediment tints damp substrate slightly ochre
     sand = lerp(sand, sand * float3(0.84, 0.76, 0.64) + float3(0.020, 0.016, 0.010), sedTint * 0.35);
-    // damp sheen deepens/darkens colour
-    sand = lerp(sand, sand * float3(0.60, 0.64, 0.70), wet * 0.32);
-    sand *= 0.90 + 0.22 * fbm2(p * 0.045, 3, 434u);
+    // footprint compaction darkens damp sand; displaced rim sand is slightly paler and loose
+    sand *= 1.0 - 0.20 * fpComp * (1.0 - 0.30 * wet);
+    sand = lerp(sand, sand * 1.10 + float3(0.012, 0.010, 0.008), fpRim * 0.22);
+    sand *= 0.92 + 0.16 * fbm2(p * 0.045, 3, 435u);
 
     // ---------------- lighting
     float3 L = u.sunDir.xyz;
     float3 sunRad = u.sunColor.rgb * u.sunDir.w * 0.62;
+    float3 sunRadFull = sunRad;
+    if (camUnder) {
+        float wpSurf = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex);
+        if (wp.y < wpSurf - 0.005) sunRad *= uwCausticLight(p, t);
+        sunRad *= 0.72;
+    }
     float ndl = saturate(dot(Ns, L));
     float sh = shadowFactor(wp + Ns * 0.06, ndl, shadowTex, sampClamp);
     float3 skyUp = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
@@ -122,11 +170,12 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float3 reflPlanarS = reflTex.SampleLevel(sampClamp, refUVs, 0.0).rgb;
     float3 skyReflS = sampleSky(skyTex, sampSky, reflect(-V, Ns));
     if (u.p5.x > 0.5) reflPlanarS = skyReflS;
+    float wetIndent = fpDep * fpWet;
     float planarMixS = saturate(0.08 + 0.55 * wet) * (1.0 - 0.65 * hazeFade);
     float3 reflS = lerp(skyReflS, reflPlanarS, planarMixS);
-    float reflWeight = min(saturate(Fs * (0.10 + 0.60 * wet) + 0.015 * wet), 0.34);
+    float reflWeight = min(saturate(Fs * (0.10 + 0.60 * wet + 0.35 * wetIndent) + 0.015 * wet), 0.38);
     float3 sandCol = lerp(litSand, reflS, reflWeight);
-    float roughSand = lerp(0.46, 0.16, wet);
+    float roughSand = lerp(0.46, 0.16, saturate(wet + 0.35 * wetIndent));
     float specS = ggxSpec(Ns, L, V, roughSand);
     sandCol += sunRad * specS * saturate(dot(Ns, L)) * sh * wet * 1.4;
     float sparkle = pow(hash21(p * 180.0, 441u), 28.0) * wet * ndl;
@@ -200,11 +249,15 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         col = lerp(col, scumCol, rd * (1.0 - 0.35 * sheetCover));
     }
 
-    // ---------------- aerial haze / distance fog toward horizon sky
+    // ---------------- aerial haze / distance fog toward horizon sky (or underwater fog)
     float3 vdir = normalize(wp - cam);
-    float3 hazeCol = sampleSky(skyTex, sampSky, normalize(float3(vdir.x, 0.03 + max(vdir.y, -0.02), vdir.z)));
-    float fog = 1.0 - exp(-dist * 0.0022);
-    col = lerp(col, hazeCol * 0.95, fog * 0.85);
+    if (camUnder) {
+        col = applyUnderwaterFog(col, cam, wp, sunRadFull * 0.72, skyAmb);
+    } else {
+        float3 hazeCol = sampleSky(skyTex, sampSky, normalize(float3(vdir.x, 0.03 + max(vdir.y, -0.02), vdir.z)));
+        float fog = 1.0 - exp(-dist * 0.0022);
+        col = lerp(col, hazeCol * 0.95, fog * 0.85);
+    }
 
     if (dbg > 0.5) {
         if (dbg < 1.5) return float4(sheetCover, wet, reflWeight, 1.0);

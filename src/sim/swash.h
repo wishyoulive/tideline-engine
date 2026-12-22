@@ -30,15 +30,16 @@ static constexpr int   SWASH_SUB_MAX = 64;     // hard cap on CFL substeps per f
 // Extended closure fields (documented agreement 2026-12-22, see discussion.md):
 //   u[8] = (turbCs, turbDamp, shieldsCrit, settling)
 //   u[9] = (windDrag, windSpeed, windAngle, pad)
-// Original contract was float4 u[8] (128 B); extended to float4 u[10] (160 B) so all
-// steering-update closure constants are runtime-editable. Descriptor range is 160 B,
-// which stays valid for a 128 B kernel that only reads u[0..7].
+//   u[10] = (playerX, playerZ, bodyRadiusM, wadeStrength 0/1)   -- live player coupling
+//   u[11] = (playerVelX, playerVelZ, footstepImpulse, pad)
+// Extended to float4 u[12] (192 B) for wading/body interaction; 0 strength in headless --shot
+// keeps the deterministic solver baseline bit-identical.
 // TKE / air entrainment storage: bedTex.a (was reserved 0) = TKE [m^2/s^2].
 struct SwashUB {
-    float u[10][4];
+    float u[12][4];
     void zero() { for (auto& r : u) for (float& v : r) v = 0.0f; }
 };
-static_assert(sizeof(SwashUB) == 160, "SwashUB must be exactly 160 bytes (std430 float4[10])");
+static_assert(sizeof(SwashUB) == 192, "SwashUB must be exactly 192 bytes (std430 float4[12])");
 
 
 // ---------------------------------------------------------------- grid helpers

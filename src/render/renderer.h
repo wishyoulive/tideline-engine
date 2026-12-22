@@ -8,8 +8,8 @@
 
 namespace tl {
 
-// UBO layout: 24 float4 slots, must match shaders/common.slang FrameUB exactly.
-struct UboData { float f[24][4]; };
+// UBO layout: 27 float4 slots, must match shaders/common.slang FrameUB exactly.
+struct UboData { float f[27][4]; };
 
 struct CameraState {
     V3 pos{0,2,15};
@@ -41,6 +41,14 @@ public:
     void resizeTargets(int width, int height);
     void setShadowSize(int size);
     void simParticles(double time, float dt);
+    // Player interaction state (walk mode): feet world position, velocity, and a 0..1
+    // footstep impulse (non-zero on the frame a foot lands). Feeds the particle emission
+    // and swash wading kernels; zero in headless --shot so the deterministic baseline holds.
+    void setPlayerInteraction(V3 feetPos, V3 velocity, float footImpulse);
+    // Stamp a persistent sand footprint / compaction imprint into the deformation map
+    // (world x,z in metres, yawRad = walking direction, strength 0..1, wetness 0..1).
+    bool stampFootprint(float worldX, float worldZ, float yawRad, float strength, float wetness);
+    int footprintStampCount() const { return footprintStamps; }
     // Swash shallow-water simulation (compute kernel swash_step_main, ping-pong RGBA32F state/bed).
     void initSwash(const std::string& mode, float seaLevel);
     void stepSwash(double time, float dt);
@@ -76,6 +84,11 @@ private:
     Buf particlesBuf;
     Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash;
     VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE;
+    // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
+    Img footprintImg;
+    Buf footprintStaging;
+    std::vector<uint8_t> footprintCpu;
+    int footprintStamps = 0;
 
     // meshes
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
@@ -136,6 +149,10 @@ private:
     double simMinBed = 0.0;
     uint32_t simFrame = 0;
     int swashSubstepWarned = 0;
+    V3 playerFeet{};
+    V3 playerVel{};
+    float playerSpeed = 0.0f;
+    float playerFootImpulse = 0.0f;
 
     // helpers
     void createImages(int width, int height);

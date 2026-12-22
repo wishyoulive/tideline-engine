@@ -107,10 +107,10 @@ void CameraCtl::update(const InputState& in, float dt, const World& world, Camer
 
     if(in.keyPressed['R']) vel = V3{0,0,0};
 
-    // ---- domain clamp (keeps terrain/shadow focus valid; never under the ground/sea)
+    // ---- domain clamp (keeps terrain/shadow focus valid; fly mode may dive under the sea surface)
     cam.pos.x = clampf(cam.pos.x, -280.0f, 280.0f);
     cam.pos.z = clampf(cam.pos.z, -130.0f, 290.0f);
-    const float minY = std::max(world.heightAt(cam.pos.x, cam.pos.z), P.getf("ocean.tide", 0.0f)) + 0.15f;
+    const float minY = world.heightAt(cam.pos.x, cam.pos.z) + 0.15f;
     cam.pos.y = clampf(cam.pos.y, minY, 320.0f);
 }
 

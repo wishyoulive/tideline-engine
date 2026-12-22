@@ -29,7 +29,7 @@ Bindings (compute set 0): `0` SwashUB uniform buffer, `1` terrain height `Textur
 (R32F, manual bilinear sample matching `common.slang`), `2` `stateIn`, `3` `bedIn`, `4`
 `stateOut` (RWTexture2D), `5` `bedOut` (RWTexture2D). Entry `swash_step_main`, `[numthreads(8,8,1)]`.
 
-`SwashUB` is 160 bytes (`float4 u[10]`, std430-safe, matches `src/sim/swash.h`):
+`SwashUB` is 192 bytes (`float4 u[12]`, std430-safe, matches `src/sim/swash.h`):
 
 ```
 u[0] = (nx, nz, substep, frame)          u[1] = (x0, z0, cell, dt)
@@ -40,7 +40,15 @@ u[6] = (inflowAmp2, inflowPeriod2, inflowPhase, minDepth)
 u[7] = (sedimentErode, sedimentDeposit, maxSpeed, pad)
 u[8] = (turbCs, turbDamp, shieldsCrit, settling)
 u[9] = (windDrag, windSpeed, windAngle, pad)
+u[10] = (playerX, playerZ, bodyRadius, wadeStrength 0/1)    live walking coupling
+u[11] = (playerVelX, playerVelZ, footstepImpulse, pad)
 ```
+
+When `wadeStrength > 0` (walk mode in the window), nearby wet cells receive body drag / momentum
+entrainment, a head-of-body outward push proportional to walking speed (wakes), and a
+volume-conserving footstep pressure pulse (Gaussian bump minus ring) on the first substep of a
+step frame. In headless `--shot` (and when standing still) `wadeStrength = 0` and the guarded
+block is skipped, so the deterministic solver baseline is unchanged (hash unchanged).
 
 ## Governing equations
 

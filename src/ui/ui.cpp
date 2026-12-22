@@ -265,7 +265,7 @@ void drawHud(UiImage& ui, const HudInfo& hud) {
     const char* other = hud.walkMode ? "fly" : "walk";
     const char* esc = hud.captured ? "release" : "quit";
     char l1[256];
-    snprintf(l1, sizeof l1, "%.1f fps | %dx%d | %s | %s | ~ console  F12 png  F %s  Esc %s",
+    snprintf(l1, sizeof l1, "%.1f fps | %dx%d | %s | %s | F1 settings  ~ console  F12 png  F %s  Esc %s",
              (double)hud.fps, hud.W, hud.H, preset, mode, other, esc);
     std::string s1 = l1;
 

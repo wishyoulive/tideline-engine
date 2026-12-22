@@ -3,6 +3,7 @@
 // free-fly/walk camera, console overlay (uiTex), F12 screenshots, resize/minimize,
 // and a scripted --selftest that drives the real window through injected messages.
 #include <string>
+#include "core/math.h"
 
 namespace tl {
 
@@ -18,6 +19,9 @@ struct AppOptions {
     bool captureOnClick = true;
     std::string selftestDir;        // non-empty -> scripted selftest, writes files there
     std::string shotDir = "shots";  // F12 output directory
+    bool camOverride = false;
+    V3 camPos{};
+    float camYaw = 0.0f, camPitch = 0.0f;
 };
 
 int runInteractive(World& world, int presetIdx, const AppOptions& opt);

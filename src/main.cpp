@@ -32,7 +32,7 @@ static void defineParams(){
     P.define("wind.speed", 4.5, "m/s", "Wind speed driving waves, dust, spray and vegetation", 0.0, 80.0);
     P.define("post.exposure", 0.92, "1", "Manual exposure multiplier", 0.05, 10.0);
     P.define("post.bloom", 0.65, "1", "Bloom strength", 0.0, 3.0);
-    P.define("post.grain", 0.045, "1", "Filmic grain strength", 0.0, 0.5);
+    P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);
     P.define("post.vignette", 1.0, "1", "Vignette strength", 0.0, 2.0);
     P.define("shadow.bias", 0.0012, "1", "Shadow depth bias", 0.0, 0.05);
     P.define("shadow.strength", 1.0, "1", "Shadow strength 0..1", 0.0, 1.0);
@@ -115,6 +115,7 @@ static void printHelp(){
     printf("  --novsync              interactive: prefer mailbox/immediate present\n");
     printf("  --no-capture           interactive: do not capture the mouse on click\n");
     printf("  --gpu <substr>         pick a Vulkan device whose name contains substr (e.g. nvidia, intel)\n");
+    printf("  --camera x y z yaw pitch  override camera pose (e.g. underwater: 0 -1.5 -20 0 8)\n");
     printf("  --validate             enable Vulkan validation layer if installed\n");
     printf("  --list-params          print parameter registry\n");
     printf("  --help\n");
@@ -133,6 +134,8 @@ int main(int argc, char** argv){
     bool noVsync = false, noCapture = false, validate = false;
     std::string gpuFilter, selftestDir;
     bool selftestRequested = false;
+    bool camOverride = false;
+    V3 camPos{}; float camYaw = 0.0f, camPitch = 0.0f;
     for(int i=1;i<argc;i++){
         std::string a = argv[i];
         if(a=="--shot" && i+1<argc) shot = argv[++i];
@@ -150,6 +153,11 @@ int main(int argc, char** argv){
         else if(a=="--no-capture") noCapture = true;
         else if(a=="--validate") validate = true;
         else if(a=="--gpu" && i+1<argc) gpuFilter = argv[++i];
+        else if(a=="--camera" && i+5<argc){
+            camOverride = true;
+            camPos.x = (float)atof(argv[++i]); camPos.y = (float)atof(argv[++i]); camPos.z = (float)atof(argv[++i]);
+            camYaw = (float)atof(argv[++i]); camPitch = (float)atof(argv[++i]);
+        }
         else if(a=="--selftest"){
             selftestRequested = true;
             if(i+1<argc && argv[i+1][0] != '-') selftestDir = argv[++i];
@@ -177,6 +185,7 @@ int main(int argc, char** argv){
     CameraState cam;
     cam.pos = V3{ pre.x, world.heightAt(pre.x, pre.z) + pre.eyeHeight, pre.z };
     cam.yawDeg = pre.yawDeg; cam.pitchDeg = pre.pitchDeg; cam.fovDeg = pre.fovDeg;
+    if(camOverride){ cam.pos = camPos; cam.yawDeg = camYaw; cam.pitchDeg = camPitch; }
 
     if(shot.empty()){
         AppOptions opt;
@@ -185,6 +194,7 @@ int main(int argc, char** argv){
         opt.maxFrames = maxFrames; opt.fixedDt = fixedDt;
         opt.noVsync = noVsync; opt.validate = validate; opt.captureOnClick = !noCapture;
         opt.selftestDir = selftestRequested ? selftestDir : std::string();
+        opt.camOverride = camOverride; opt.camPos = camPos; opt.camYaw = camYaw; opt.camPitch = camPitch;
         return runInteractive(world, presetIdx, opt);
     }
 

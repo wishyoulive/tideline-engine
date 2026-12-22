@@ -13,7 +13,7 @@ namespace tl {
 enum {
     U_CLIP0=0, U_CLIP1, U_CLIP2, U_CLIP3, U_CAMPOS, U_CAMRIGHT, U_CAMUP, U_CAMFWD,
     U_SUNDIR, U_SUNCOLOR, U_SUNVP0, U_SUNVP1, U_SUNVP2, U_SUNVP3,
-    U_P0, U_P1, U_P2, U_P3, U_P4, U_P5, U_P6, U_P7, U_P8, U_P9
+    U_P0, U_P1, U_P2, U_P3, U_P4, U_P5, U_P6, U_P7, U_P8, U_P9, U_P10, U_P11, U_P12
 };
 static inline void set4(UboData& d, int idx, float x, float y, float z, float w){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=w; }
 static inline void setRows(UboData& d, int base, const float rows[4][4]){
@@ -22,7 +22,9 @@ static inline void setRows(UboData& d, int base, const float rows[4][4]){
 static inline void setVec4(UboData& d, int idx, float x, float y, float z){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=0; }
 
 static const int SKY_W = 2048, SKY_H = 1024;
-static const int DUST_COUNT = 52000, SAND_COUNT = 20000, SPRAY_COUNT = 30000;
+// No floating ambient dust: type 0 = fine wind-lifted sand grains, type 1 = saltating sand,
+// type 2 = breaking-wave spray droplets (emitted from the swash state), type 3 = footstep splash.
+static const int DUST_COUNT = 8000, SAND_COUNT = 18000, SPRAY_COUNT = 38000;
 
 // ---------------------------------------------------------------- descriptor write helpers
 namespace {
@@ -175,12 +177,15 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(7, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT).b);
+        .add(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT)
+        .add(11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
     simLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(3, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT).b);
+        .add(3, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
     skyGenLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
@@ -266,6 +271,8 @@ void Renderer::destroyImages(){
     auto di=[&](Img& i){ g.destroyImage(i); };
     di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8);
     for(int k=0;k<2;k++){ di(swashTex[k]); di(bedTex[k]); }
+    g.destroyBuffer(footprintStaging);
+    di(footprintImg);
 }
 
 void Renderer::shutdown(){
@@ -338,6 +345,13 @@ void Renderer::createImages(int width, int height){
         swashTex[k] = g.createImage(SWASH_NX, SWASH_NZ, VK_FORMAT_R32G32B32A32_SFLOAT, swashUsage);
         bedTex[k]   = g.createImage(SWASH_NX, SWASH_NZ, VK_FORMAT_R32G32B32A32_SFLOAT, swashUsage);
     }
+    // Persistent sand deformation / footprint map: 2048^2 RGBA8 covering 160 m x 160 m
+    // (world x -80..80, z -24..136 -> 7.8 cm/texel), state updated by player footsteps.
+    footprintImg = g.createImage(2048, 2048, VK_FORMAT_R8G8B8A8_UNORM,
+                                 VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    footprintStaging = g.createBuffer((VkDeviceSize)2048 * 2048 * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    footprintCpu.assign((size_t)2048 * 2048 * 4, 0);
+    if(footprintStaging.mapped) memset(footprintStaging.mapped, 0, (size_t)2048 * 2048 * 4);
     sampClamp = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     sampSky = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
 
@@ -352,6 +366,10 @@ void Renderer::createImages(int width, int height){
         g.transition(cmd, dummy8, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
         g.transition(cmd, dummy16, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, VK_ACCESS_SHADER_READ_BIT);
         g.transition(cmd, dummyR32, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, VK_ACCESS_SHADER_READ_BIT);
+        g.transition(cmd, footprintImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy fc{}; fc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; fc.imageExtent = {2048, 2048, 1};
+        vkCmdCopyBufferToImage(cmd, footprintStaging.handle, footprintImg.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &fc);
+        g.transition(cmd, footprintImg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     });
     g.destroyBuffer(stg);
     skyLut.layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -523,25 +541,25 @@ void Renderer::initParticles(){
     struct PData { float a[4]; float b[4]; };
     std::vector<PData> ps(particleCount);
     RNG rng(0xC0FFEEu);
-    auto shore=[&](float x){ return world->shoreZ(x); };
     for(int i=0;i<particleCount;i++){
         if(i < DUST_COUNT){
-            float x = rng.range(-26,26), z = rng.range(-10,30);
-            float bed = world->heightAt(x,z);
-            float y = std::max(bed, 0.0f) + std::pow(rng.f(), 1.6f)*9.0f + 0.05f;
-            ps[i].a[0]=x; ps[i].a[1]=y; ps[i].a[2]=z; ps[i].a[3]=rng.range(0.0011f, 0.0042f);
-            ps[i].b[0]=rng.range(-0.3f,0.3f); ps[i].b[1]=rng.range(-0.05f,0.1f); ps[i].b[2]=rng.range(-0.35f,-0.1f); ps[i].b[3]=0.0f;
+            // Fine wind-lifted sand grains: start just above the beach surface near the view.
+            float x = rng.range(-24,24), z = rng.range(0,34);
+            float bed = std::max(world->heightAt(x,z), 0.02f);
+            ps[i].a[0]=x; ps[i].a[1]=bed + rng.range(0.02f,0.35f); ps[i].a[2]=z; ps[i].a[3]=rng.range(0.0006f, 0.0016f);
+            ps[i].b[0]=0.2f; ps[i].b[1]=0.1f; ps[i].b[2]=0.1f; ps[i].b[3]=0.0f;
         } else if(i < DUST_COUNT + SAND_COUNT){
-            float x = rng.range(-22,22), z = rng.range(-2,26);
-            float bed = world->heightAt(x,z);
-            ps[i].a[0]=x; ps[i].a[1]=std::max(bed, 0.0f)+0.02f; ps[i].a[2]=z; ps[i].a[3]=rng.range(0.0008f, 0.0022f);
-            ps[i].b[0]=rng.range(0.3f,1.2f); ps[i].b[1]=rng.range(0.0f,0.5f); ps[i].b[2]=-rng.range(0.2f,0.8f); ps[i].b[3]=1.0f;
+            // Saltating sand grains hopping along the ground.
+            float x = rng.range(-22,22), z = rng.range(-2,30);
+            float bed = std::max(world->heightAt(x,z), 0.02f);
+            ps[i].a[0]=x; ps[i].a[1]=bed + 0.015f; ps[i].a[2]=z; ps[i].a[3]=rng.range(0.0007f, 0.0019f);
+            ps[i].b[0]=0.4f; ps[i].b[1]=rng.range(0.0f,0.4f); ps[i].b[2]=0.0f; ps[i].b[3]=1.0f;
         } else {
-            float x = rng.range(-22,22);
-            float z = shore(x) + rng.range(0.2f,4.5f);
-            float bed = std::max(world->heightAt(x,z), 0.0f);
-            ps[i].a[0]=x; ps[i].a[1]=bed + rng.range(0.08f,0.9f); ps[i].a[2]=z; ps[i].a[3]=rng.range(0.008f, 0.030f);
-            ps[i].b[0]=rng.range(-0.4f,0.4f); ps[i].b[1]=rng.range(0.2f,1.4f); ps[i].b[2]=rng.range(0.1f,0.9f); ps[i].b[3]=2.0f;
+            // Wave spray droplets: dead below the bed on start-up, respawned from the simulated
+            // breaking/foam state by the compute kernel (no analytic shoreline placement).
+            float x = rng.range(-40,40), z = rng.range(-6,30);
+            ps[i].a[0]=x; ps[i].a[1]=-100.0f; ps[i].a[2]=z; ps[i].a[3]=rng.range(0.004f, 0.016f);
+            ps[i].b[0]=0.0f; ps[i].b[1]=0.0f; ps[i].b[2]=0.0f; ps[i].b[3]=2.0f;
         }
     }
     particlesBuf = g.createBuffer(ps.size()*sizeof(PData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
@@ -579,6 +597,7 @@ void Renderer::writeDescriptors(){
         writeImg(g, ds, 8, swashTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 9, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSsbo(g, ds, 10, particlesBuf, VK_WHOLE_SIZE);
+        writeImg(g, ds, 11, footprintImg.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
     writeScene(dsetShadow, uboShadow, dummy16.view);
     writeScene(dsetReflect, uboReflect, dummy16.view);
@@ -588,6 +607,8 @@ void Renderer::writeDescriptors(){
     writeSsbo(g, dsetSim, 1, particlesBuf, VK_WHOLE_SIZE);
     writeImg(g, dsetSim, 2, heightTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     writeSampler(g, dsetSim, 3, sampClamp);
+    writeImg(g, dsetSim, 4, swashTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetSim, 5, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
     writeUbo(g, dsetSky, 0, uboSky);
     writeImg(g, dsetSky, 1, skyLut.view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
@@ -635,6 +656,8 @@ void Renderer::writeSceneSwashDescriptors(){
         writeImg(g, ds, 9, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
     upd(dsetShadow); upd(dsetReflect); upd(dsetMain);
+    writeImg(g, dsetSim, 4, swashTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetSim, 5, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 void Renderer::createPipelines(){
@@ -733,12 +756,16 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     set4(d, U_P1, (float)time, dt, seaLevel, (float)P.get("wind.speed", 4.5));
     set4(d, U_P2, (float)P.get("ocean.swell", 1.0), (float)P.get("ocean.choppiness", 0.6), (float)P.get("ocean.foam", 0.85), (float)P.get("ocean.roughness", 0.09));
     set4(d, U_P3, (float)P.get("sand.wetness", 1.0), (float)P.get("sand.ripples", 1.0), (float)P.get("sky.haze", 1.0), (float)P.get("sky.clouds", 0.55));
-    set4(d, U_P4, (float)P.get("post.exposure", 1.0), (float)P.get("post.bloom", 0.65), (float)P.get("post.grain", 0.045), (float)P.get("post.vignette", 1.0));
+    set4(d, U_P4, (float)P.get("post.exposure", 1.0), (float)P.get("post.bloom", 0.65), (float)P.get("post.grain", 0.0), (float)P.get("post.vignette", 1.0));
     set4(d, U_P5, (float)passMode, (float)time, 0.0f, (float)P.get("shadow.strength", 1.0));
     set4(d, U_P6, 0.1f, 22000.0f, (float)P.get("debug.view", 0.0), 0.0f);
     set4(d, U_P7, (float)P.get("shadow.bias", 0.0012), 1.0f/(float)SH, 0.0045f, 0.0f);
     set4(d, U_P8, (float)particleCount, 0.0f, 0.0f, 0.0f);
     set4(d, U_P9, 0.0f, 0.0f, seaLevel, 0.0f);
+    float wa = (float)P.get("wind.angle", 0.0);
+    set4(d, U_P10, playerFeet.x, playerFeet.y, playerFeet.z, playerSpeed);
+    set4(d, U_P11, playerVel.x, playerVel.y, playerVel.z, playerFootImpulse);
+    set4(d, U_P12, std::sin(wa), std::cos(wa), 0.0f, 0.0f);
 }
 
 void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
@@ -797,6 +824,71 @@ void Renderer::cmdParticles(VkCommandBuffer cmd, bool compute, double time, floa
         bb.buffer = particlesBuf.handle; bb.offset = 0; bb.size = VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 0, nullptr, 1, &bb, 0, nullptr);
     }
+}
+
+void Renderer::setPlayerInteraction(V3 feetPos, V3 velocity, float footImpulse){
+    playerFeet = feetPos;
+    playerVel = velocity;
+    playerSpeed = std::sqrt(velocity.x*velocity.x + velocity.z*velocity.z);
+    playerFootImpulse = footImpulse;
+}
+
+bool Renderer::stampFootprint(float worldX, float worldZ, float yawRad, float strength, float wetness){
+    if(!gpu || footprintCpu.empty()) return false;
+    const float X0 = -80.0f, Z0 = -24.0f, SIZE = 160.0f, RES = 2048.0f;
+    float fx = (worldX - X0) / SIZE * RES;
+    float fz = (worldZ - Z0) / SIZE * RES;
+    // boot sole ellipse: half-length 0.16 m along walking direction, half-width 0.075 m
+    float texPerM = RES / SIZE;
+    float hl = 0.16f * texPerM, hw = 0.075f * texPerM;
+    int cx = (int)std::floor(fx), cz = (int)std::floor(fz);
+    int rad = (int)std::ceil(std::max(hl, hw) * 1.4f) + 2;
+    int x0 = std::max(0, cx - rad), x1 = std::min((int)RES - 1, cx + rad);
+    int z0 = std::max(0, cz - rad), z1 = std::min((int)RES - 1, cz + rad);
+    if(x0 > x1 || z0 > z1) return false;
+    // walking direction: forward = (sin yaw, -cos yaw) in world xz
+    float cs = std::sin(yawRad), sn = -std::cos(yawRad);
+    uint8_t* dst = footprintCpu.data();
+    bool any = false;
+    for(int z = z0; z <= z1; ++z){
+        for(int x = x0; x <= x1; ++x){
+            float dx = (float)x + 0.5f - fx, dz = (float)z + 0.5f - fz;
+            float along = dx * cs + dz * sn;
+            float across = -dx * sn + dz * cs;
+            float r = std::sqrt((along / hl) * (along / hl) + (across / hw) * (across / hw));
+            if(r >= 1.75f) continue;
+            float dep = 1.0f - smoothstep(0.45f, 1.15f, r);
+            float rim = std::exp(-((r - 1.20f) / 0.26f) * ((r - 1.20f) / 0.26f));
+            float comp = (1.0f - smoothstep(0.65f, 1.35f, r)) * strength;
+            uint8_t* px = dst + ((size_t)z * 2048u + (size_t)x) * 4u;
+            px[0] = (uint8_t)std::max<int>(px[0], (int)std::lround(clampf(dep * strength, 0.0f, 1.0f) * 255.0f));
+            px[1] = (uint8_t)std::max<int>(px[1], (int)std::lround(clampf(comp, 0.0f, 1.0f) * 255.0f));
+            px[2] = (uint8_t)std::max<int>(px[2], (int)std::lround(clampf(wetness * strength, 0.0f, 1.0f) * 255.0f));
+            px[3] = (uint8_t)std::max<int>(px[3], (int)std::lround(clampf(rim * strength, 0.0f, 1.0f) * 255.0f));
+            any = true;
+        }
+    }
+    if(!any) return false;
+    ++footprintStamps;
+    if(footprintStaging.mapped) memcpy(footprintStaging.mapped, footprintCpu.data(), footprintCpu.size());
+    auto& g = *gpu;
+    int w = x1 - x0 + 1, h = z1 - z0 + 1;
+    g.immediateSubmit([&](VkCommandBuffer cmd){
+        g.transition(cmd, footprintImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy c{};
+        c.bufferOffset = ((VkDeviceSize)z0 * 2048ull + (VkDeviceSize)x0) * 4ull;
+        c.bufferRowLength = 2048; c.bufferImageHeight = 2048;
+        c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.imageOffset = {x0, z0, 0};
+        c.imageExtent = {(uint32_t)w, (uint32_t)h, 1};
+        vkCmdCopyBufferToImage(cmd, footprintStaging.handle, footprintImg.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        g.transition(cmd, footprintImg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    });
+    return true;
 }
 
 void Renderer::simParticles(double time, float dt){
@@ -1108,6 +1200,10 @@ void Renderer::stepSwash(double time, float dt){
     for(int s=0; s<nsub; ++s){
         SwashUB ub;
         fillSwashUB(ub, sp, s, simFrame, (float)(time + (s + 1) * (double)dtSub), dtSub);
+        // live player wading coupling (zero strength in headless --shot keeps baseline bit-identical)
+        bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
+        ub.u[10][0] = playerFeet.x; ub.u[10][1] = playerFeet.z; ub.u[10][2] = 0.36f; ub.u[10][3] = wading ? 1.0f : 0.0f;
+        ub.u[11][0] = playerVel.x; ub.u[11][1] = playerVel.z; ub.u[11][2] = playerFootImpulse; ub.u[11][3] = 0.0f;
         g.writeBuffer(uboSwash, &ub, sizeof(ub));
         int cur = swashCur, nxt = 1 - cur;
         VkCommandBuffer cmd = g.beginCmd();

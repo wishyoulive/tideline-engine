@@ -20,6 +20,8 @@ struct InputState {
     char  text[64]{}; int textCount = 0; // WM_CHAR printable ASCII (32..126, 8=backspace, 13=enter) drained by console
     bool  mouseCaptured = false;
     bool  lButton = false, rButton = false;
+    int   mouseX = 0, mouseY = 0;     // client pixel position (physical pixels, top-left origin)
+    bool  mouseHasPos = false;        // true after the first WM_MOUSEMOVE
     bool  quitRequested = false;     // WM_CLOSE / WM_DESTROY / injected shutdown
     bool  minimized = false;         // WM_SIZE wParam==SIZE_MINIMIZED
     bool  resized = false;           // WM_SIZE non-minimised (edge)
@@ -70,6 +72,8 @@ void*   windowNativeHandle(Window* w);                    // HWND as void* (for 
 void    windowInjectKey(Window* w, int vk, bool down);    // SendMessage WM_KEYDOWN/UP (repeat bit clear)
 void    windowInjectChar(Window* w, unsigned int ch);     // SendMessage WM_CHAR
 void    windowInjectMouseDelta(Window* w, int dx, int dy);// adds to sink->mouseDX/DY (WM_INPUT cannot be synthesised)
+void    windowInjectMouseMove(Window* w, int x, int y);    // SendMessage WM_MOUSEMOVE (client pixels)
+void    windowInjectMouseButton(Window* w, bool down);     // SendMessage WM_LBUTTONDOWN/UP
 
 // Vulkan surface bridge (Win32 impl calls vkCreateWin32SurfaceKHR; Linux impl added later)
 const char* windowSurfaceExtensionName();                 // "VK_KHR_win32_surface"

@@ -8,6 +8,8 @@
 [[vk::binding(4, 0)]] Texture2D<float4> reflTex;
 [[vk::binding(5, 0)]] Texture2D<float> heightTex;
 [[vk::binding(7, 0)]] SamplerState sampSky;
+[[vk::binding(8, 0)]] Texture2D<float4> swashTex;
+[[vk::binding(9, 0)]] Texture2D<float4> bedTex;
 
 struct VSIn {
     [[vk::location(0)]] float3 pos : POSITION;
@@ -70,6 +72,17 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     // large scale weathering colour banding (warm lichen / iron staining)
     alb *= 0.82 + 0.38 * macro;
     alb = lerp(alb, alb * float3(1.10, 1.01, 0.86), smoothstep(0.55, 0.85, med) * 0.35);
+    // fine mineral grains (anti-aliased against the pixel footprint; resolves at 4K close-ups)
+    {
+        float pixR = max(0.5 * (length(ddx(q)) + length(ddy(q))), 1e-5);
+        float crumb1 = hash31(q * 170.0, 716u);
+        float crumb2 = hash31(q * 360.0, 717u);
+        float aaR1 = exp(-pixR * pixR * 170.0 * 170.0 * 2.2);
+        float aaR2 = exp(-pixR * pixR * 360.0 * 360.0 * 2.2);
+        alb *= 1.0 + (crumb1 - 0.5) * 0.32 * aaR1 + (crumb2 - 0.5) * 0.26 * aaR2;
+        alb = lerp(alb, alb * float3(0.52, 0.52, 0.56), smoothstep(0.86, 0.98, crumb1) * aaR1 * 0.55);
+        alb = lerp(alb, alb * float3(1.24, 1.22, 1.17), smoothstep(0.88, 0.98, crumb2) * aaR2 * 0.45);
+    }
     // fracture veins & crevices (dark lines, also perturb normal)
     float veinN = fbm3(q * float3(0.65, 1.4, 0.65) + float3(0.0, 1.7, 0.0), 4, 721u);
     float vein = pow(saturate(1.0 - abs(veinN * 2.0 - 1.0)), 7.0);
@@ -86,12 +99,15 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float3 bump = float3(hX - fine * 0.5, hY - fine * 0.5, hZ - fine * 0.5) * 3.1;
     N = normalize(N + bump + float3(veinN - 0.5, 0.0, veinN - 0.5) * 0.10);
 
-    // ---------- wet / algae waterline & contact occlusion
+    // ---------- wet / algae waterline from the actual water surface + bed wetness (no painted wave)
     float bed = heightSample(heightTex, sampClamp, p);
-    float swashVar = 0.5 + 0.5 * sin(0.56 * t - 0.046 * p.x + 0.75 * sin(p.x * 0.062 + 1.1));
-    float waterline = sea + 0.10 + 0.28 * swashVar;
-    float wet = smoothstep(waterline + 0.38, waterline - 0.10, wp.y);
-    wet = max(wet, smoothstep(sea + 0.75, sea + 0.05, wp.y) * 0.35);
+    float surfHere = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex);
+    float waterline = surfHere;
+    float inside; float4 swR = swashSample(swashTex, p, inside); float4 bdR = swashSample(bedTex, p, inside);
+    float wetMap = inside > 0.5 ? clamp(bdR.r, 0.0, 1.0) : 0.0;
+    float wet = smoothstep(waterline + 0.35, waterline - 0.08, wp.y);
+    wet = max(wet, wetMap * smoothstep(waterline + 0.75, waterline - 0.02, wp.y) * 0.90);
+    wet = max(wet, smoothstep(sea + 0.75, sea + 0.05, wp.y) * 0.20);
     // algae / barnacle band just above the wet line
     float band = exp(-pow((wp.y - waterline - 0.16) / 0.24, 2.0));
     float algaeN = fbm2(p * 9.0 + wp.y * 4.0, 3, 731u);
@@ -109,6 +125,13 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float3 V = normalize(u.camPosTime.xyz - wp);
     float3 L = u.sunDir.xyz;
     float3 sunRad = u.sunColor.rgb * u.sunDir.w * 0.30;
+    float3 sunRadFull = sunRad;
+    float camSurf = waterSurfaceElevation(u.camPosTime.xz, t, sea, u.p2.x, heightTex, sampClamp, swashTex);
+    bool camUnder = (passMode < 0.5) && (u.camPosTime.y < camSurf - 0.003);
+    if (camUnder) {
+        if (wp.y < surfHere - 0.005) sunRad *= uwCausticLight(p, t);
+        sunRad *= 0.72;
+    }
     float ndl = saturate(dot(N, L));
     float sh = shadowFactor(wp + N * 0.09, ndl, shadowTex, sampClamp);
     float3 skyUp = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
@@ -137,11 +160,15 @@ float4 rock_fs_main(VSOut i) : SV_Target {
         col = lerp(col, refl, saturate(F * wet * 0.85));
     }
 
-    // ---------- haze
+    // ---------- haze / underwater fog
     float dist = length(u.camPosTime.xyz - wp);
     float3 vdir = normalize(wp - u.camPosTime.xyz);
-    float3 hazeCol = sampleSky(skyTex, sampSky, normalize(float3(vdir.x, 0.03, vdir.z)));
-    float fog = 1.0 - exp(-dist * 0.0022);
-    col = lerp(col, hazeCol * 0.95, fog * 0.85);
+    if (camUnder) {
+        col = applyUnderwaterFog(col, u.camPosTime.xyz, wp, sunRadFull * 0.72, skyUp * 0.42 + skyHor * 0.30);
+    } else {
+        float3 hazeCol = sampleSky(skyTex, sampSky, normalize(float3(vdir.x, 0.03, vdir.z)));
+        float fog = 1.0 - exp(-dist * 0.0022);
+        col = lerp(col, hazeCol * 0.95, fog * 0.85);
+    }
     return float4(col, 1.0);
 }
