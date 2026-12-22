@@ -1,0 +1,228 @@
+#include "core/params.h"
+#include "gpu/vk.h"
+#include "render/renderer.h"
+#include "world/world.h"
+#include "app/interactive.h"
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <sstream>
+#include <chrono>
+
+using namespace tl;
+
+static void defineParams(){
+    auto& P = Params::I();
+    P.define("sun.elevation", 2.35, "deg", "Sun elevation above the horizon (0 = horizon)", -10.0, 90.0);
+    P.define("sun.azimuth", -9.0, "deg", "Sun azimuth (0 = toward -Z ocean, positive toward +X)", -180.0, 180.0);
+    P.define("sun.intensity", 2.24, "1", "Sun radiance scale driving sky scattering and direct lighting", 0.0, 100.0);
+    P.define("sun.color.r", 1.0, "1", "Sun tint red (linear)", 0.0, 4.0);
+    P.define("sun.color.g", 0.68, "1", "Sun tint green (linear)", 0.0, 4.0);
+    P.define("sun.color.b", 0.42, "1", "Sun tint blue (linear)", 0.0, 4.0);
+    P.define("sky.haze", 1.0, "1", "Aerosol/haze multiplier for sky scattering and horizon glow", 0.0, 5.0);
+    P.define("sky.clouds", 0.18, "1", "Cloud cover 0..1", 0.0, 1.0);
+    P.define("ocean.tide", 0.0, "m", "Sea level relative to the heightfield datum", -5.0, 5.0);
+    P.define("ocean.swell", 1.0, "1", "Primary swell amplitude multiplier", 0.0, 4.0);
+    P.define("ocean.choppiness", 0.6, "1", "Wave crest sharpness / chop", 0.0, 2.0);
+    P.define("ocean.foam", 0.85, "1", "Whitewater / foam amount", 0.0, 2.0);
+    P.define("ocean.roughness", 0.09, "1", "Microfacet roughness of water surface", 0.01, 0.5);
+    P.define("sand.wetness", 1.0, "1", "Wet-sand and swash film strength", 0.0, 2.0);
+    P.define("sand.ripples", 1.0, "1", "Sand ripple strength (planned hook to shader)", 0.0, 2.0);
+    P.define("wind.speed", 4.5, "m/s", "Wind speed driving waves, dust, spray and vegetation", 0.0, 80.0);
+    P.define("post.exposure", 0.92, "1", "Manual exposure multiplier", 0.05, 10.0);
+    P.define("post.bloom", 0.65, "1", "Bloom strength", 0.0, 3.0);
+    P.define("post.grain", 0.045, "1", "Filmic grain strength", 0.0, 0.5);
+    P.define("post.vignette", 1.0, "1", "Vignette strength", 0.0, 2.0);
+    P.define("shadow.bias", 0.0012, "1", "Shadow depth bias", 0.0, 0.05);
+    P.define("shadow.strength", 1.0, "1", "Shadow strength 0..1", 0.0, 1.0);
+    P.define("shadow.size", 2048.0, "px", "Shadow map size (power of two; up to 32768 virtual/tiled; huge maps need VRAM)", 512.0, 32768.0);
+    P.define("particles.dustDensity", 1.0, "1", "Ambient dust/salt mote density multiplier (applied at world start)", 0.0, 3.0);
+    P.define("render.fov", 56.0, "deg", "Vertical field of view", 20.0, 110.0);
+    P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation", 0.0, 24.0);
+    // General simulation parameters (exposed for the console/mod experiments; consumed by kernels as they land)
+    P.define("player.muscle.punchForce", 850.0, "N", "Peak actuator force of a punch (body mechanics + tissue limits still apply)", 0.0, 1e30);
+    P.define("player.tissue.bone.tensileStrength", 130e6, "Pa", "Cortical bone ultimate tensile stress", 0.0, 1e30);
+    P.define("player.tissue.skin.toughness", 3500.0, "J/m^2", "Skin tear energy per area", 0.0, 1e30);
+    P.define("core.gravity", 9.81, "m/s^2", "Gravitational acceleration at the active world surface", -1e6, 1e6);
+
+    // ---- Swash shallow-water simulation (all read fresh every step; see docs/SWASH_SIM.md) ----
+    P.define("swash.enabled", 1.0, "1", "Enable the GPU swash shallow-water simulation stepping", 0.0, 1.0);
+    P.define("swash.friction", 0.025, "s/m^(1/3)", "Bottom friction: Manning n (semi-implicit drag; 0.025 ~ sand/gravel)", 0.0, 2.0);
+    P.define("swash.infiltration", 2e-4, "m/s", "Darcy infiltration rate from water sheet into substrate (scaled by saturate(h/hRef))", 0.0, 1.0);
+    P.define("swash.evaporation", 5e-4, "1/s", "Substrate wetness evaporation/drying rate", 0.0, 10.0);
+    P.define("swash.drainage", 2e-3, "1/s", "Substrate gravity drainage rate (wetness decay)", 0.0, 10.0);
+    P.define("swash.foamGen", 1.0, "1", "Foam generation scale where breaking/turbulent dissipation occurs", 0.0, 10.0);
+    P.define("swash.foamDecay", 0.35, "1/s", "Suspended foam decay rate", 0.0, 10.0);
+    P.define("swash.foamStrand", 0.5, "1", "Rate of foam stranding onto bed when water sheet falls below foamMinDepth", 0.0, 10.0);
+    P.define("swash.foamMinDepth", 0.02, "m", "Water depth below which foam strands onto the bed", 0.0, 1.0);
+    P.define("swash.foamMax", 1.0, "1", "Maximum foam concentration cap", 0.0, 10.0);
+    P.define("swash.inflow.mean", 0.0, "m", "Seaward boundary mean water-level offset", -5.0, 5.0);
+    P.define("swash.inflow.amp", 0.32, "m", "Primary swell boundary amplitude", 0.0, 5.0);
+    P.define("swash.inflow.period", 9.0, "s", "Primary swell period", 0.5, 60.0);
+    P.define("swash.inflow.amp2", 0.12, "m", "Secondary swell boundary amplitude", 0.0, 5.0);
+    P.define("swash.inflow.period2", 5.5, "s", "Secondary swell period", 0.5, 60.0);
+    P.define("swash.inflow.phase", 0.0, "rad", "Secondary swell phase offset", -100.0, 100.0);
+    P.define("swash.inflow.angle", 0.0, "rad", "Inflow wave/flow direction relative to +z (0 = shoreward)", -3.14159265, 3.14159265);
+    P.define("swash.sediment.erode", 0.02, "1", "Sediment resuspension scale from bed shear", 0.0, 10.0);
+    P.define("swash.sediment.deposit", 0.02, "1", "Sediment deposition/settling scale", 0.0, 10.0);
+    P.define("swash.minDepth", 1e-4, "m", "Dry tolerance / minimum water depth [m]", 0.0, 0.1);
+    P.define("swash.maxSpeed", 20.0, "m/s", "Velocity cap for the shallow-water solver", 0.0, 200.0);
+    P.define("swash.substeps", 3.0, "1", "Minimum simulation substeps per frame (CFL may raise it)", 1.0, 64.0);
+    P.define("swash.turb.cs", 0.12, "1", "Turbulence eddy-viscosity closure coefficient (Smagorinsky/mixing length)", 0.0, 2.0);
+    P.define("swash.turb.damp", 0.2, "1/s", "Turbulent kinetic energy dissipation rate", 0.0, 10.0);
+    P.define("swash.sediment.shieldsCrit", 0.045, "1", "Critical Shields parameter for sediment resuspension", 0.0, 1.0);
+    P.define("swash.sediment.settling", 0.01, "m/s", "Sediment settling velocity", 0.0, 1.0);
+    P.define("swash.wind.drag", 0.0012, "1", "Surface wind shear drag coefficient", 0.0, 0.1);
+    P.define("wind.angle", 0.0, "rad", "Wind direction relative to +z (0 = blowing toward +z)", -3.14159265, 3.14159265);
+
+    // ---- Interactive camera / window / sim loop (read every frame; console-editable) ----
+    P.define("camera.walkMode", 0.0, "1", "0 = free-fly camera, 1 = walk on terrain (F toggles)", 0.0, 1.0);
+    P.define("camera.walkSpeed", 3.2, "m/s", "Walk speed", 0.1, 50.0);
+    P.define("camera.runSpeed", 7.0, "m/s", "Walk/run speed (Shift)", 0.1, 100.0);
+    P.define("camera.flySpeed", 9.0, "m/s", "Free-fly speed", 0.1, 500.0);
+    P.define("camera.lookSens", 0.10, "deg/count", "Mouse look sensitivity (degrees per raw mouse count)", 0.005, 2.0);
+    P.define("camera.eyeHeight", 1.70, "m", "Eye height above ground in walk mode", 0.2, 10.0);
+    P.define("sim.timeScale", 1.0, "1", "Simulation time scale (dt multiplier)", 0.0, 8.0);
+    P.define("sim.maxDt", 0.0333333, "s", "Maximum simulation dt per frame (clamps hitches)", 0.001, 0.25);
+    P.define("window.vsync", 1.0, "1", "1 = FIFO vsync, 0 = try mailbox/immediate", 0.0, 1.0);
+}
+
+static bool splitCommands(const std::string& s, std::vector<std::string>& out){
+    std::string cur;
+    for(char c : s){
+        if(c == ';' || c == '\n'){ if(!cur.empty()){ out.push_back(cur); cur.clear(); } }
+        else cur.push_back(c);
+    }
+    if(!cur.empty()) out.push_back(cur);
+    return true;
+}
+
+static void printHelp(){
+    printf("Tideline Engine\n");
+    printf("  (no --shot)            open the interactive window (live sim, WASD + mouse look, ~ console)\n");
+    printf("  --shot <path.png>      render a still (headless HDR->PNG)\n");
+    printf("  --selftest [dir]       scripted real-window selftest (default dir shots/selftest)\n");
+    printf("  --preset <1..4>        camera/light preset\n");
+    printf("  --width W --height H   window / output resolution (default 1600x900)\n");
+    printf("  --warmup N             warmup steps at 1/30 s for particles AND swash sim (default 100)\n");
+    printf("  --sim-init <mode>      swash initial state: beach|dry|bowl|channel (default beach)\n");
+    printf("  --dump-sim <prefix>    read back swash state/bed after frame; writes <prefix>depth/speed/foam/wetness.png + [sim] stats\n");
+    printf("  --dump-refl <png>      dump planar reflection debug image (headless)\n");
+    printf("  --exec \"cmd; cmd\"      run console commands before rendering / sim init\n");
+    printf("  --frames N             interactive: stop after N frames (0 = unlimited)\n");
+    printf("  --fixed-dt <sec>       interactive: force simulation dt per frame\n");
+    printf("  --novsync              interactive: prefer mailbox/immediate present\n");
+    printf("  --no-capture           interactive: do not capture the mouse on click\n");
+    printf("  --gpu <substr>         pick a Vulkan device whose name contains substr (e.g. nvidia, intel)\n");
+    printf("  --validate             enable Vulkan validation layer if installed\n");
+    printf("  --list-params          print parameter registry\n");
+    printf("  --help\n");
+    printf("Controls: click/Tab capture mouse, WASD + Space/Ctrl fly, Shift boost, wheel/+- FOV, F walk, 1-4 presets,\n");
+    printf("          ~ console (set/get/list/help/quit), F12 PNG screenshot, R reset velocity, Esc release/quit\n");
+}
+
+int main(int argc, char** argv){
+    std::string shot;
+    int presetIdx = 1, width = 1600, height = 900, warmup = 100;
+    std::string execCmds, dumpRefl, dumpSimPrefix, simInit = "beach";
+    bool listParams = false;
+    // interactive options
+    int maxFrames = 0;
+    double fixedDt = 0.0;
+    bool noVsync = false, noCapture = false, validate = false;
+    std::string gpuFilter, selftestDir;
+    bool selftestRequested = false;
+    for(int i=1;i<argc;i++){
+        std::string a = argv[i];
+        if(a=="--shot" && i+1<argc) shot = argv[++i];
+        else if(a=="--preset" && i+1<argc) presetIdx = atoi(argv[++i]);
+        else if(a=="--width" && i+1<argc) width = atoi(argv[++i]);
+        else if(a=="--height" && i+1<argc) height = atoi(argv[++i]);
+        else if(a=="--warmup" && i+1<argc) warmup = atoi(argv[++i]);
+        else if(a=="--exec" && i+1<argc) execCmds = argv[++i];
+        else if(a=="--dump-refl" && i+1<argc) dumpRefl = argv[++i];
+        else if(a=="--dump-sim" && i+1<argc) dumpSimPrefix = argv[++i];
+        else if(a=="--sim-init" && i+1<argc) simInit = argv[++i];
+        else if(a=="--frames" && i+1<argc) maxFrames = atoi(argv[++i]);
+        else if(a=="--fixed-dt" && i+1<argc) fixedDt = atof(argv[++i]);
+        else if(a=="--novsync") noVsync = true;
+        else if(a=="--no-capture") noCapture = true;
+        else if(a=="--validate") validate = true;
+        else if(a=="--gpu" && i+1<argc) gpuFilter = argv[++i];
+        else if(a=="--selftest"){
+            selftestRequested = true;
+            if(i+1<argc && argv[i+1][0] != '-') selftestDir = argv[++i];
+            else selftestDir = "shots/selftest";
+        }
+        else if(a=="--interactive"){ /* default when no --shot */ }
+        else if(a=="--list-params") listParams = true;
+        else if(a=="--help" || a=="-h"){ printHelp(); return 0; }
+    }
+    defineParams();
+    if(listParams){
+        auto v = Params::I().list();
+        for(auto p : v) printf("%s = %g %s\n", p->path.c_str(), p->value, p->unit.c_str());
+        return 0;
+    }
+    fprintf(stderr,"[dbg] world gen...\n");
+    World world;
+    world.generate(1337);
+    fprintf(stderr,"[dbg] world done\n");
+    if(presetIdx < 1 || presetIdx > (int)world.presets.size()) presetIdx = 1;
+    const auto& pre = world.presets[presetIdx-1];
+    auto& P = Params::I();
+    P.set("sun.elevation", pre.sunElDeg, false);
+    P.set("sun.azimuth", pre.sunAzDeg, false);
+    CameraState cam;
+    cam.pos = V3{ pre.x, world.heightAt(pre.x, pre.z) + pre.eyeHeight, pre.z };
+    cam.yawDeg = pre.yawDeg; cam.pitchDeg = pre.pitchDeg; cam.fovDeg = pre.fovDeg;
+
+    if(shot.empty()){
+        AppOptions opt;
+        opt.width = width; opt.height = height; opt.preset = presetIdx; opt.warmup = warmup;
+        opt.simInit = simInit; opt.execCmds = execCmds; opt.gpuFilter = gpuFilter;
+        opt.maxFrames = maxFrames; opt.fixedDt = fixedDt;
+        opt.noVsync = noVsync; opt.validate = validate; opt.captureOnClick = !noCapture;
+        opt.selftestDir = selftestRequested ? selftestDir : std::string();
+        return runInteractive(world, presetIdx, opt);
+    }
+
+    Gpu gpu;
+    if(!gpu.init(false)) return 2;
+    Renderer renderer;
+    if(!renderer.init(gpu, world, width, height, shot, true)) return 3;
+    P.onSet([&](const std::string& path, double){
+        if(path.rfind("sun.",0)==0 || path.rfind("sky.",0)==0) renderer.skyDirty = true;
+    });
+    if(!execCmds.empty()){
+        std::vector<std::string> cmds; splitCommands(execCmds, cmds);
+        for(auto& c : cmds){
+            std::string out = P.exec(c);
+            fprintf(stderr, "> %s\n%s\n", c.c_str(), out.c_str());
+        }
+    }
+    // swash initial condition (after --exec so params like ocean.tide influence it)
+    renderer.initSwash(simInit, P.getf("ocean.tide", 0.0));
+    // warmup before capture: particles AND swash advance at the same 1/30 s cadence (deterministic)
+    double tBase = pre.time;
+    for(int i=0;i<warmup;i++){
+        double tw = tBase - 3.0 + i*(1.0/30.0);
+        renderer.simParticles(tw, 1.0f/30.0f);
+        renderer.stepSwash(tw, 1.0f/30.0f);
+    }
+    double tFinal = tBase - 3.0 + warmup*(1.0/30.0) + 0.016;
+    auto t0 = std::chrono::high_resolution_clock::now();
+    renderer.renderFrame(cam, tFinal, 1.0f/60.0f, true);
+    gpu.waitIdle();
+    auto t1 = std::chrono::high_resolution_clock::now();
+    renderer.saveLdrPng(shot);
+    if(!dumpRefl.empty()) renderer.saveReflDebugPng(dumpRefl);
+    if(!dumpSimPrefix.empty()) renderer.dumpSim(dumpSimPrefix);
+    fprintf(stderr, "[tideline] frame time %.2f ms (%.1f fps)\n",
+            std::chrono::duration<double, std::milli>(t1-t0).count(),
+            1000.0/std::max(0.001, std::chrono::duration<double, std::milli>(t1-t0).count()));
+    renderer.shutdown();
+    gpu.shutdown();
+    return 0;
+}

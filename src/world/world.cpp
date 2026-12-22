@@ -1,0 +1,116 @@
+#include "world/world.h"
+#include <cmath>
+#include <algorithm>
+
+namespace tl {
+
+float World::shoreZ(float x) const {
+    return 5.0f + 3.2f*std::sin(x*0.021f + 0.4f) + 1.1f*std::sin(x*0.053f + 1.7f) + 0.45f*std::sin(x*0.11f + 0.2f);
+}
+
+float World::heightAtRaw(float x, float z) const {
+    float sz = shoreZ(x);
+    float s = z - sz;
+    float h;
+    if(s >= 0.0f){
+        h = 0.043f*s + 0.00030f*s*s;
+        // berm and dunes rising inland
+        float duneMask = smoothstep(14.0f, 52.0f, s);
+        float dune = 0.5f + 1.8f*fbm2(x*0.017f + 3.1f, z*0.017f - 1.2f, 4, 11)
+                   + 0.65f*std::sin(x*0.041f + z*0.033f + 1.4f);
+        h += duneMask * std::max(0.0f, dune) * 1.55f;
+        // dry beach undulation
+        h += 0.055f * (fbm2(x*0.075f + 9.0f, z*0.075f - 4.0f, 3, 17) - 0.5f) * smoothstep(0.0f, 9.0f, s);
+        // beach cusps / runnel micro relief near waterline
+        float cusp = std::sin(x*0.31f + 2.4f*fbm2(x*0.045f, z*0.045f, 2, 3));
+        h += 0.035f * cusp * std::exp(-(s*s)/(18.0f*18.0f)) * smoothstep(0.5f, 4.0f, s);
+        // micro wind ripples
+        h += 0.012f * (fbm2(x*0.35f, z*0.22f, 3, 29) - 0.5f) * smoothstep(1.0f, 6.0f, s);
+    } else {
+        // underwater bed: gentle shelf, sand bars, then drop-off
+        h = 0.070f*s - 0.00025f*s*s;
+        float shelf = std::exp(-(s*s)/(70.0f*70.0f));
+        float bar = std::sin(s*0.16f + 0.8f*std::sin(x*0.035f + 1.0f) + x*0.02f);
+        h += 0.16f * bar * shelf * smoothstep(0.0f, -9.0f, s) * (1.0f-smoothstep(-6.0f,-1.0f,s));
+        h += 0.035f * (fbm2(x*0.09f + 2.0f, z*0.09f + 6.0f, 3, 23) - 0.5f) * smoothstep(0.0f, -6.0f, s);
+        // small trough right at shore for a clean waterline
+        h -= 0.03f * std::exp(-((s+2.0f)*(s+2.0f))/(6.0f));
+    }
+    return h;
+}
+
+void World::generate(uint32_t s){
+    seed = s;
+    heights.resize(HM*HM);
+    for(int j=0;j<HM;j++){
+        float z = HM_MIN + (j + 0.5f) * (HM_SPAN / HM);
+        for(int i=0;i<HM;i++){
+            float x = HM_MIN + (i + 0.5f) * (HM_SPAN / HM);
+            heights[j*HM + i] = heightAtRaw(x, z);
+        }
+    }
+    // Boulder layout: deliberate composition like a real rocky shore, embedded in the sand.
+    boulders = {
+        // big foreground-left boulder pair (like reference frame 1)
+        { -5.8f,  4.6f, 2.15f, 1.55f, 1.65f, 0.35f, 101u, 5 },
+        { -9.3f,  2.6f, 1.35f, 1.05f, 1.25f, 1.20f, 202u, 4 },
+        // mid/right scattered shoreline rocks
+        {  1.25f, 3.85f, 0.52f, 0.40f, 0.48f, 0.30f, 303u, 4 },
+        {  4.75f, 4.75f, 0.78f, 0.56f, 0.66f, 2.10f, 404u, 4 },
+        {  3.45f, 2.10f, 1.15f, 0.82f, 0.95f, 0.72f, 505u, 4 },
+        // wet foreground stones on the sand
+        { -2.7f,  9.6f, 0.30f, 0.20f, 0.26f, 0.20f, 606u, 3 },
+        {  1.95f,10.35f,0.36f, 0.22f, 0.31f, 1.00f, 707u, 3 },
+        { -6.9f,  9.0f, 0.42f, 0.28f, 0.36f, 2.60f, 808u, 3 },
+        // distant rocks in the surf / along the coast
+        { -16.5f,-1.8f, 1.85f, 1.35f, 1.65f, 2.40f, 909u, 4 },
+        {  12.0f,-5.5f, 1.45f, 0.95f, 1.25f, 0.25f, 1010u, 4 },
+        {  21.0f, 1.0f, 0.95f, 0.65f, 0.85f, 1.70f, 1111u, 4 },
+        { -24.0f, 3.5f, 1.20f, 0.85f, 1.05f, 0.90f, 1212u, 4 },
+    };
+    presets = {
+        { "Golden shore",   -1.2f, 15.2f, 1.72f,   -3.0f, -7.5f, 56.0f, 2.35,  -9.0, 14.0 },
+        { "Wet sand",        4.3f,  8.4f, 1.55f,  -62.0f, -8.0f, 58.0f, 2.10, -20.0, 19.5 },
+        { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 1.85,  -4.0, 22.0 },
+        { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 4.20, -16.0, 11.0 },
+    };
+}
+
+float World::heightAt(float x, float z) const {
+    if(heights.empty()) return heightAtRaw(x, z);
+    float fx = (x - HM_MIN) / HM_SPAN * HM - 0.5f;
+    float fz = (z - HM_MIN) / HM_SPAN * HM - 0.5f;
+    int ix = (int)std::floor(fx), iz = (int)std::floor(fz);
+    float tx = fx - ix, tz = fz - iz;
+    tx = clampf(tx,0,1); tz = clampf(tz,0,1);
+    auto H = [&](int i,int j)->float{
+        i = std::max(0, std::min(HM-1, i)); j = std::max(0, std::min(HM-1, j));
+        return heights[j*HM + i];
+    };
+    float a = H(ix,iz), b = H(ix+1,iz), c = H(ix,iz+1), d = H(ix+1,iz+1);
+    return mixf(mixf(a,b,tx), mixf(c,d,tx), tz);
+}
+
+V3 World::normalAt(float x, float z) const {
+    float e = 0.35f;
+    float hl = heightAt(x-e,z), hr = heightAt(x+e,z), hd = heightAt(x,z-e), hu = heightAt(x,z+e);
+    return normalize(V3{ -(hr-hl), 2.0f*e, -(hu-hd) });
+}
+float World::slope(float x, float z) const {
+    float e=0.5f; float dx=(heightAt(x+e,z)-heightAt(x-e,z))/(2*e); float dz=(heightAt(x,z+e)-heightAt(x,z-e))/(2*e);
+    return std::sqrt(dx*dx+dz*dz);
+}
+
+V3 World::sunDirection(double elDeg, double azDeg){
+    double el = radians((float)elDeg), az = radians((float)azDeg);
+    return normalize(V3{ (float)(std::sin(az)*std::cos(el)), (float)std::sin(el), (float)(-std::cos(az)*std::cos(el)) });
+}
+
+void World::cameraBasis(float yawDeg, float pitchDeg, V3& fwd, V3& right, V3& up){
+    float yaw = radians(yawDeg), pitch = radians(pitchDeg);
+    fwd = normalize(V3{ std::sin(yaw)*std::cos(pitch), std::sin(pitch), -std::cos(yaw)*std::cos(pitch) });
+    right = normalize(cross(fwd, V3{0,1,0}));
+    up = cross(right, fwd);
+}
+
+} // namespace tl

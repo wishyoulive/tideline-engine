@@ -1,0 +1,182 @@
+#pragma once
+#include "gpu/vk.h"
+#include "world/world.h"
+#include "core/math.h"
+#include "sim/swash.h"
+#include <string>
+#include <vector>
+
+namespace tl {
+
+// UBO layout: 24 float4 slots, must match shaders/common.slang FrameUB exactly.
+struct UboData { float f[24][4]; };
+
+struct CameraState {
+    V3 pos{0,2,15};
+    float yawDeg = -3.0f;
+    float pitchDeg = -7.5f;
+    float fovDeg = 56.0f;
+};
+
+struct UiImage;
+
+class Renderer {
+public:
+    Gpu* gpu = nullptr;
+    World* world = nullptr;
+    int W = 1280, H = 720;
+    int RW = 0, RH = 0;      // reflection target size
+    int BW = 0, BH = 0;      // bloom target size
+    int SH = 2048;           // shadow map size
+    int particleCount = 160000;
+    float renderScale = 1.0f;
+
+    // public state for main / console
+    bool skyDirty = true;
+    bool headless = true;
+    double lastGpuMs = 0.0;
+
+    bool init(Gpu& g, World& w, int width, int height, const std::string& shotPath, bool headlessMode);
+    void shutdown();
+    void resizeTargets(int width, int height);
+    void setShadowSize(int size);
+    void simParticles(double time, float dt);
+    // Swash shallow-water simulation (compute kernel swash_step_main, ping-pong RGBA32F state/bed).
+    void initSwash(const std::string& mode, float seaLevel);
+    void stepSwash(double time, float dt);
+    bool dumpSim(const std::string& prefix);
+    bool swashReady() const { return swashInited; }
+    double swashInitialVolume() const { return simInitVolume; }
+    bool renderFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels = nullptr);
+    bool saveLdrPng(const std::string& path);
+    bool saveReflDebugPng(const std::string& path);
+    void regenerateSky();
+
+    // ---- windowed presentation ----
+    bool initSwapchain(VkSurfaceKHR surface, int width, int height);
+    bool resizeSwapchain(int width, int height);
+    void shutdownSwapchain();
+    bool presentFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels = nullptr);
+    bool hasSwapchain() const { return swapchainReady; }
+    bool swapchainOutOfDate() const { return swapOutOfDate; }
+    VkFormat swapchainFormat() const { return swapFormat; }
+    VkExtent2D swapchainExtent() const { return swapExtent; }
+    std::string pendingShotPath;      // if non-empty during presentFrame -> also renders offscreen LDR post; call saveScreenshot(path) afterwards
+    bool saveScreenshot(const std::string& path);
+    bool preferNoVsync = false;
+    VkSurfaceKHR vkSurface = VK_NULL_HANDLE;
+    int frameInFlight = 0;
+    UiImage* uiImage = nullptr;       // W x H RGBA8; uploaded when dirty (ignored if size != W,H)
+
+private:
+    // images & buffers
+    Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
+    Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
+    Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
+    Buf particlesBuf;
+    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash;
+    VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE;
+
+    // meshes
+    uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
+
+    // descriptor layouts & pipeline layouts
+    VkDescriptorSetLayout sceneLayout = VK_NULL_HANDLE, simLayout = VK_NULL_HANDLE, skyGenLayout = VK_NULL_HANDLE,
+                          bloomLayout = VK_NULL_HANDLE, postLayout = VK_NULL_HANDLE, swashLayout = VK_NULL_HANDLE;
+    VkPipelineLayout scenePipeLayout = VK_NULL_HANDLE, simPipeLayout = VK_NULL_HANDLE, skyGenPipeLayout = VK_NULL_HANDLE,
+                     bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE;
+    VkDescriptorPool descPool = VK_NULL_HANDLE;
+    VkDescriptorSet dsetShadow = VK_NULL_HANDLE, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
+                      dsetSim = VK_NULL_HANDLE, dsetSky = VK_NULL_HANDLE,
+                      dsetBloomPre = VK_NULL_HANDLE, dsetBloomH = VK_NULL_HANDLE, dsetBloomV = VK_NULL_HANDLE,
+                      dsetPost = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+
+    // render passes & framebuffers
+    VkRenderPass shadowRP = VK_NULL_HANDLE, reflRP = VK_NULL_HANDLE, mainRP = VK_NULL_HANDLE, ldrRP = VK_NULL_HANDLE;
+    VkFramebuffer fbShadow = VK_NULL_HANDLE, fbRefl = VK_NULL_HANDLE, fbMain = VK_NULL_HANDLE, fbLdr = VK_NULL_HANDLE;
+
+    // pipelines
+    VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE,
+               pipeOcean = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
+               pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,
+               pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE;
+
+    // swapchain (windowed)
+    bool swapchainReady = false;
+    bool swapOutOfDate = false;
+    bool swapFormatSrgb = false;
+    bool uiUploadPending = false;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkFormat swapFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    VkExtent2D swapExtent{};
+    VkPresentModeKHR swapPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+    std::vector<VkImage> swapImages;
+    std::vector<VkImageView> swapViews;
+    std::vector<VkFramebuffer> swapFbs;
+    VkRenderPass swapRP = VK_NULL_HANDLE;
+    VkPipeline pipeSwapPost = VK_NULL_HANDLE;
+    VkSemaphore semAcquire = VK_NULL_HANDLE, semRender = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkCommandBuffer frameCmd = VK_NULL_HANDLE;
+    Buf uiStaging;
+    bool everPresented = false;
+    std::string shotPath;
+
+    // sun/shadow state computed per frame
+    float clipMain[4][4]{}, clipRefl[4][4]{}, clipShadow[4][4]{};
+    V4 sunDirIntensity{}, sunColor{};
+    V3 lightDir{};
+    float seaLevel = 0.0f;
+
+    // swash sim state
+    int swashCur = 0;
+    bool swashInited = false;
+    SwashInitMode swashInitMode = SwashInitMode::Beach;
+    double simInitVolume = 0.0;
+    double simMinBed = 0.0;
+    uint32_t simFrame = 0;
+    int swashSubstepWarned = 0;
+
+    // helpers
+    void createImages(int width, int height);
+    void destroyImages();
+    void createSizeDependentImages();
+    void destroySizeDependentImages();
+    void createSizeFramebuffers();
+    void createWindowImages();
+    void destroyWindowImages();
+    bool createSwapExchange(int width, int height);
+    bool createSwapRenderResources();
+    bool createSwapObjects(int width, int height);
+    void destroySwapObjects();
+    void cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time, float dt, bool advanceParticles);
+    void cmdBloom(VkCommandBuffer cmd);
+    void cmdPostLdr(VkCommandBuffer cmd);
+    void cmdPostSwap(VkCommandBuffer cmd, uint32_t imageIndex);
+    void cmdUploadUi(VkCommandBuffer cmd);
+    void createRenderPasses();
+    void createPipelines();
+    void createDescriptorSets();
+    void writeDescriptors();
+    void writeSwashDescriptors();
+    void writeSceneSwashDescriptors();
+    void uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed);
+    void generateMeshes();
+    void uploadHeightmap();
+    void initParticles();
+    void updateUboBuffers(const CameraState& cam, double time, float dt);
+    void cmdGenerateSky(VkCommandBuffer cmd);
+    void cmdParticles(VkCommandBuffer cmd, bool compute, double time, float dt);
+    void buildClipMatrices(const CameraState& cam);
+    void setCommon(UboData& d, const CameraState& cam, double time, float dt, int passMode, int pw, int ph, V3 camPosOverride);
+    void computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget);
+};
+
+// Minimal RGBA8 UI overlay generated by CPU (stroke font / console / HUD)
+struct UiImage {
+    int w = 0, h = 0;
+    std::vector<uint8_t> pixels;
+    bool dirty = true;
+};
+
+} // namespace tl

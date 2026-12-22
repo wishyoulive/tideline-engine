@@ -1,0 +1,660 @@
+// Interactive desktop mode: Win32 window + Vulkan swapchain real-time loop.
+#include <windows.h>
+
+#include "app/interactive.h"
+#include "app/camera.h"
+#include "core/params.h"
+#include "platform/window.h"
+#include "render/renderer.h"
+#include "ui/ui.h"
+#include "ui/console.h"
+#include "world/world.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace tl {
+
+namespace {
+
+void splitCmds(const std::string& s, std::vector<std::string>& out){
+    std::string cur;
+    for(char c : s){
+        if(c == ';' || c == '\n'){ if(!cur.empty()){ out.push_back(cur); cur.clear(); } }
+        else cur.push_back(c);
+    }
+    if(!cur.empty()) out.push_back(cur);
+}
+
+void ensureDirRec(const std::string& path){
+    if(path.empty()) return;
+    std::string cur;
+    for(size_t i=0;i<path.size();++i){
+        char c = path[i];
+        cur.push_back(c);
+        if(c == '/' || c == '\\'){
+            if(cur.size() > 1) CreateDirectoryA(cur.c_str(), nullptr);
+        }
+    }
+    if(!cur.empty()) CreateDirectoryA(cur.c_str(), nullptr);
+}
+
+bool fileOk(const std::string& path, long minBytes){
+    FILE* f = fopen(path.c_str(), "rb");
+    if(!f) return false;
+    unsigned char sig[8] = {0};
+    size_t n = fread(sig, 1, 8, f);
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fclose(f);
+    if(n < 8 || sz < minBytes) return false;
+    static const unsigned char png[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    return memcmp(sig, png, 8) == 0;
+}
+
+std::string timestampName(){
+    std::time_t t = std::time(nullptr);
+    std::tm tmv{};
+#if defined(_WIN32)
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
+    char buf[64];
+    std::strftime(buf, sizeof(buf), "tideline_%Y%m%d_%H%M%S.png", &tmv);
+    return std::string(buf);
+}
+
+bool logContains(const Console& c, const std::string& needle, int fromLine = 0){
+    for(int i = std::max(0, fromLine); i < (int)c.log.size(); ++i){
+        if(c.log[(size_t)i].find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
+struct AppCtx {
+    CameraState* cam = nullptr;
+    float fps = 0.0f;
+    double frameMs = 0.0;
+    int W = 0, H = 0;
+    const char* presetName = "";
+    double simTime = 0.0;
+    bool walkMode = false;
+};
+
+std::string camInfoHook(void* u){
+    auto* c = (AppCtx*)u;
+    if(!c || !c->cam) return "cam: unavailable";
+    char b[192];
+    snprintf(b, sizeof(b), "pos %.2f %.2f %.2f  yaw %.2f  pitch %.2f  fov %.1f  %s",
+             (double)c->cam->pos.x, (double)c->cam->pos.y, (double)c->cam->pos.z,
+             (double)c->cam->yawDeg, (double)c->cam->pitchDeg, (double)c->cam->fovDeg,
+             c->walkMode ? "walk" : "fly");
+    return std::string(b);
+}
+
+std::string fpsInfoHook(void* u){
+    auto* c = (AppCtx*)u;
+    if(!c) return "fps: unavailable";
+    char b[160];
+    snprintf(b, sizeof(b), "fps %.1f  frame %.2f ms  %dx%d  preset %s  simT %.2f s",
+             (double)c->fps, c->frameMs, c->W, c->H, c->presetName ? c->presetName : "?", c->simTime);
+    return std::string(b);
+}
+
+struct Selftest {
+    bool active = false;
+    std::string dir;
+    int pass = 0, fail = 0;
+    std::vector<std::string> lines;
+    std::vector<std::string> shots;
+
+    // scripted state
+    V3 pos0{}; bool havePos0 = false;
+    float yaw0 = 0.0f; bool haveYaw0 = false;
+    int logStart = 0;
+    size_t presentedBeforeMin = 0;
+    bool minSeen = false;
+    float yawCap0 = 0.0f; bool haveYawCap0 = false;
+    bool quitViaConsole = false;
+    int quitFrame = -1;
+    bool resizedChecked = false;
+
+    void check(bool cond, const char* name, const std::string& detail){
+        if(cond){ ++pass; } else { ++fail; }
+        char head[256];
+        snprintf(head, sizeof(head), "[selftest] %s %s", cond ? "PASS" : "FAIL", name);
+        printf("%s%s%s\n", head, detail.empty() ? "" : " | ", detail.c_str());
+        fflush(stdout);
+        lines.push_back(std::string(head) + (detail.empty() ? "" : " | " + detail));
+    }
+
+    bool writeReport(const std::string& extra) const {
+        if(dir.empty()) return false;
+        std::string path = dir + "/selftest_report.txt";
+        std::ofstream f(path.c_str(), std::ios::out | std::ios::trunc);
+        if(!f) return false;
+        f << "Tideline Engine selftest report\n";
+        f << extra << "\n";
+        for(const auto& l : lines) f << l << "\n";
+        f << "SUMMARY: " << pass << " PASS, " << fail << " FAIL\n";
+        for(const auto& s : shots) f << "shot: " << s << "\n";
+        return true;
+    }
+};
+
+} // namespace
+
+int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
+    AppOptions opt = optIn;
+    auto& P = Params::I();
+    if(world.presets.empty()){ fprintf(stderr, "[tideline] no camera presets\n"); return 2; }
+    if(presetIdx < 1 || presetIdx > (int)world.presets.size()) presetIdx = 1;
+
+    Selftest st;
+    st.active = !opt.selftestDir.empty();
+    st.dir = opt.selftestDir;
+    if(st.active){
+        ensureDirRec(st.dir);
+        if(opt.maxFrames == 0) opt.maxFrames = 260;
+        if(opt.fixedDt <= 0.0) opt.fixedDt = 1.0 / 60.0;
+    }
+    if(!opt.shotDir.empty()) ensureDirRec(opt.shotDir);
+    if(opt.validate){
+#if defined(_WIN32)
+        SetEnvironmentVariableA("TIDELINE_VALIDATION", "1");
+#endif
+    }
+
+    CameraState cam;
+    auto applyPreset = [&](int idx){
+        if(idx < 1) idx = 1;
+        if(idx > (int)world.presets.size()) idx = (int)world.presets.size();
+        presetIdx = idx;
+        const auto& pre = world.presets[(size_t)idx - 1];
+        cam.pos = V3{ pre.x, world.heightAt(pre.x, pre.z) + pre.eyeHeight, pre.z };
+        cam.yawDeg = pre.yawDeg; cam.pitchDeg = pre.pitchDeg; cam.fovDeg = pre.fovDeg;
+        P.set("sun.elevation", pre.sunElDeg, false);
+        P.set("sun.azimuth", pre.sunAzDeg, false);
+        P.set("render.fov", pre.fovDeg, false);
+    };
+    applyPreset(presetIdx);
+
+    InputState in;
+    WindowDesc wd;
+    wd.width = opt.width; wd.height = opt.height;
+    wd.title = L"Tideline Engine";
+    Window* win = windowCreate(wd, &in);
+    if(!win){ fprintf(stderr, "[tideline] failed to create window\n"); return 2; }
+
+    // Resolve initial client size (physical pixels).
+    int initW = opt.width, initH = opt.height;
+    {
+        int cw = 0, ch = 0;
+        if(windowClientSize(win, cw, ch) && cw >= 32 && ch >= 32){ initW = cw; initH = ch; }
+    }
+
+    Gpu gpu;
+    if(!gpu.init(true, windowNativeHandle(win), opt.gpuFilter.empty() ? nullptr : opt.gpuFilter.c_str())){
+        fprintf(stderr, "[tideline] GPU init failed (surface/window)\n");
+        windowDestroy(win);
+        return 2;
+    }
+
+    Renderer renderer;
+    if(!renderer.init(gpu, world, initW, initH, "", false)){
+        fprintf(stderr, "[tideline] renderer init failed\n");
+        gpu.shutdown();
+        windowDestroy(win);
+        return 3;
+    }
+    P.onSet([&](const std::string& path, double v){
+        if(path.rfind("sun.", 0) == 0 || path.rfind("sky.", 0) == 0) renderer.skyDirty = true;
+        if(path == "shadow.size") renderer.setShadowSize((int)v);
+    });
+    renderer.preferNoVsync = opt.noVsync || P.getf("window.vsync", 1.0f) < 0.5f;
+    if(!renderer.initSwapchain(gpu.surface, initW, initH)){
+        fprintf(stderr, "[tideline] swapchain init failed\n");
+        renderer.shutdown(); gpu.shutdown(); windowDestroy(win);
+        return 3;
+    }
+    in.clientW = renderer.W; in.clientH = renderer.H;
+
+    UiImage ui;
+    auto uiAlloc = [&](int w, int h){
+        if(w < 1) w = 1;
+        if(h < 1) h = 1;
+        ui.w = w; ui.h = h;
+        ui.pixels.assign((size_t)w * (size_t)h * 4u, 0);
+        ui.dirty = true;
+    };
+    uiAlloc(renderer.W, renderer.H);
+    renderer.uiImage = &ui;
+
+    Console console;
+    CameraCtl ctl;
+    ctl.resetFromParams(P);
+    consoleAppend(console, "Tideline Engine ready.  ~ console   F12 screenshot   F walk   Esc release/quit",
+                  consoleCols(ui));
+
+    // --exec commands before sim init (same order as headless --shot).
+    if(!opt.execCmds.empty()){
+        std::vector<std::string> cmds;
+        splitCmds(opt.execCmds, cmds);
+        for(auto& c : cmds){
+            std::string out = P.exec(c);
+            fprintf(stderr, "> %s\n%s\n", c.c_str(), out.c_str());
+        }
+    }
+
+    renderer.initSwash(opt.simInit, P.getf("ocean.tide", 0.0));
+    {
+        const auto& pre = world.presets[(size_t)presetIdx - 1];
+        const double tBase = pre.time;
+        for(int i = 0; i < opt.warmup; ++i){
+            double tw = tBase - 3.0 + i * (1.0 / 30.0);
+            renderer.simParticles(tw, 1.0f / 30.0f);
+            renderer.stepSwash(tw, 1.0f / 30.0f);
+        }
+    }
+    double tSim = world.presets[(size_t)presetIdx - 1].time - 3.0 + opt.warmup / 30.0 + 0.016;
+
+    // Shot naming.
+    int shotCounter = 0;
+    auto nextShotPath = [&]() -> std::string {
+        if(st.active){
+            ++shotCounter;
+            return st.dir + "/selftest_shot_" + std::to_string(shotCounter) + ".png";
+        }
+        return opt.shotDir.empty() ? timestampName() : (opt.shotDir + "/" + timestampName());
+    };
+
+    AppCtx ctx;
+    ctx.cam = &cam;
+    ctx.W = renderer.W; ctx.H = renderer.H;
+    ctx.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
+    ctx.walkMode = ctl.walkMode;
+    ConsoleHooks hooks;
+    hooks.camInfo = camInfoHook;
+    hooks.fpsInfo = fpsInfoHook;
+    hooks.user = &ctx;
+
+    windowSetTitle(win, "Tideline Engine");
+
+    using Clock = std::chrono::steady_clock;
+    auto tPrev = Clock::now();
+    auto frameStart = tPrev;
+    uint64_t frame = 0, framesPresented = 0;
+    int presentErrors = 0, outOfDateEvents = 0, resizeFails = 0;
+    int screenshotCount = 0;
+    double fpsEma = 60.0, fpsDisplay = 60.0, msDisplay = 16.7;
+    double titleT = 0.0, statT = 0.0, frameTimeSumMs = 0.0;
+    std::string pendingShot;
+    std::string lastHudLine, lastConsoleSig;
+    bool fatal = false;
+
+    auto redrawUi = [&](){
+        UiCanvas cv;
+        cv.begin(ui);
+        if(console.open) consoleDraw(ui, console);
+        HudInfo hud;
+        hud.fps = (float)fpsDisplay;
+        hud.frameMs = msDisplay;
+        hud.simTime = tSim;
+        hud.camPos = cam.pos;
+        hud.yawDeg = cam.yawDeg; hud.pitchDeg = cam.pitchDeg; hud.fovDeg = cam.fovDeg;
+        hud.walkMode = ctl.walkMode; hud.captured = in.mouseCaptured;
+        hud.W = ui.w; hud.H = ui.h;
+        hud.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
+        hud.status = console.status.empty() ? nullptr : console.status.c_str();
+        drawHud(ui, hud);
+        ui.dirty = true;
+    };
+
+    while(true){
+        auto now = Clock::now();
+        double dtReal = std::chrono::duration<double>(now - tPrev).count();
+        tPrev = now;
+        if(dtReal < 0.0) dtReal = 0.0;
+        if(dtReal > 0.25) dtReal = 0.25;
+        if(dtReal <= 1e-6) dtReal = 1.0 / 60.0;
+
+        windowPumpMessages(win);
+
+        // ---------------- selftest injection (before processing) ----------------
+        if(st.active){
+            const int f = (int)frame;
+            auto key = [&](int vk, bool down){ windowInjectKey(win, vk, down); };
+            auto chars = [&](const char* s){ for(const char* p = s; *p; ++p) windowInjectChar(win, (unsigned char)*p); };
+            if(f == 1) key('W', true);
+            if(f >= 2 && f <= 39) windowInjectMouseDelta(win, +6, 0);
+            if(f == 40) key('W', false);
+            if(f == 45) key(0xC0, true);            // backtick down (open console)
+            if(f == 46) key(0xC0, false);
+            if(f == 50) chars("set swash.inflow.amp 0.1");
+            if(f == 52) windowInjectChar(win, 13);
+            if(f == 55) chars("get swash.inflow.amp");
+            if(f == 57) windowInjectChar(win, 13);
+            if(f == 60) chars("cam");
+            if(f == 62) windowInjectChar(win, 13);
+            if(f == 65) chars("set swash.inflow.amp 0.32");
+            if(f == 67) windowInjectChar(win, 13);
+            if(f == 70) key(VK_F12, true);
+            if(f == 71) key(VK_F12, false);
+            if(f == 78) key(0xC0, true);            // close console
+            if(f == 79) key(0xC0, false);
+            if(f == 84){ windowSetMouseCaptured(win, true); in.mouseDX = in.mouseDY = 0; }
+            if(f == 86 || f == 87) in.mouseDX = in.mouseDY = 0;   // discard WM_INPUT warp event from cursor centring
+            if(f >= 88 && f <= 104) windowInjectMouseDelta(win, +10, 0);
+            if(f == 106) windowSetMouseCaptured(win, false);
+            if(f == 112) key(VK_F12, true);         // clean scene screenshot
+            if(f == 113) key(VK_F12, false);
+            if(f == 120) windowResizeClient(win, 1024, 600);
+            if(f == 132){ st.presentedBeforeMin = framesPresented; windowMinimize(win, true); }
+            if(f == 144) windowMinimize(win, false);
+            if(f == 168) key(0xC0, true);           // reopen console for fps + quit
+            if(f == 169) key(0xC0, false);
+            if(f == 172) chars("fps");
+            if(f == 174) windowInjectChar(win, 13);
+            if(f == 177) chars("quit");
+            if(f == 179) windowInjectChar(win, 13);
+        }
+
+        if(in.quitRequested) break;
+
+        // Resize / out-of-date swapchain handling
+        if(in.resized || renderer.swapchainOutOfDate()){
+            in.resized = false;
+            if(!in.minimized && in.clientW >= 32 && in.clientH >= 32){
+                if(!renderer.resizeSwapchain(in.clientW, in.clientH)){
+                    ++resizeFails; ++outOfDateEvents;
+                    fprintf(stderr, "[tideline] resizeSwapchain(%d,%d) failed (%d)\n", in.clientW, in.clientH, resizeFails);
+                    if(resizeFails >= 4){ fatal = true; break; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                } else {
+                    resizeFails = 0;
+                    if(ui.w != renderer.W || ui.h != renderer.H) uiAlloc(renderer.W, renderer.H);
+                }
+            }
+        }
+        if(in.minimized || in.clientW < 32 || in.clientH < 32){
+            if(st.active) st.minSeen = true;
+            consoleTick(console, dtReal);
+            in.endFrame();
+            ++frame;
+            if(opt.maxFrames && (int)frame >= opt.maxFrames) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            continue;
+        }
+
+        float dtSim = (float)(opt.fixedDt > 0.0
+            ? opt.fixedDt
+            : std::min(std::max(dtReal, 1.0 / 240.0), (double)P.getf("sim.maxDt", 0.0333333)) * P.getf("sim.timeScale", 1.0));
+        if(dtSim < 0.0f) dtSim = 0.0f;
+
+        // ---------------- input: console / camera ----------------
+        if(in.keyPressed[0xC0]){   // `~`
+            bool opening = !console.open;
+            consoleOpen(console, opening, in);
+            if(opening){
+                windowSetMouseCaptured(win, false);
+                in.clearAll();
+            }
+        }
+
+        if(in.keyPressed[VK_F12]) pendingShot = nextShotPath();
+
+        if(console.open){
+            std::string submitted;
+            ConsoleAction act;
+            if(consoleEdit(console, in, dtReal, consoleCols(ui), submitted)){
+                act = consoleExec(console, submitted, consoleCols(ui), &hooks);
+            }
+            if(act.quit){
+                if(st.active) st.check(logContains(console, "quitting", st.logStart), "console_quit", "quit command accepted");
+                st.quitViaConsole = true; st.quitFrame = (int)frame; in.quitRequested = true;
+            }
+            if(act.screenshot){ pendingShot = nextShotPath(); }
+        } else {
+            consoleTick(console, dtReal);
+            if(in.keyPressed[VK_ESCAPE]){
+                if(in.mouseCaptured){ windowSetMouseCaptured(win, false); in.clearAll(); }
+                else in.quitRequested = true;
+            }
+            for(int k = 0; k < 4; ++k){
+                if(in.keyPressed['1' + k] && k < (int)world.presets.size()){
+                    applyPreset(k + 1);
+                    ctx.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
+                    consoleSetStatus(console, std::string("preset: ") + ctx.presetName);
+                }
+            }
+            ctl.update(in, dtSim, world, cam, P);
+            if(opt.captureOnClick && !in.mouseCaptured && in.lButton && in.focused){
+                windowSetMouseCaptured(win, true);
+                in.clearAll();
+            }
+        }
+        if(in.quitRequested) break;
+
+        // ---------------- UI overlay redraw ----------------
+        ctx.fps = (float)fpsDisplay; ctx.frameMs = msDisplay; ctx.W = renderer.W; ctx.H = renderer.H;
+        ctx.simTime = tSim; ctx.walkMode = ctl.walkMode;
+        {
+            char hudLine[256];
+            snprintf(hudLine, sizeof(hudLine), "%.1f|%dx%d|%d|%s|%d|%d|%.2f|%.2f|%.2f|%.1f|%.1f|%.1f|%s|%s",
+                     fpsDisplay, renderer.W, renderer.H, presetIdx, world.presets[(size_t)presetIdx - 1].name.c_str(),
+                     (int)ctl.walkMode, (int)in.mouseCaptured,
+                     (double)cam.pos.x, (double)cam.pos.y, (double)cam.pos.z,
+                     (double)cam.yawDeg, (double)cam.pitchDeg, (double)cam.fovDeg,
+                     console.status.c_str(), console.open ? "C" : "N");
+            char sig[256];
+            snprintf(sig, sizeof(sig), "%d|%zu|%zu|%d|%zu|%s", (int)console.open, console.input.size(), console.cursor,
+                     (int)console.blinkOn, console.log.size(), console.status.c_str());
+            if(ui.dirty || lastHudLine != hudLine || lastConsoleSig != sig){
+                redrawUi();
+                lastHudLine = hudLine;
+                lastConsoleSig = sig;
+            }
+        }
+
+        // ---------------- present ----------------
+        tSim += dtSim;
+        renderer.pendingShotPath = pendingShot;
+        bool ok = renderer.presentFrame(cam, tSim, dtSim, true);
+        renderer.pendingShotPath.clear();
+        if(ok){
+            ++framesPresented;
+            frameTimeSumMs += dtReal * 1000.0;
+            double inst = (dtReal > 1e-5) ? (1.0 / dtReal) : 60.0;
+            if(inst > 240.0) inst = 240.0;
+            fpsEma = fpsEma * 0.90 + inst * 0.10;
+            if(!pendingShot.empty()){
+                if(renderer.saveScreenshot(pendingShot)){
+                    ++screenshotCount;
+                    st.shots.push_back(pendingShot);
+                    consoleSetStatus(console, "saved " + pendingShot);
+                } else {
+                    consoleSetStatus(console, "screenshot failed: " + pendingShot);
+                }
+                pendingShot.clear();
+            }
+        } else {
+            if(renderer.swapchainOutOfDate()){
+                ++outOfDateEvents;
+                in.resized = true;
+            } else {
+                ++presentErrors;
+                if(presentErrors > 10){ fatal = true; break; }
+            }
+        }
+        statT += dtReal;
+        titleT += dtReal;
+        if(statT >= 0.2){
+            statT = 0.0;
+            fpsDisplay = fpsEma;
+            msDisplay = (fpsDisplay > 1.0) ? (1000.0 / fpsDisplay) : 0.0;
+        }
+        if(titleT >= 0.25){
+            titleT = 0.0;
+            char title[160];
+            snprintf(title, sizeof(title), "Tideline Engine | %.0f fps | %dx%d | %s",
+                     fpsDisplay, renderer.W, renderer.H, world.presets[(size_t)presetIdx - 1].name.c_str());
+            windowSetTitle(win, title);
+        }
+
+        // ---------------- selftest checks after processing ----------------
+        if(st.active){
+            const int f = (int)frame;
+            if(f == 0){
+                char d[256];
+                snprintf(d, sizeof(d), "device=%s extent=%ux%u format=%d presentMode=%d",
+                         gpu.props.deviceName, renderer.swapchainExtent().width, renderer.swapchainExtent().height,
+                         (int)renderer.swapchainFormat(), (int)renderer.preferNoVsync);
+                bool fmtOk = renderer.swapchainFormat() == VK_FORMAT_B8G8R8A8_UNORM ||
+                             renderer.swapchainFormat() == VK_FORMAT_R8G8B8A8_UNORM ||
+                             renderer.swapchainFormat() == VK_FORMAT_B8G8R8A8_SRGB ||
+                             renderer.swapchainFormat() == VK_FORMAT_R8G8B8A8_SRGB;
+                st.check(renderer.hasSwapchain() && renderer.swapchainExtent().width >= 32 &&
+                         renderer.swapchainExtent().height >= 32 && fmtOk, "swapchain_ready", d);
+                st.check(std::strlen(gpu.props.deviceName) > 0, "gpu_device", std::string(gpu.props.deviceName));
+            }
+            if(f == 1){ st.pos0 = cam.pos; st.havePos0 = true; }
+            if(f == 2){ st.yaw0 = cam.yawDeg; st.haveYaw0 = true; }
+            if(f == 42 && st.havePos0 && st.haveYaw0){
+                float dist = length(cam.pos - st.pos0);
+                float dyaw = cam.yawDeg - st.yaw0;
+                char d[192];
+                snprintf(d, sizeof(d), "moved=%.2f m yawDelta=%.2f deg framesPresented=%llu",
+                         (double)dist, (double)dyaw, (unsigned long long)framesPresented);
+                st.check(dist >= 1.0f, "fly_move_wasd", d);
+                st.check(std::fabs(dyaw) >= 5.0f, "mouse_look_fly", d);
+                st.check(framesPresented >= 30, "present_frames", d);
+            }
+            if(f == 46){
+                st.check(console.open && !in.mouseCaptured, "console_open", "backtick toggled console, mouse released");
+                st.logStart = (int)console.log.size();
+            }
+            if(f == 53){
+                double v = P.get("swash.inflow.amp", -1.0);
+                char d[128]; snprintf(d, sizeof(d), "swash.inflow.amp=%.4f", v);
+                st.check(std::fabs(v - 0.1) < 1e-4 && logContains(console, "swash.inflow.amp", st.logStart), "console_set_param", d);
+            }
+            if(f == 54) st.logStart = (int)console.log.size();
+            if(f == 58){
+                bool ok2 = logContains(console, "0.1", st.logStart);
+                st.check(ok2, "console_get_param", "get swash.inflow.amp echoed value");
+            }
+            if(f == 63){
+                st.check(logContains(console, "yaw", st.logStart), "console_cam", "cam command printed camera info");
+            }
+            if(f == 68){
+                double v = P.get("swash.inflow.amp", -1.0);
+                char d[128]; snprintf(d, sizeof(d), "swash.inflow.amp=%.4f", v);
+                st.check(std::fabs(v - 0.32) < 1e-4, "console_restore_param", d);
+            }
+            if(f == 74){
+                std::string p = st.dir + "/selftest_shot_1.png";
+                bool ok3 = fileOk(p, 50000);
+                st.check(ok3, "screenshot_console_png", p);
+            }
+            if(f == 81){
+                st.check(!console.open, "console_close", "backtick closed console");
+            }
+            if(f == 88){
+                st.check(in.mouseCaptured, "mouse_capture_active", "windowSetMouseCaptured(true) captured raw mouse");
+                st.yawCap0 = cam.yawDeg; st.haveYawCap0 = true;
+            }
+            if(f == 108 && st.haveYawCap0){
+                float dyaw = cam.yawDeg - st.yawCap0;
+                char d[160];
+                snprintf(d, sizeof(d), "captured_delta_yaw=%.2f deg", (double)dyaw);
+                st.check(std::fabs(dyaw) >= 6.0f && !in.mouseCaptured, "mouse_capture_look", d);
+            }
+            if(f == 116){
+                std::string p = st.dir + "/selftest_shot_2.png";
+                bool ok4 = fileOk(p, 50000);
+                st.check(ok4, "screenshot_scene_png", p);
+            }
+            if(f == 124){
+                char d[160];
+                snprintf(d, sizeof(d), "renderer=%dx%d extent=%ux%u ui=%dx%d",
+                         renderer.W, renderer.H, renderer.swapchainExtent().width, renderer.swapchainExtent().height, ui.w, ui.h);
+                st.check(renderer.W == 1024 && renderer.H == 600 &&
+                         renderer.swapchainExtent().width == 1024 && renderer.swapchainExtent().height == 600 &&
+                         ui.w == 1024 && ui.h == 600, "resize_swapchain", d);
+                st.resizedChecked = true;
+            }
+            if(f == 132) st.presentedBeforeMin = framesPresented;
+            if(f >= 133 && f <= 150 && in.minimized) st.minSeen = true;
+            if(f == 160){
+                char d[160];
+                snprintf(d, sizeof(d), "minimized_seen=%d presented_before=%llu after=%llu",
+                         (int)st.minSeen, (unsigned long long)st.presentedBeforeMin, (unsigned long long)framesPresented);
+                st.check(st.minSeen && framesPresented > st.presentedBeforeMin, "minimize_restore_present", d);
+            }
+            if(f == 170){
+                st.check(console.open, "console_reopen", "backtick reopened console");
+            }
+            if(f == 175){
+                st.check(logContains(console, "simT", st.logStart), "console_fps", "fps command output logged");
+            }
+            if(f == 177) st.logStart = (int)console.log.size();
+        }
+
+        in.endFrame();
+        ++frame;
+        if(opt.maxFrames && (int)frame >= opt.maxFrames) break;
+    }
+
+    auto frameEnd = Clock::now();
+    double wallS = std::chrono::duration<double>(frameEnd - frameStart).count();
+    double avgMs = framesPresented ? (frameTimeSumMs / (double)framesPresented) : 0.0;
+    fprintf(stderr, "[tideline] interactive: %llu frames, %llu presented, %d present errors, %d out-of-date, avg %.2f ms, %.1f fps, shots %d\n",
+            (unsigned long long)frame, (unsigned long long)framesPresented, presentErrors, outOfDateEvents,
+            avgMs, avgMs > 0.0 ? 1000.0 / avgMs : 0.0, screenshotCount);
+    fflush(stderr);
+
+    if(st.active){
+        char sum[256];
+        snprintf(sum, sizeof(sum), "frames=%llu presented=%llu present_errors=%d out_of_date=%d avg_ms=%.2f fps=%.1f shots=%d wall_s=%.2f fatal=%d",
+                 (unsigned long long)frame, (unsigned long long)framesPresented, presentErrors, outOfDateEvents,
+                 avgMs, avgMs > 0.0 ? 1000.0 / avgMs : 0.0, screenshotCount, wallS, (int)fatal);
+        st.check(!fatal, "no_present_errors", std::string("presentErrors=") + std::to_string(presentErrors));
+        st.check(st.resizedChecked, "resize_ran", "resize check frame reached");
+        st.check(st.quitViaConsole && st.quitFrame > 0 && st.quitFrame < opt.maxFrames - 5, "clean_console_shutdown",
+                 std::string("quitFrame=") + std::to_string(st.quitFrame) + " maxFrames=" + std::to_string(opt.maxFrames));
+        int finalPass = st.pass + ((st.fail == 0) ? 1 : 0);
+        int finalFail = st.fail + ((st.fail == 0) ? 0 : 1);
+        if(st.fail == 0){
+            ++st.pass;
+            printf("[selftest] PASS selftest_overall | all checks passed\n");
+            st.lines.push_back("[selftest] PASS selftest_overall | all checks passed");
+        } else {
+            ++st.fail;
+            printf("[selftest] FAIL selftest_overall | FAILED\n");
+            st.lines.push_back("[selftest] FAIL selftest_overall | FAILED");
+        }
+        (void)finalPass; (void)finalFail;
+        st.writeReport(std::string(sum) + "\ndevice=" + gpu.props.deviceName + " avgMs=" + std::to_string(avgMs));
+        printf("[selftest] SUMMARY %d PASS, %d FAIL (%s)\n", st.pass, st.fail, (st.fail == 0) ? "OK" : "FAILED");
+        fflush(stdout);
+    }
+
+    renderer.shutdown();
+    gpu.shutdown();
+    windowDestroy(win);
+
+    if(fatal) return 4;
+    if(st.active && st.fail > 0) return 1;
+    return 0;
+}
+
+} // namespace tl
