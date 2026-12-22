@@ -1,0 +1,10 @@
+build/
+tools/bin/
+*.exe
+*.obj
+*.pdb
+*.log
+.cache/
+shots/
+_screens/
+*.tmp
