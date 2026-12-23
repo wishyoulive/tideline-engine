@@ -4,6 +4,7 @@
 static const float PI = 3.14159265358979;
 static const float TAU = 6.28318530717959;
 static const float GRAV = 9.81;
+float gravAccel() { return (u.p12.w > 0.1 && u.p12.w < 1e5) ? u.p12.w : 9.81; }
 
 // Must match src/render/renderer.cpp (Ubo builder) exactly. All members are float4.
 struct FrameUB {
@@ -139,6 +140,16 @@ float3 sampleSky(Texture2D<float4> skyTex, SamplerState smp, float3 dir) {
     float2 uv = dirToEquirect(dir);
     return skyTex.SampleLevel(smp, float2(frac(uv.x), clamp(uv.y, 0.0015, 0.9985)), 0.0).rgb;
 }
+float sampleSkyCloudT(Texture2D<float4> skyTex, SamplerState smp, float3 dir) {
+    float2 uv = dirToEquirect(dir);
+    return skyTex.SampleLevel(smp, float2(frac(uv.x), clamp(uv.y, 0.0015, 0.9985)), 0.0).a;
+}
+// Physically transmitted direct sunlight at the surface. U_P8.yzw carries the RGB atmospheric
+// transmittance for the current sun direction (computed in Renderer::setCommon); u.sunColor is
+// the top-of-atmosphere solar spectrum (default white), so sunset warming is real extinction.
+float3 sunLightRadiance() {
+    return u.sunColor.rgb * u.sunDir.w * u.p8.yzw;
+}
 float3 skyRayFromUV(float2 uv) {
     float2 ndc = float2(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0);
     float tanH = u.camRight.w;
@@ -177,11 +188,12 @@ static const float SWASH_SIM_D0 = 0.8;
 static const float SWASH_SIM_D1 = 2.0;
 // Water optical absorption coefficient [1/m] shared by the terrain thin sheet and the ocean mesh
 // so the sim-to-ocean handoff is colour-continuous.
-static const float3 WATER_SIGMA = float3(0.92, 0.22, 0.13);
+static const float3 WATER_SIGMA = float3(0.42, 0.070, 0.048);
 // Foam concentration F (state.a, 0..1) -> visual coverage. Bubbles/lace modulate brightness only;
 // placement and amount come from the simulated concentration.
 float simFoamOpacity(float F) {
-    return saturate(F * 4.0);
+    // concentrate diffuse solver foam into dense whitewater cores with lacy edges
+    return smoothstep(0.10, 0.36, F);
 }
 float swashInside(float2 xz) {
     float2 s0 = step(float2(SWASH_X0, SWASH_Z0), xz);
@@ -283,58 +295,47 @@ float2 heightGrad(Texture2D<float> hmap, SamplerState smp, float2 xz) {
 // ---------------------------------------------------------------- ocean waves
 struct WaveComp { float2 dir; float len; float amp; float phase; };
 
+// Directional spectral swell field shared with the swash solver boundary forcing.
+// Wave components MUST MATCH shaders/swash_sim.slang boundarySwellEta() (L, A, dx, dy, phi).
+// Phase convention: ph = w*t - k*d.x*p.x - k*d.y*(p.y - Z0) + phi, with boundary plane Z0 = -72.
+static const float WAVE_Z0 = -72.0;
 float oceanWaveHeight(float2 p, float t, float swell, float depth,
                       Texture2D<float> hmap, SamplerState smp,
                       out float2 grad, out float crest, out float foamBreak) {
     float shoal = clamp(sqrt(2.1 / (max(depth, 0.03) + 0.50)), 0.55, 2.0);
     float fade = smoothstep(0.0, 0.55, depth) * smoothstep(-0.02, 0.22, depth);
+    float scale = swell * shoal * fade;
     float2 g = float2(0, 0);
     float h = 0.0;
     float cr = 0.0;
-    // Primary swell (long, mostly shore-normal)
-    {
-        float L = 27.0; float A = 0.60 * swell; float k = TAU / L; float w = sqrt(GRAV * k);
-        float2 d = normalize(float2(0.06, 1.0));
-        float ph = k * dot(d, p) - w * t + 0.35;
-        float s = sin(ph); float c = cos(ph);
-        // sharpen crests a little (trochoid-like)
-        float sharp = 1.0 + 0.35 * c;
-        h += A * shoal * fade * s * sharp;
-        g += A * shoal * fade * k * d * (c * sharp - 0.35 * s * s);
-        cr += A * shoal * fade * (0.5 + 0.5 * s);
-    }
-    // Secondary waves
-    {
-        float L = 16.5; float A = 0.30 * swell; float k = TAU / L; float w = sqrt(GRAV * k);
-        float2 d = normalize(float2(-0.24, 1.0));
-        float ph = k * dot(d, p) - w * t + 1.7;
+    for (int j = 0; j < 6; j++) {
+        float2 d; float k; float w; float A;
+        float L = (j == 0) ? 27.0 : (j == 1) ? 17.5 : (j == 2) ? 11.0 : (j == 3) ? 7.3 : (j == 4) ? 4.8 : 3.1;
+        float dx = (j == 0) ? 0.1800 : (j == 1) ? -0.3600 : (j == 2) ? 0.5000 : (j == 3) ? -0.6200 : (j == 4) ? 0.7200 : -0.8200;
+        float dy = (j == 0) ? 0.9837 : (j == 1) ? 0.9330 : (j == 2) ? 0.8660 : (j == 3) ? 0.7846 : (j == 4) ? 0.6940 : 0.5724;
+        float phi = (j == 0) ? 0.0 : (j == 1) ? 1.4 : (j == 2) ? 3.0 : (j == 3) ? 4.6 : (j == 4) ? 2.2 : 5.1;
+        float Aj = (j == 0) ? 0.235 : (j == 1) ? 0.135 : (j == 2) ? 0.085 : (j == 3) ? 0.050 : (j == 4) ? 0.032 : 0.020;
+        k = TAU / L; w = sqrt(gravAccel() * k); d = float2(dx, dy);
+        float ph = w * t - k * (dx * p.x + dy * (p.y - WAVE_Z0)) + phi;
         float s = sin(ph), c = cos(ph);
-        h += A * shoal * fade * s; g += A * shoal * fade * k * d * c; cr += A * shoal * fade * (0.5 + 0.5 * s);
-    }
-    {
-        float L = 9.7; float A = 0.135 * swell; float k = TAU / L; float w = sqrt(GRAV * k);
-        float2 d = normalize(float2(0.38, 1.0));
-        float ph = k * dot(d, p) - w * t + 0.2;
-        float s = sin(ph), c = cos(ph);
-        h += A * shoal * fade * s; g += A * shoal * fade * k * d * c; cr += A * shoal * fade * (0.5 + 0.5 * s);
-    }
-    {
-        float L = 6.1; float A = 0.060 * swell; float k = TAU / L; float w = sqrt(GRAV * k);
-        float2 d = normalize(float2(-0.5, 1.0));
-        float ph = k * dot(d, p) - w * t + 2.9;
-        float s = sin(ph), c = cos(ph);
-        h += A * shoal * fade * s; g += A * shoal * fade * k * d * c;
+        float amp = Aj * scale;
+        if (j < 2) {
+            float sharp = 1.0 + 0.32 * c;
+            h += amp * s * sharp;
+            g += amp * k * d * (c * sharp - 0.32 * s * s);
+            cr += amp * (0.5 + 0.5 * s);
+        } else {
+            h += amp * s;
+            g += amp * k * d * c;
+            cr += amp * (0.5 + 0.5 * s) * 0.5;
+        }
     }
     grad = g;
     crest = cr;
-    // Free-surface steepness S = |grad eta|. `g` above already includes the depth-shoaling
-    // factor and the wetting fade, so no second shoal multiplication is applied. Waves break
-    // when S exceeds the depth-limited steepness range (Miche/Stokes ~0.055..0.22 slope) in
-    // finite/shoaling depth; `depth` gate is written ascending (portable smoothstep).
+    // Free-surface steepness S = |grad eta| (includes shoaling); depth-limited breaking gate.
     float steep = length(g);
     float depthGate = (1.0 - smoothstep(0.35, 3.2, depth)) * smoothstep(0.015, 0.25, depth);
-    float breaking = smoothstep(0.055, 0.22, steep) * depthGate;
-    foamBreak = breaking;
+    foamBreak = smoothstep(0.055, 0.22, steep) * depthGate;
     return h;
 }
 
@@ -347,14 +348,14 @@ float shadowFactor(float3 wp, float ndl, Texture2D<float> shadowTex, SamplerStat
     float bias = u.p7.x + u.p7.z * (1.0 - saturate(ndl));
     float texel = u.p7.y;
     float z = ndc.z - bias;
-    float lit = 0.0;
-    // 9-tap PCF
-    for (int yy = -1; yy <= 1; yy++) for (int xx = -1; xx <= 1; xx++) {
-        float2 o = float2(float(xx), float(yy)) * texel * 1.35;
-        float d = shadowTex.SampleLevel(smp, uv + o, 0.0).x;
-        lit += (z <= d) ? 1.0 : 0.0;
-    }
-    lit /= 9.0;
+    float lit = (z <= shadowTex.SampleLevel(smp, uv, 0.0).x) ? 1.0 : 0.0;
+    // 5-tap rotated PCF kernel
+    float2 tx = texel * 1.45;
+    lit += (z <= shadowTex.SampleLevel(smp, uv + float2(tx.x, tx.y), 0.0).x) ? 1.0 : 0.0;
+    lit += (z <= shadowTex.SampleLevel(smp, uv + float2(-tx.x, tx.y), 0.0).x) ? 1.0 : 0.0;
+    lit += (z <= shadowTex.SampleLevel(smp, uv + float2(tx.x, -tx.y), 0.0).x) ? 1.0 : 0.0;
+    lit += (z <= shadowTex.SampleLevel(smp, uv + float2(-tx.x, -tx.y), 0.0).x) ? 1.0 : 0.0;
+    lit /= 5.0;
     return lerp(1.0, lit, u.p5.w);
 }
 
@@ -384,21 +385,22 @@ float3 sandBaseColor(float2 p, float wet) {
     // slightly warms the albedo smoothly (porous water saturation, no abrupt switch).
     float n1 = fbm2(p * 0.075, 3, 41u);
     float n2 = fbm2(p * 0.65 + float2(3.0, 1.0), 2, 77u);
-    float3 dry = lerp(float3(0.50, 0.43, 0.35), float3(0.63, 0.54, 0.43), n1);
+    float3 dry = lerp(float3(0.60, 0.50, 0.385), float3(0.74, 0.62, 0.47), n1);
     dry *= 0.93 + 0.14 * n2;
-    float3 wetC = dry * float3(0.48, 0.47, 0.46);
+    float3 wetC = dry * float3(0.56, 0.54, 0.52);
     float w = saturate(wet);
     w = w * w * (3.0 - 2.0 * w);
     return lerp(dry, wetC, w);
 }
 
 // ---------------------------------------------------------------- water surface / underwater
-// Spectral absorption and scattering of coastal seawater for in-water view paths [1/m].
-static const float3 UW_SIGMA = float3(0.32, 0.080, 0.052);
-static const float3 UW_SCATTER = float3(0.020, 0.085, 0.105);
+// Asymptotic upwelling radiance per unit downwelling irradiance (single-scatter albedo-like
+// blue-green ocean colour, Jerlov coastal water).
+static const float3 WATER_INF_ALBEDO = float3(0.024, 0.150, 0.820);
 
-// Free-surface elevation at world xz: analytic swell outside, blended to the simulated swash
-// free surface where the solver owns the shallow water.
+// Free-surface elevation at world xz: analytic spectral swell outside the swash solver domain,
+// simulated free surface (bed + h) inside it. Both share boundary forcing at z=-72 so the
+// fields join continuously at the domain edge.
 float waterSurfaceElevation(float2 xz, float t, float sea, float swell,
                             Texture2D<float> hmap, SamplerState smp, Texture2D<float4> swTex) {
     float bed = heightSample(hmap, smp, xz);
@@ -409,26 +411,45 @@ float waterSurfaceElevation(float2 xz, float t, float sea, float swell,
     float inside; float4 sw = swashSample(swTex, xz, inside);
     if (inside > 0.5) {
         float simH = max(sw.r, 0.0);
-        float rectW = swashDomainWeight(xz, 3.0);
-        float simW = rectW * (1.0 - smoothstep(SWASH_SIM_D0, SWASH_SIM_D1, simH));
-        eta = lerp(eta, bed + simH, simW);
+        float rectW = swashDomainWeight(xz, 18.0);
+        eta = lerp(eta, bed + simH, rectW);
     }
     return eta;
 }
 
-float3 underwaterAmbient(float3 dir, float3 sunRad, float3 skyAmb) {
-    // Downwelling daylight from the surface, deep teal horizontally, dark toward the bed.
+// In-water scattered radiance (single-scatter source function). dir = propagation/view
+// direction through the water column (up = +Y). Same function feeds underwater fog, the sky
+// background below water and the underside of the ocean surface so the horizon has no seam.
+float3 waterBodyRadiance(float3 dir, float3 sunRad, float3 skyAmb) {
     float up = saturate(dir.y * 0.5 + 0.5);
-    float3 base = lerp(float3(0.006, 0.024, 0.036), float3(0.026, 0.105, 0.125), up * up);
-    float light = 0.35 * dot(sunRad, float3(0.33, 0.5, 0.17)) + 0.55 * dot(skyAmb, float3(0.33, 0.5, 0.17)) + 0.12;
-    return base * light * 2.2;
+    float3 Ed = sunRad * (1.30 + 0.90 * up) + skyAmb * (4.50 + 1.50 * up);
+    float3 c = Ed * WATER_INF_ALBEDO;
+    c *= 0.90 + 1.35 * up * up;
+    // sun/skylight glow transmitting through the surface overhead
+    c += sunRad * float3(0.10, 0.22, 0.24) * pow(saturate(dir.y), 3.0) * 0.90;
+    c += skyAmb * float3(0.15, 0.32, 0.40) * pow(saturate(dir.y), 2.0) * 0.55;
+    return c;
 }
-
+float3 skyAmbientUp(Texture2D<float4> skyTex, SamplerState smp) {
+    return sampleSky(skyTex, smp, float3(0.0, 1.0, 0.0)) * 0.55;
+}
+// Exact unpolarized dielectric Fresnel reflectance; returns 1 under total internal reflection.
+float fresnelDielectric(float cosI, float n1, float n2) {
+    float sinT2 = (n1 * n1) / (n2 * n2) * (1.0 - cosI * cosI);
+    if (sinT2 >= 1.0) return 1.0;
+    float cosT = sqrt(max(1.0 - sinT2, 0.0));
+    float rs = (n1 * cosI - n2 * cosT) / (n1 * cosI + n2 * cosT);
+    float rp = (n2 * cosI - n1 * cosT) / (n2 * cosI + n1 * cosT);
+    return 0.5 * (rs * rs + rp * rp);
+}
+float3 underwaterAmbient(float3 dir, float3 sunRad, float3 skyAmb) {
+    return waterBodyRadiance(dir, sunRad, skyAmb);
+}
 float3 applyUnderwaterFog(float3 col, float3 cam, float3 wp, float3 sunRad, float3 skyAmb) {
     float d = length(wp - cam);
     float3 dir = (wp - cam) / max(d, 1e-4);
-    float3 tr = exp(-UW_SIGMA * d);
-    return col * tr + underwaterAmbient(dir, sunRad, skyAmb) * (1.0 - tr);
+    float3 tr = exp(-WATER_SIGMA * d);
+    return col * tr + waterBodyRadiance(dir, sunRad, skyAmb) * (1.0 - tr);
 }
 
 // UV-ish lookup of the water column: caustic network projected from the wavy surface.
@@ -440,11 +461,105 @@ float3 uwCausticLight(float2 p, float t) {
     return float3(0.62, 0.95, 0.88) * (0.55 + 0.95 * c);
 }
 
-// Underwater sky background (when the camera is below the free surface).
+// Shared physically-based water-surface shading used by BOTH the beach thin-film sheet
+// (terrain.slang) and the ocean/swash surface (ocean.slang), so the film -> shallow swash ->
+// spectral ocean layers share identical Fresnel reflection, spectral absorption, volume
+// in-scatter, sun glint and bubble-foam shading (no visible layer seams).
+//   bedLit       : radiance of the substrate seen through the water column (already lit)
+//   depth        : water depth along vertical [m]
+//   flow         : depth-averaged horizontal velocity [m/s] (sim state or drift)
+//   foamCoverage : [0..1] foam/bubble coverage from simulated concentration or wave breaking
+float3 shadeWaterSurface(float2 p, float3 wp, float3 N, float3 V, float dist, float depth,
+                         float2 flow, float foamCoverage, float sedTint, float time,
+                         float3 bedLit, float3 sunRad, float3 skyAmb, float3 L, float sh,
+                         float planarStrength, float2 uvS,
+                         Texture2D<float4> skyTex, SamplerState sampSky,
+                         Texture2D<float4> reflTex, SamplerState sampClamp) {
+    float3 Nflat = float3(0.0, 1.0, 0.0);
+    float cosT = saturate(dot(N, V));
+    float F = fresnelDielectric(cosT, 1.0, 1.333);
+
+    // ---- refraction path to the bed + spectral absorption/scattering of the water column
+    float depthPath = depth / max(saturate(V.y), 0.22);
+    float3 trans = exp(-WATER_SIGMA * depthPath);
+    // in-water radiance toward the viewer (same body radiance as underwater fog)
+    // Surface water-column in-scatter: blue-green dominated, less saturated than the boosted
+    // underwater scattering function (which is normalized for readability below).
+    float upSc = saturate(0.5 - 0.5 * V.y);
+    float3 EdSc = sunRad * (0.754 + 0.522 * upSc) + skyAmb * (6.075 + 2.025 * upSc);
+    float3 L_inf = EdSc * float3(0.022, 0.078, 0.235);
+    L_inf *= (0.90 + 1.35 * upSc * upSc) * 0.95;
+    float3 underwater = bedLit * trans + L_inf * (1.0 - trans);
+    // translucent sunlit crests / shallow volume scatter
+    float crest = saturate(length(float2(N.x, N.z)) * 2.0) * saturate(0.4 + 0.6 * depth);
+    underwater += sunRad * float3(0.020, 0.040, 0.045) * crest * (0.35 + 0.65 * sh) * 0.20;
+
+    // ---- reflection: physical sky + roughness-blurred planar mirror (rocks, shore, sky)
+    float3 R = reflect(-V, N);
+    R.y = max(R.y, 0.012);
+    R = normalize(R);
+    float3 skyRefl = sampleSky(skyTex, sampSky, R);
+    // Planar reflection lookup: project the wave-perturbed reflected direction relative to the
+    // flat-mirror direction into the mirror camera's screen space (perspective-correct angular shift).
+    float3 Rflat = reflect(-V, Nflat);
+    float3 dR = R - Rflat;
+    float denom = max(abs(dot(Rflat, u.camFwd.xyz)), 0.07);
+    float focal = 1.0 / max(u.camRight.w, 0.05);
+    float2 offUv;
+    offUv.x = dot(dR, u.camRight.xyz) / (denom * focal * max(u.camUp.w, 0.1)) * 0.5;
+    offUv.y = -dot(dR, u.camUp.xyz) / (denom * focal) * 0.5;
+    float2 base = uvS + offUv * 1.10;
+    base = clamp(base, float2(0.003, 0.003), float2(0.997, 0.997));
+    float blur = (0.0008 + 0.005 * saturate(dist / 70.0)) * (0.55 + 0.75 * (1.0 - saturate(V.y)));
+    float2 tx = float2(blur, blur) * 0.65;
+    float3 pl = reflTex.SampleLevel(sampClamp, base, 0.0).rgb * 0.40;
+    pl += reflTex.SampleLevel(sampClamp, clamp(base + float2(tx.x, 0.0), float2(0.003,0.003), float2(0.997,0.997)), 0.0).rgb * 0.15;
+    pl += reflTex.SampleLevel(sampClamp, clamp(base - float2(tx.x, 0.0), float2(0.003,0.003), float2(0.997,0.997)), 0.0).rgb * 0.15;
+    pl += reflTex.SampleLevel(sampClamp, clamp(base + float2(0.0, tx.y), float2(0.003,0.003), float2(0.997,0.997)), 0.0).rgb * 0.15;
+    pl += reflTex.SampleLevel(sampClamp, clamp(base - float2(0.0, tx.y), float2(0.003,0.003), float2(0.997,0.997)), 0.0).rgb * 0.15;
+    float wPl = planarStrength * (1.0 - 0.22 * (1.0 - exp(-dist * 0.003)));
+    float3 refl = lerp(skyRefl, pl, saturate(wPl));
+    float3 col = lerp(underwater, refl, F);
+
+    // ---- direct sun glint: microfacet GGX + resolved sparkle
+    float roughW = clamp(0.145 + 0.10 * (1.0 - exp(-depth * 0.9)) + 0.055 * saturate(length(flow)), 0.13, 0.34);
+    float ndl = saturate(dot(N, L));
+    float spec = ggxSpec(N, L, V, roughW);
+    col += sunRad * spec * ndl * sh * (0.25 + 0.75 * F) * 5.5;
+    // broad-angle sun path: wave facets scattering low sunlight toward the viewer
+    float sunMatch = saturate(dot(R, L));
+    float path = pow(sunMatch, 240.0) * 0.5 + pow(sunMatch, 1800.0) * 1.3;
+    col += sunRad * path * sh * (0.30 + 0.70 * F) * (0.7 + 0.3 * saturate(depth * 1.5));
+    float3 H = normalize(L + V);
+    float glintN = hash21(p * 37.0 + flow * time * 0.7, 601u);
+    float glint = pow(saturate(dot(N, H)), 180.0) * pow(glintN, 3.0) * 3.0;
+    col += sunRad * glint * sh * (0.4 + 0.6 * F) * 0.3;
+
+    // ---- foam / bubble lace driven by conserved concentration or breaking coverage
+    if (foamCoverage > 0.001) {
+        float2 fq = p * 1.65 + flow * time * 0.72;
+        float2 warp = float2(fbm2(fq * 0.85 + float2(11.3, 3.7), 2, 624u),
+                             fbm2(fq * 0.85 - float2(5.1, 17.2), 2, 625u)) * 1.35;
+        float l1 = fbm2(fq * 1.25 + warp, 3, 621u);
+        float l2 = fbm2(fq * 3.60 - warp * 0.55 - float2(time * 0.07, 0.0), 3, 622u);
+        float cells = worley2(fq * 5.60 + warp * 0.7, 623u);
+        float bubbles = smoothstep(0.02, 0.36, cells);
+        float lace = smoothstep(0.30, 0.68, l1 * 0.56 + l2 * 0.44);
+        float str = saturate(lace * 0.54 + bubbles * 0.46);
+        float cov = saturate(foamCoverage);
+        float dens = smoothstep(0.42 - 0.20 * cov, 0.86 - 0.20 * cov, cov * (0.14 + 1.00 * str));
+        dens *= saturate(cov * 1.7);
+        dens = saturate(dens * 1.02) * 0.92;
+        float3 foamCol = float3(0.92, 0.94, 0.95) * (float3(0.20, 0.24, 0.30) + sunRad * (0.09 + 0.16 * ndl) * lerp(0.5, 1.0, sh) + skyAmb * 0.62);
+        foamCol += sunRad * pow(hash21(p * 95.0 + flow * time, 451u), 18.0) * ndl * 0.35;
+        foamCol = lerp(foamCol, foamCol * float3(0.92, 0.84, 0.72), sedTint * 0.35);
+        col = lerp(col, foamCol, dens);
+    }
+    return col;
+}
+
+// Underwater sky background (when the camera is below the free surface). Must equal the
+// far-field limit of applyUnderwaterFog() for the same view direction to avoid horizon bands.
 float3 underwaterBackground(float3 dir, float3 sunRad, float3 skyAmb) {
-    float3 c = underwaterAmbient(dir, sunRad, skyAmb);
-    // faint sun glow through the surface overhead
-    float up = saturate(dir.y);
-    c += sunRad * float3(0.06, 0.16, 0.15) * pow(up, 6.0) * 0.5;
-    return c;
+    return waterBodyRadiance(dir, sunRad, skyAmb);
 }

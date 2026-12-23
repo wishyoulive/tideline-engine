@@ -35,19 +35,14 @@ float4 post_fs_main(PostVSOut i) : SV_Target {
     float3 col = hdr + bloom * u.p4.y * 0.55;
     col *= u.p4.x; // exposure
 
-    // ACES filmic (Narkowicz fit)
+    // ACES filmic (Narkowicz fit) - neutral, no artificial colour grading: sky, sunlight and
+    // water colours come from the physical scattering/absorption models.
     col = acesFilm(col);
-
-    // --- colour grade: gentle sunset warmth, deeper blues, filmic contrast
+    // Photographic display response: preserve saturation and midtone contrast after the
+    // filmic shoulder (ACES compresses saturated highlights toward white otherwise).
     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-    col = lerp(float3(lum, lum, lum), col, 1.10);                 // saturation
-    col = (col - 0.5) * 1.07 + 0.5;                                // contrast
-    float3 shadowsTint = float3(0.90, 0.98, 1.10);
-    float3 highsTint = float3(1.06, 0.99, 0.90);
-    float sh = 1.0 - smoothstep(0.0, 0.42, lum);
-    float hi = smoothstep(0.45, 1.0, lum);
-    col *= lerp(float3(1, 1, 1), shadowsTint, sh * 0.55);
-    col *= lerp(float3(1, 1, 1), highsTint, hi * 0.55);
+    col = max(lerp(float3(lum, lum, lum), col, 1.20), 0.0);
+    col = pow(col, float3(1.05, 1.05, 1.05));
     col = max(col, float3(0.0, 0.0, 0.0));
 
     // subtle vignette

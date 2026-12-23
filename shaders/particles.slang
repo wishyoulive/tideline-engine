@@ -32,9 +32,10 @@ PSOut particles_vs_main(uint vid : SV_VertexID) {
     float tanH = max(u.camRight.w, 0.05);
     // projected radius in pixels of the true particle radius
     float pxRadius = worldSize * 0.5 / (dist * tanH) * resY * 0.5;
-    float minPx = (type > 1.5) ? 1.15 : 0.95;
+    float minPx = (type > 1.5) ? 1.0 : 0.85;
     float renderPx = max(pxRadius, minPx);
-    float energy = clamp((pxRadius * pxRadius) / (renderPx * renderPx), 0.02, 1.0);
+    float energy = clamp((pxRadius * pxRadius) / (renderPx * renderPx), 0.01, 1.0);
+    energy *= exp(-dist * 0.045);
     float halfW = renderPx * dist * tanH * 2.0 / resY;
     float3 wpv = wp + (u.camRight.xyz * c.x + u.camUp.xyz * c.y) * halfW;
     o.pos = worldToClip(wpv);
@@ -42,7 +43,7 @@ PSOut particles_vs_main(uint vid : SV_VertexID) {
 
     float3 L = u.sunDir.xyz;
     float cosViewSun = saturate(dot(-V, L));   // forward scattering toward the sun
-    float3 sunRad = u.sunColor.rgb * u.sunDir.w;
+    float3 sunRad = sunLightRadiance();
     float phase = pow(cosViewSun, 8.0);
     float seed = hashUf(pi * 2654435761u + 17u);
     float glint = pow(hashUf(pi * 747796405u + 7u), 8.0);
@@ -56,8 +57,8 @@ PSOut particles_vs_main(uint vid : SV_VertexID) {
     } else {
         // Water droplets: white-ish forward-scattered glints, small; not self-lit smoke.
         float3 dropCol = float3(0.90, 0.95, 1.0);
-        col = sunRad * dropCol * (0.025 + 0.75 * phase + 0.35 * glint * (0.4 + 0.6 * cosViewSun))
-            + skyAmb * dropCol * 0.22;
+        col = sunRad * dropCol * (0.012 + 0.42 * phase + 0.16 * glint * (0.4 + 0.6 * cosViewSun))
+            + skyAmb * dropCol * 0.16;
         // underwater view: droplets mostly dissolve into the water tint
         col *= 0.8 + 0.2 * seed;
     }
@@ -75,7 +76,7 @@ float4 particles_fs_main(PSOut i) : SV_Target {
     float mask;
     if (type > 1.5) {
         // crisp droplet disc with a soft anti-aliased rim
-        mask = smoothstep(1.0, 0.55, r2) * 0.75;
+        mask = smoothstep(1.0, 0.45, r2) * 0.62;
         // tiny specular highlight in upper-left of the droplet
         float hl = smoothstep(0.22, 0.0, dot(i.uv - float2(-0.28, 0.32), i.uv - float2(-0.28, 0.32)));
         mask += hl * 0.35;

@@ -10,6 +10,7 @@
 #include "ui/console.h"
 #include "ui/settings.h"
 #include "world/world.h"
+#include "audio/audio.h"
 
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <cstdlib>
 
 namespace tl {
 
@@ -79,6 +81,10 @@ bool logContains(const Console& c, const std::string& needle, int fromLine = 0){
         if(c.log[(size_t)i].find(needle) != std::string::npos) return true;
     }
     return false;
+}
+
+static float acousticHeightCb(void* user, float x, float z) {
+    return ((World*)user)->heightAt(x, z);
 }
 
 struct AppCtx {
@@ -261,6 +267,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     ctl.resetFromParams(P);
     SettingsGui gui;
     double stepAccum = 0.0;
+    double stepCooldown = 0.0;
     bool stepFoot = false;
     consoleAppend(console, "Tideline Engine ready.  F1 settings   ~ console   F12 screenshot   F walk   Esc release/quit",
                   consoleCols(ui));
@@ -286,6 +293,94 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         }
     }
     double tSim = world.presets[(size_t)presetIdx - 1].time - 3.0 + opt.warmup / 30.0 + 0.016;
+
+    // Procedural audio pillar: math-synthesized runtime sound fed by wind/camera/swash stats.
+    AudioEngine audio;
+    bool audioOk = audio.init(48000u);
+    if(audioOk){
+        audio.start();
+        fprintf(stderr, "[audio] %s (device=%d running=%d)", audio.statusMessage(),
+                (int)audio.isDeviceActive(), (int)audio.isRunning());
+        fputc(10, stderr);
+        std::string msg = std::string("audio: ") + audio.statusMessage();
+        consoleAppend(console, msg, consoleCols(ui));
+    } else {
+        fprintf(stderr, "[audio] init failed - running silent");
+        fputc(10, stderr);
+    }
+    // Spatial acoustics scene: real terrain heightfield + rock ellipsoids + shoreline surf sources.
+    std::vector<AcousticObstacle> acObstacles;
+    acObstacles.reserve(world.boulders.size());
+    for(const auto& b : world.boulders){
+        AcousticObstacle o;
+        o.x = b.x; o.y = world.heightAt(b.x, b.z) + b.ry * 0.26f; o.z = b.z;
+        o.rx = b.rx * 0.92f; o.ry = b.ry * 0.92f; o.rz = b.rz * 0.92f;
+        acObstacles.push_back(o);
+    }
+    AcousticScene acScene;
+    acScene.heightUser = &world;
+    acScene.heightAt = acousticHeightCb;
+    acScene.obstacles = acObstacles.empty() ? nullptr : acObstacles.data();
+    acScene.obstacleCount = (int)acObstacles.size();
+    double acousticTimer = 0.0;
+    auto refreshAcousticScene = [&](){
+        if(!audioOk) return;
+        const float tide = P.getf("ocean.tide", 0.0f);
+        acScene.seaLevel = tide;
+        acScene.airTempC = 20.0f; acScene.humidity = 0.60f;
+        float swell = std::max(0.0f, P.getf("ocean.swell", 1.0f));
+        float amp = std::max(0.0f, P.getf("swash.inflow.amp", 0.235f));
+        float strength = clampf((0.55f + 0.45f * amp / 0.235f) * std::max(0.25f, swell), 0.25f, 2.2f);
+        acScene.surfSourceCount = 0;
+        // find shoreline crossings (terrain height == tide) for x samples near the listener
+        static const float xOffs[9] = { -72.0f, -50.0f, -32.0f, -16.0f, 0.0f, 16.0f, 32.0f, 50.0f, 72.0f };
+        struct Cand { float d2; SurfSource s; };
+        Cand cands[9]; int nc = 0;
+        for(float xo : xOffs){
+            float x = cam.pos.x + xo;
+            // scan z range around camera for first sea->land crossing
+            float z0 = cam.pos.z - 80.0f, z1 = cam.pos.z + 80.0f;
+            float prevZ = z0, prevH = world.heightAt(x, z0);
+            for(float z = z0 + 2.0f; z <= z1; z += 2.0f){
+                float h = world.heightAt(x, z);
+                if((prevH - tide) * (h - tide) <= 0.0f){
+                    // bisect 6 steps
+                    float a = prevZ, b = z;
+                    for(int k=0;k<6;k++){ float m = 0.5f*(a+b); if((world.heightAt(x,a)-tide)*(world.heightAt(x,m)-tide)<=0.0f) b=m; else a=m; }
+                    float zs = 0.5f*(a+b);
+                    float dx = x - cam.pos.x, dz = zs - cam.pos.z;
+                    float d2 = dx*dx + dz*dz;
+                    if(d2 < 170.0f*170.0f && nc < 9){
+                        SurfSource ss; ss.x = x; ss.y = tide; ss.z = zs;
+                        // nearer breakers slightly stronger; outer sources weight down
+                        ss.strength = strength * (0.65f + 0.35f / (1.0f + std::sqrt(d2) * 0.02f));
+                        cands[nc].d2 = d2; cands[nc].s = ss; ++nc;
+                    }
+                    break;
+                }
+                prevZ = z; prevH = h;
+            }
+        }
+        // sort by distance and keep at most 6
+        for(int i=0;i<nc;i++) for(int j=i+1;j<nc;j++) if(cands[j].d2 < cands[i].d2){ Cand t = cands[i]; cands[i] = cands[j]; cands[j] = t; }
+        for(int i=0;i<nc && acScene.surfSourceCount < 6;i++) acScene.surfSources[acScene.surfSourceCount++] = cands[i].s;
+        if(acScene.surfSourceCount == 0){
+            // open-water fallback: three broad offshore surf emitters ahead/left/right
+            float yawR = radians(cam.yawDeg);
+            float fx = std::sin(yawR), fz = -std::cos(yawR);
+            float rx = std::cos(yawR), rz = std::sin(yawR);
+            static const float ang[3] = { -0.9f, 0.0f, 0.9f };
+            for(float a : ang){
+                float dx = fx * std::cos(a) + rx * std::sin(a);
+                float dz = fz * std::cos(a) + rz * std::sin(a);
+                SurfSource ss; ss.x = cam.pos.x + dx * 42.0f; ss.y = tide; ss.z = cam.pos.z + dz * 42.0f;
+                ss.strength = strength; acScene.surfSources[acScene.surfSourceCount++] = ss;
+            }
+        }
+        float lp[3] = { cam.pos.x, cam.pos.y, cam.pos.z };
+        audio.updateAcousticScene(acScene, lp, radians(cam.yawDeg));
+    };
+    refreshAcousticScene();
 
     // Shot naming.
     int shotCounter = 0;
@@ -320,6 +415,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     std::string pendingShot;
     std::string lastHudLine, lastConsoleSig;
     bool fatal = false;
+    bool audioStatusLogged = false;
 
     auto redrawUi = [&](){
         UiCanvas cv;
@@ -403,6 +499,11 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         }
 
         if(in.quitRequested) break;
+        if(audioOk && !audioStatusLogged && frame >= 60){
+            audioStatusLogged = true;
+            fprintf(stderr, "[audio] live: %s (device=%d running=%d) surfSrc=%d taps=%d rt60=%.2fs", audio.statusMessage(), (int)audio.isDeviceActive(), (int)audio.isRunning(), audio.acousticSurfCount(), audio.acousticTapCount(), (double)audio.acousticRt60());
+            fputc(10, stderr);
+        }
 
         // Resize / out-of-date swapchain handling
         if(in.resized || renderer.swapchainOutOfDate()){
@@ -495,9 +596,16 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(ctl.walkMode){
                 float hs = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
                 if(hs > 0.35f && dtSim > 0.0f){
-                    stepAccum += (double)hs * (double)dtSim;
-                    if(stepAccum >= 0.68){ stepAccum = 0.0; stepFoot = !stepFoot; footImp = 1.0f; }
-                } else stepAccum = 0.0;
+                    // Human step cadence: stride length grows with speed; cap at ~3.3 steps/s.
+                    stepCooldown -= (double)dtSim;
+                    if(stepCooldown <= 0.0){
+                        double interval = (double)(1.25f / std::max(hs, 0.5f));
+                        if(interval < 0.30) interval = 0.30;
+                        if(interval > 0.62) interval = 0.62;
+                        stepCooldown = interval;
+                        stepFoot = !stepFoot; footImp = 1.0f;
+                    }
+                } else { stepAccum = 0.0; stepCooldown = 0.0; }
             }
             if(opt.captureOnClick && !in.mouseCaptured && in.lButton && in.focused){
                 windowSetMouseCaptured(win, true);
@@ -528,6 +636,66 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     float wetness = ground < sea + 0.40f ? 0.92f : 0.14f;
                     renderer.stampFootprint(feet.x, feet.z, radians(cam.yawDeg), 0.95f, wetness);
                 }
+                if(audioOk && audio.isRunning()){
+                    // Build the physical substrate contact state at the foot strike:
+                    // capillary saturation from tide height, free-water depth from ponding,
+                    // gravity-derived impact speed from the step drop and walking cadence.
+                    FootstepContact fc;
+                    float grav = std::max(P.getf("core.gravity", 9.81f), 0.1f);
+                    float hs = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
+                    float cadence = std::min(std::max(hs / 5.0f, 0.0f), 1.0f);
+                    fc.impactSpeed = std::sqrt(2.0f * grav * 0.085f) * (0.55f + 0.45f * cadence);
+                    fc.effectiveMassKg = 1.1f;
+                    fc.contactAreaM2 = 0.009f;
+                    fc.grainDiameterM = 0.00035f;
+                    fc.grainDensityKgM3 = 2650.0f;
+                    fc.moisture = clampf(1.0f - (ground - sea) / 0.35f, 0.0f, 1.0f);
+                    fc.waterDepthM = std::max(0.0f, sea - ground);
+                    fc.compaction = clampf(0.15f + 0.55f * fc.moisture, 0.0f, 1.0f);
+                    fc.pan = stepFoot ? 0.22f : -0.22f;
+                    audio.triggerFootstep(fc, 0.72f);
+                }
+            }
+        }
+
+        // ---------------- audio physical state feed (per frame)
+        if(audioOk){
+            float yawR = radians(cam.yawDeg);
+            float fwdX = std::sin(yawR), fwdZ = -std::cos(yawR);
+            float rgtX = std::cos(yawR), rgtZ = std::sin(yawR);
+            float windSpeed = P.getf("wind.speed", 4.5f);
+            float wa = P.getf("wind.angle", 0.0f);
+            float wX = std::sin(wa) * windSpeed, wZ = std::cos(wa) * windSpeed;
+            float wRight = wX * rgtX + wZ * rgtZ;
+            float wFwd = wX * fwdX + wZ * fwdZ;
+            const SwashAudioStats& ss = renderer.swashAudioStats();
+            AudioParams ap;
+            ap.windSpeed = windSpeed;
+            ap.windDirRel = std::atan2(wRight, wFwd);
+            float swell = P.getf("ocean.swell", 1.0f);
+            float amp = P.getf("swash.inflow.amp", 0.235f);
+            if(ss.valid){
+                ap.waveEnergy = ss.waveEnergy;
+                ap.shoreFlow = ss.shoreFlow;
+                ap.foam = ss.foam;
+            } else {
+                float wE = std::min(std::max(0.45f * swell * (amp / 0.235f) + 0.12f * (windSpeed / 4.5f), 0.05f), 1.5f);
+                ap.waveEnergy = wE;
+                ap.shoreFlow = 0.25f * wE;
+                ap.foam = std::min(0.9f, 0.22f * wE);
+            }
+            ap.underwater = renderer.cameraUnderwater() ? 1.0f : 0.0f;
+            ap.underwaterDepth = renderer.cameraUnderDepth();
+            ap.camVelX = ctl.vel.x * rgtX + ctl.vel.z * rgtZ;
+            ap.camVelY = ctl.vel.y;
+            ap.camVelZ = ctl.vel.x * fwdX + ctl.vel.z * fwdZ;
+            float mv = P.getf("audio.master", 0.8f) * (P.getf("audio.enabled", 1.0f) >= 0.5f ? 1.0f : 0.0f);
+            ap.masterVolume = clampf(mv, 0.0f, 1.0f);
+            audio.updateParams(ap);
+            acousticTimer += (double)dtReal;
+            if(acousticTimer >= 0.25){
+                acousticTimer = 0.0;
+                refreshAcousticScene();
             }
         }
 
@@ -759,6 +927,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         fflush(stdout);
     }
 
+    if(audioOk){ audio.stop(); audio.shutdown(); }
     renderer.shutdown();
     gpu.shutdown();
     windowDestroy(win);

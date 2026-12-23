@@ -5,13 +5,22 @@
 namespace tl {
 
 float World::shoreZ(float x) const {
-    return 5.0f + 3.2f*std::sin(x*0.021f + 0.4f) + 1.1f*std::sin(x*0.053f + 1.7f) + 0.45f*std::sin(x*0.11f + 0.2f);
+    float base = 5.0f + 3.2f*std::sin(x*0.021f + 0.4f) + 1.1f*std::sin(x*0.053f + 1.7f) + 0.45f*std::sin(x*0.11f + 0.2f);
+    float bay = 3.5f * std::sin(x * 0.0085f + 2.1f);
+    // rocky headlands protruding into the sea on both sides of the central bay
+    float hL = std::exp(-((x + 52.0f) * (x + 52.0f)) / (13.0f * 13.0f));
+    float hR = std::exp(-((x - 58.0f) * (x - 58.0f)) / (16.0f * 16.0f));
+    float h2 = std::exp(-((x - 152.0f) * (x - 152.0f)) / (22.0f * 22.0f));
+    return base + bay - 17.0f * hL - 13.0f * hR - 9.0f * h2;
 }
 
 float World::heightAtRaw(float x, float z) const {
     float sz = shoreZ(x);
     float s = z - sz;
     float h;
+    float hL = std::exp(-((x + 52.0f) * (x + 52.0f)) / (13.0f * 13.0f));
+    float hR = std::exp(-((x - 58.0f) * (x - 58.0f)) / (16.0f * 16.0f));
+    float headMask = std::max(hL, hR);
     if(s >= 0.0f){
         h = 0.043f*s + 0.00030f*s*s;
         // berm and dunes rising inland
@@ -19,6 +28,15 @@ float World::heightAtRaw(float x, float z) const {
         float dune = 0.5f + 1.8f*fbm2(x*0.017f + 3.1f, z*0.017f - 1.2f, 4, 11)
                    + 0.65f*std::sin(x*0.041f + z*0.033f + 1.4f);
         h += duneMask * std::max(0.0f, dune) * 1.55f;
+        // rolling vegetated hills / cliffs inland: dramatic skyline instead of endless beach
+        float hillMask = smoothstep(24.0f, 78.0f, s);
+        float hills = 2.5f + 10.5f*fbm2(x*0.012f + 1.7f, z*0.012f - 0.8f, 4, 31)
+                    + 4.0f*fbm2(x*0.034f + 7.0f, z*0.034f + 2.0f, 3, 32);
+        h += hillMask * std::max(0.0f, hills) * (0.35f + 0.65f*smoothstep(36.0f, 125.0f, s));
+        // rocky headland plateaus and cliff faces
+        float cliffRise = smoothstep(0.0f, 7.0f, s) * (4.5f + 3.2f*fbm2(x*0.055f + 4.0f, z*0.055f, 3, 33));
+        float cliffRough = 1.3f * (fbm2(x*0.19f, z*0.17f, 3, 34) - 0.5f);
+        h += headMask * (cliffRise + cliffRough * smoothstep(1.0f, 8.0f, s));
         // dry beach undulation
         h += 0.055f * (fbm2(x*0.075f + 9.0f, z*0.075f - 4.0f, 3, 17) - 0.5f) * smoothstep(0.0f, 9.0f, s);
         // beach cusps / runnel micro relief near waterline
@@ -29,6 +47,8 @@ float World::heightAtRaw(float x, float z) const {
     } else {
         // underwater bed: gentle shelf, sand bars, then drop-off
         h = 0.070f*s - 0.00025f*s*s;
+        // shallow rock shelf around the headlands
+        h += headMask * 2.2f * smoothstep(-34.0f, -4.0f, s) * (0.55f + 0.45f*fbm2(x*0.12f + 3.0f, z*0.12f + 1.0f, 3, 35));
         float shelf = std::exp(-(s*s)/(70.0f*70.0f));
         float bar = std::sin(s*0.16f + 0.8f*std::sin(x*0.035f + 1.0f) + x*0.02f);
         h += 0.16f * bar * shelf * smoothstep(0.0f, -9.0f, s) * (1.0f-smoothstep(-6.0f,-1.0f,s));
@@ -67,12 +87,18 @@ void World::generate(uint32_t s){
         {  12.0f,-5.5f, 1.45f, 0.95f, 1.25f, 0.25f, 1010u, 4 },
         {  21.0f, 1.0f, 0.95f, 0.65f, 0.85f, 1.70f, 1111u, 4 },
         { -24.0f, 3.5f, 1.20f, 0.85f, 1.05f, 0.90f, 1212u, 4 },
+        // low intertidal stones / outer surf outcrops
+        {  -11.5f, 6.4f, 0.55f, 0.34f, 0.48f, 0.80f, 1313u, 3 },
+        {   8.2f, 5.9f, 0.62f, 0.40f, 0.55f, 1.90f, 1414u, 3 },
+        {  15.5f,-1.2f, 0.80f, 0.52f, 0.72f, 0.40f, 1515u, 4 },
+        { -19.8f,-4.6f, 1.10f, 0.70f, 0.95f, 2.75f, 1616u, 4 },
+        {  27.5f,-3.0f, 1.55f, 1.00f, 1.35f, 1.15f, 1717u, 4 },
     };
     presets = {
-        { "Golden shore",   -1.2f, 15.2f, 1.72f,   -3.0f, -7.5f, 56.0f, 2.35,  -9.0, 14.0 },
-        { "Wet sand",        4.3f,  8.4f, 1.55f,  -62.0f, -8.0f, 58.0f, 2.10, -20.0, 19.5 },
-        { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 1.85,  -4.0, 22.0 },
-        { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 4.20, -16.0, 11.0 },
+        { "Golden shore",   -1.2f, 15.2f, 1.72f,   -3.0f, -7.5f, 56.0f, 2.3,  -7.0, 10.0 },
+        { "Wet sand",        4.3f,  8.4f, 1.55f,  -62.0f, -8.0f, 58.0f, 1.7, -20.0, 15.0 },
+        { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 1.9,  -3.0, 12.0 },
+        { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 2.5, -14.0, 10.0 },
     };
 }
 

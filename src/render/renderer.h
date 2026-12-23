@@ -20,6 +20,14 @@ struct CameraState {
 
 struct UiImage;
 
+// Low-rate physical summary of the live swash solver for the audio pillar.
+struct SwashAudioStats {
+    float waveEnergy = 0.25f;   // ~0.05 calm .. ~1.5 storm
+    float shoreFlow = 0.0f;     // mean wet-cell speed [m/s]
+    float foam = 0.0f;          // foam/turbulence proxy [0..1]
+    bool  valid = false;
+};
+
 class Renderer {
 public:
     Gpu* gpu = nullptr;
@@ -33,6 +41,7 @@ public:
 
     // public state for main / console
     bool skyDirty = true;
+    bool shadowDirty = true;
     bool headless = true;
     double lastGpuMs = 0.0;
 
@@ -52,9 +61,17 @@ public:
     // Swash shallow-water simulation (compute kernel swash_step_main, ping-pong RGBA32F state/bed).
     void initSwash(const std::string& mode, float seaLevel);
     void stepSwash(double time, float dt);
+    // Batched swash stepping: compute substep count, then record ALL substeps into one command
+    // buffer (no per-substep queue submits / waits). Updates swashCur; caller refreshes scene
+    // descriptors before drawing.
+    int swashSubstepsFor(float dt);
+    void recordSwashCompute(VkCommandBuffer cmd, double time, float dt, int nsub);
     bool dumpSim(const std::string& prefix);
     bool swashReady() const { return swashInited; }
     double swashInitialVolume() const { return simInitVolume; }
+    const SwashAudioStats& swashAudioStats() const { return swAudio; }
+    bool cameraUnderwater() const { return lastCamUnder; }
+    float cameraUnderDepth() const { return lastCamDepth; }
     bool renderFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels = nullptr);
     bool saveLdrPng(const std::string& path);
     bool saveReflDebugPng(const std::string& path);
@@ -80,13 +97,22 @@ private:
     // images & buffers
     Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
+    Img swashElevTex;            // R32F grid-resolution terrain elevation for the swash solver
+    Img cloudNoiseTex;           // 512^2 RGBA8 tileable cloud noise (fbm/worley/warp) sampled per-pixel by the sky
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;
     Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash;
+    uint32_t swashUboStride = 256;   // aligned dynamic-Ubo slot stride for batched swash substeps
     VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE;
     // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
     Img footprintImg;
     Buf footprintStaging;
+    Buf swReadBuf;                 // async swash state readback for audio stats (mapped CPU buffer)
+    bool swReadPending = false;
+    int swReadCounter = 0;
+    SwashAudioStats swAudio;
+    bool lastCamUnder = false;
+    float lastCamDepth = 0.0f;
     std::vector<uint8_t> footprintCpu;
     int footprintStamps = 0;
 
@@ -139,6 +165,7 @@ private:
     float clipMain[4][4]{}, clipRefl[4][4]{}, clipShadow[4][4]{};
     V4 sunDirIntensity{}, sunColor{};
     V3 lightDir{};
+    float shadowKey[5] = {-999.0f,-999.0f,-999.0f,-999.0f,-999.0f};
     float seaLevel = 0.0f;
 
     // swash sim state
@@ -182,6 +209,8 @@ private:
     void uploadHeightmap();
     void initParticles();
     void updateUboBuffers(const CameraState& cam, double time, float dt);
+    void cmdSwashReadback(VkCommandBuffer cmd);
+    void consumeSwashReadback();
     void cmdGenerateSky(VkCommandBuffer cmd);
     void cmdParticles(VkCommandBuffer cmd, bool compute, double time, float dt);
     void buildClipMatrices(const CameraState& cam);

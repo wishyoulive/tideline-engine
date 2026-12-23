@@ -14,14 +14,14 @@ using namespace tl;
 
 static void defineParams(){
     auto& P = Params::I();
-    P.define("sun.elevation", 2.35, "deg", "Sun elevation above the horizon (0 = horizon)", -10.0, 90.0);
+    P.define("sun.elevation", 4.0, "deg", "Sun elevation above the horizon (0 = horizon)", -10.0, 90.0);
     P.define("sun.azimuth", -9.0, "deg", "Sun azimuth (0 = toward -Z ocean, positive toward +X)", -180.0, 180.0);
-    P.define("sun.intensity", 2.24, "1", "Sun radiance scale driving sky scattering and direct lighting", 0.0, 100.0);
-    P.define("sun.color.r", 1.0, "1", "Sun tint red (linear)", 0.0, 4.0);
-    P.define("sun.color.g", 0.68, "1", "Sun tint green (linear)", 0.0, 4.0);
-    P.define("sun.color.b", 0.42, "1", "Sun tint blue (linear)", 0.0, 4.0);
-    P.define("sky.haze", 1.0, "1", "Aerosol/haze multiplier for sky scattering and horizon glow", 0.0, 5.0);
-    P.define("sky.clouds", 0.18, "1", "Cloud cover 0..1", 0.0, 1.0);
+    P.define("sun.intensity", 4.0, "1", "Top-of-atmosphere solar radiance scale; atmosphere extinction reddens it physically", 0.0, 100.0);
+    P.define("sun.color.r", 1.0, "1", "Solar spectrum tint red (top of atmosphere; default white)", 0.0, 4.0);
+    P.define("sun.color.g", 1.0, "1", "Solar spectrum tint green (top of atmosphere; default white)", 0.0, 4.0);
+    P.define("sun.color.b", 1.0, "1", "Solar spectrum tint blue (top of atmosphere; default white)", 0.0, 4.0);
+    P.define("sky.haze", 0.55, "1", "Aerosol/haze multiplier for sky scattering and horizon glow", 0.0, 5.0);
+    P.define("sky.clouds", 0.16, "1", "Cloud cover 0..1 (cumulus deck + high cirrus, physically lit)", 0.0, 1.0);
     P.define("ocean.tide", 0.0, "m", "Sea level relative to the heightfield datum", -5.0, 5.0);
     P.define("ocean.swell", 1.0, "1", "Primary swell amplitude multiplier", 0.0, 4.0);
     P.define("ocean.choppiness", 0.6, "1", "Wave crest sharpness / chop", 0.0, 2.0);
@@ -30,7 +30,7 @@ static void defineParams(){
     P.define("sand.wetness", 1.0, "1", "Wet-sand and swash film strength", 0.0, 2.0);
     P.define("sand.ripples", 1.0, "1", "Sand ripple strength (planned hook to shader)", 0.0, 2.0);
     P.define("wind.speed", 4.5, "m/s", "Wind speed driving waves, dust, spray and vegetation", 0.0, 80.0);
-    P.define("post.exposure", 0.92, "1", "Manual exposure multiplier", 0.05, 10.0);
+    P.define("post.exposure", 1.0, "1", "Manual exposure multiplier", 0.05, 10.0);
     P.define("post.bloom", 0.65, "1", "Bloom strength", 0.0, 3.0);
     P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);
     P.define("post.vignette", 1.0, "1", "Vignette strength", 0.0, 2.0);
@@ -52,13 +52,13 @@ static void defineParams(){
     P.define("swash.infiltration", 2e-4, "m/s", "Darcy infiltration rate from water sheet into substrate (scaled by saturate(h/hRef))", 0.0, 1.0);
     P.define("swash.evaporation", 5e-4, "1/s", "Substrate wetness evaporation/drying rate", 0.0, 10.0);
     P.define("swash.drainage", 2e-3, "1/s", "Substrate gravity drainage rate (wetness decay)", 0.0, 10.0);
-    P.define("swash.foamGen", 1.0, "1", "Foam generation scale where breaking/turbulent dissipation occurs", 0.0, 10.0);
-    P.define("swash.foamDecay", 0.35, "1/s", "Suspended foam decay rate", 0.0, 10.0);
+    P.define("swash.foamGen", 0.25, "1", "Foam generation scale where breaking/turbulent dissipation occurs", 0.0, 10.0);
+    P.define("swash.foamDecay", 0.65, "1/s", "Suspended foam decay rate", 0.0, 10.0);
     P.define("swash.foamStrand", 0.5, "1", "Rate of foam stranding onto bed when water sheet falls below foamMinDepth", 0.0, 10.0);
     P.define("swash.foamMinDepth", 0.02, "m", "Water depth below which foam strands onto the bed", 0.0, 1.0);
     P.define("swash.foamMax", 1.0, "1", "Maximum foam concentration cap", 0.0, 10.0);
     P.define("swash.inflow.mean", 0.0, "m", "Seaward boundary mean water-level offset", -5.0, 5.0);
-    P.define("swash.inflow.amp", 0.32, "m", "Primary swell boundary amplitude", 0.0, 5.0);
+    P.define("swash.inflow.amp", 0.235, "m", "Primary swell boundary amplitude", 0.0, 5.0);
     P.define("swash.inflow.period", 9.0, "s", "Primary swell period", 0.5, 60.0);
     P.define("swash.inflow.amp2", 0.12, "m", "Secondary swell boundary amplitude", 0.0, 5.0);
     P.define("swash.inflow.period2", 5.5, "s", "Secondary swell period", 0.5, 60.0);
@@ -75,6 +75,8 @@ static void defineParams(){
     P.define("swash.sediment.settling", 0.01, "m/s", "Sediment settling velocity", 0.0, 1.0);
     P.define("swash.wind.drag", 0.0012, "1", "Surface wind shear drag coefficient", 0.0, 0.1);
     P.define("wind.angle", 0.0, "rad", "Wind direction relative to +z (0 = blowing toward +z)", -3.14159265, 3.14159265);
+    P.define("audio.enabled", 1.0, "1", "Procedural audio output (0 = muted; synthesized live from sim state)", 0.0, 1.0);
+    P.define("audio.master", 0.8, "1", "Master audio volume (soft-limited headroom)", 0.0, 1.0);
 
     // ---- Interactive camera / window / sim loop (read every frame; console-editable) ----
     P.define("camera.walkMode", 0.0, "1", "0 = free-fly camera, 1 = walk on terrain (F toggles)", 0.0, 1.0);

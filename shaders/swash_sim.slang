@@ -40,6 +40,7 @@ struct SwashUB {
 [[vk::binding(3, 0)]] Texture2D<float4> bedIn;
 [[vk::binding(4, 0)]] RWTexture2D<float4> stateOut;
 [[vk::binding(5, 0)]] RWTexture2D<float4> bedOut;
+[[vk::binding(6, 0)]] Texture2D<float> elevTex;
 
 static const float SW_PI = 3.14159265358979;
 static const float SW_TWO_PI = 6.28318530717959;
@@ -123,7 +124,7 @@ Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, floa
     float4 s = stateIn.Load(int3(ii, jj, 0));
     float h = max(0.0, safeVal(s.x));
     c.h = h; c.qx = safeVal(s.y); c.qy = safeVal(s.z); c.foam = max(0.0, safeVal(s.w));
-    c.z = terrainHeight(float2(x, z));
+    c.z = elevTex.Load(int3(ii, jj, 0));
     c.sed = 0.0;
     float invh = (h > minDepth * 0.1) ? (1.0 / max(h, 1e-6)) : 0.0;
     c.u = c.qx * invh; c.v = c.qy * invh;
@@ -151,15 +152,56 @@ Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, floa
         float zb = c.z;
         float hRest = max(0.05, seaLevel + inflowMean - zb);
         float cRest = sqrt(max(gravity * hRest, 1e-4));
-        float w1 = SW_TWO_PI / max(inflowPeriod, 0.1);
-        float w2 = SW_TWO_PI / max(inflowPeriod2, 0.1);
-        float k1 = w1 / max(cRest, 0.1);
-        float k2 = w2 / max(cRest, 0.1);
-        float st = sin(inflowAngle);
-        float ct = cos(inflowAngle);
-        float eta = seaLevel + inflowMean
-                  + inflowAmp * sin(w1 * time - k1 * st * xg)
-                  + inflowAmp2 * sin(w2 * time - k2 * st * xg + inflowPhase);
+        // Spectral boundary forcing matching the rendered ocean components in
+        // shaders/common.slang oceanWaveHeight() (MUST MATCH L, A, dx, dy, phi and phase
+        // convention). The swash domain's seaward edge sits at z0=-72 (WAVE_Z0), where the
+        // analytic ocean field reduces to this exact alongshore sum, so simulated and
+        // far-field surfaces join continuously.
+        float shoalB = clamp(sqrt(2.1 / (max(hRest, 0.03) + 0.50)), 0.55, 2.0);
+        float ampScale = (inflowAmp / 0.235) * shoalB;
+        float ca = cos(inflowAngle), sa = sin(inflowAngle);
+        float spec = 0.0;
+        {
+            float L = 27.0; float A = 0.235; float dx0 = 0.1800; float dy0 = 0.9837; float phi = 0.0;
+            float dx = dx0 * ca - dy0 * sa;
+            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
+            float ph = w * time - k * dx * xg + phi; float s = sin(ph); float c = cos(ph);
+            spec += A * s * (1.0 + 0.32 * c);
+        }
+        {
+            float L = 17.5; float A = 0.135; float dx0 = -0.3600; float dy0 = 0.9330; float phi = 1.4;
+            float dx = dx0 * ca - dy0 * sa;
+            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
+            float ph = w * time - k * dx * xg + phi; float s = sin(ph); float c = cos(ph);
+            spec += A * s * (1.0 + 0.32 * c);
+        }
+        {
+            float L = 11.0; float A = 0.085; float dx0 = 0.5000; float dy0 = 0.8660; float phi = 3.0;
+            float dx = dx0 * ca - dy0 * sa;
+            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
+            spec += A * sin(w * time - k * dx * xg + phi);
+        }
+        {
+            float L = 7.3; float A = 0.050; float dx0 = -0.6200; float dy0 = 0.7846; float phi = 4.6;
+            float dx = dx0 * ca - dy0 * sa;
+            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
+            spec += A * sin(w * time - k * dx * xg + phi);
+        }
+        {
+            float L = 4.8; float A = 0.032; float dx0 = 0.7200; float dy0 = 0.6940; float phi = 2.2;
+            float dx = dx0 * ca - dy0 * sa;
+            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
+            spec += A * sin(w * time - k * dx * xg + phi);
+        }
+        {
+            float L = 3.1; float A = 0.020; float dx0 = -0.8200; float dy0 = 0.5724; float phi = 5.1;
+            float dx = dx0 * ca - dy0 * sa;
+            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
+            spec += A * sin(w * time - k * dx * xg + phi);
+        }
+        float st = 0.1800 * ca - 0.9837 * sa;
+        float ct = 0.1800 * sa + 0.9837 * ca;
+        float eta = seaLevel + inflowMean + ampScale * spec;
         float hg = max(0.0, eta - zb);
         float cg = sqrt(max(gravity * hg, 0.0));
         // decompose interior velocity along wave normal d=(st,ct) and tangent
@@ -300,6 +342,61 @@ FaceFlux evalZFace(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float g,
     return outF;
 }
 
+struct FaceBase {
+    float4 flux;   // x=fh, y=fN (normal momentum), z=fT (tangential momentum), w=zf
+    float2 hydro;  // x=hLf, y=hLs (hydrostatic reconstruction depths on the L side)
+};
+FaceBase evalXFaceBase(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float g) {
+    FaceBase o; o.flux = float4(0.0, 0.0, 0.0, max(L.z, R.z)); o.hydro = float2(0.0, 0.0);
+    float zf = o.flux.w;
+    float etaL = L.eta + 0.5 * sL.de;
+    float etaR = R.eta - 0.5 * sR.de;
+    float hLf = max(0.0, etaL - L.z);
+    float hRf = max(0.0, etaR - R.z);
+    float hLs = max(0.0, etaL - zf);
+    float hRs = max(0.0, etaR - zf);
+    float uL = clamp(L.u + 0.5 * sL.du, -maxSpeed, maxSpeed);
+    float vL = clamp(L.v + 0.5 * sL.dv, -maxSpeed, maxSpeed);
+    float uR = clamp(R.u - 0.5 * sR.du, -maxSpeed, maxSpeed);
+    float vR = clamp(R.v - 0.5 * sR.dv, -maxSpeed, maxSpeed);
+    if (hLs <= 0.0) { uL = 0.0; vL = 0.0; }
+    if (hRs <= 0.0) { uR = 0.0; vR = 0.0; }
+    float Fh, Fqn, Fqt;
+    hllcFlux(hLs, uL, vL, hRs, uR, vR, g, Fh, Fqn, Fqt);
+    o.flux = float4(Fh, Fqn, Fqt, zf);
+    o.hydro = float2(hLf, hLs);
+    return o;
+}
+FaceBase evalZFaceBase(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float g) {
+    FaceBase o; o.flux = float4(0.0, 0.0, 0.0, max(L.z, R.z)); o.hydro = float2(0.0, 0.0);
+    float zf = o.flux.w;
+    float etaL = L.eta + 0.5 * sL.de;
+    float etaR = R.eta - 0.5 * sR.de;
+    float hLf = max(0.0, etaL - L.z);
+    float hRf = max(0.0, etaR - R.z);
+    float hLs = max(0.0, etaL - zf);
+    float hRs = max(0.0, etaR - zf);
+    float vL = clamp(L.v + 0.5 * sL.dv, -maxSpeed, maxSpeed);
+    float uL = clamp(L.u + 0.5 * sL.du, -maxSpeed, maxSpeed);
+    float vR = clamp(R.v - 0.5 * sR.dv, -maxSpeed, maxSpeed);
+    float uR = clamp(R.u - 0.5 * sR.du, -maxSpeed, maxSpeed);
+    if (hLs <= 0.0) { uL = 0.0; vL = 0.0; }
+    if (hRs <= 0.0) { uR = 0.0; vR = 0.0; }
+    float Fh, Fqn, Fqt;
+    hllcFlux(hLs, vL, uL, hRs, vR, uR, g, Fh, Fqn, Fqt);
+    o.flux = float4(Fh, Fqn, Fqt, zf);
+    o.hydro = float2(hLf, hLs);
+    return o;
+}
+
+// Shared-memory face cache: each cell computes only its +x and +z face HLLC fluxes; the
+// left/down faces come from the neighbouring thread's shared result (only workgroup-edge
+// columns/rows recompute the full face). Cuts HLLC work ~44% with identical conservation.
+groupshared float4 shFluxX[8][8];
+groupshared float2 shHydroX[8][8];
+groupshared float4 shFluxZ[8][8];
+groupshared float2 shHydroZ[8][8];
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void swash_step_main(uint3 id : SV_DispatchThreadID) {
@@ -360,47 +457,104 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
 
     if (!(dt > 0.0) || !(cell > 0.0) || !(g > 0.0)) return;
 
-    // ---- load cell + stencil (cross of ±2 cells) ----
-    Cell cM = loadCell(i, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cL1 = loadCell(i - 1, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                        inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cR1 = loadCell(i + 1, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                        inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cL2 = loadCell(i - 2, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                        inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cR2 = loadCell(i + 2, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                        inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cD1 = loadCell(i, j - 1, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                        inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cU1 = loadCell(i, j + 1, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                        inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cD2 = loadCell(i, j - 2, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                        inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cU2 = loadCell(i, j + 2, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                        inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-
+    // Center state/bed first (needed for both the dry-flat fast path and wet update).
     float4 sC = stateIn.Load(int3(i, j, 0));
     float4 bC = bedIn.Load(int3(i, j, 0));
-    float foamC = max(0.0, safeVal(sC.w));
     float wetC = clamp(safeVal(bC.x), 0.0, 1.0);
     float sedC = clamp(safeVal(bC.y), 0.0, SED_CAP);
     float strandC = max(0.0, safeVal(bC.z));
     float tkeC = clamp(safeVal(bC.w), 0.0, 8.0);
 
-    // ---- MUSCL slopes ----
-    Slope sCx = slopeFor(cL1, cM, cR1, minDepth);
-    Slope sRx = slopeFor(cM, cR1, cR2, minDepth);
-    Slope sLx = slopeFor(cL2, cL1, cM, minDepth);
-    Slope sCz = slopeFor(cD1, cM, cU1, minDepth);
-    Slope sUz = slopeFor(cM, cU1, cU2, minDepth);
-    Slope sDz = slopeFor(cD2, cD1, cM, minDepth);
+    bool dryFlat = false;
+    if (i >= 2 && i < NX - 2 && j >= 2 && j < NZ - 2) {
+        float hCheck = max(max(max(max(0.0, safeVal(sC.x)), max(0.0, safeVal(stateIn.Load(int3(i - 1, j, 0)).x))),
+                                    max(0.0, safeVal(stateIn.Load(int3(i + 1, j, 0)).x))),
+                            max(max(0.0, safeVal(stateIn.Load(int3(i, j - 1, 0)).x)),
+                                max(0.0, safeVal(stateIn.Load(int3(i, j + 1, 0)).x))));
+        dryFlat = (hCheck <= minDepth);
+    }
 
-    // ---- face fluxes (hydrostatic-reconstructed HLLC) ----
-    FaceFlux fRx = evalXFace(cM, sCx, cR1, sRx, maxSpeed, g, minDepth, false);
-    FaceFlux fLx = evalXFace(cL1, sLx, cM, sCx, maxSpeed, g, minDepth, true);
-    FaceFlux fRz = evalZFace(cM, sCz, cU1, sUz, maxSpeed, g, minDepth, false);
-    FaceFlux fLz = evalZFace(cD1, sDz, cM, sCz, maxSpeed, g, minDepth, true);
+    Cell cM = loadCell(i, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+    Cell cL1 = cM, cR1 = cM, cL2 = cM, cR2 = cM, cD1 = cM, cU1 = cM, cD2 = cM, cU2 = cM;
+    Slope sCx, sRx, sLx, sCz, sUz, sDz;
+    FaceBase bx; bx.flux = float4(0.0, 0.0, 0.0, 0.0); bx.hydro = float2(0.0, 0.0);
+    FaceBase bz = bx;
+    if (!dryFlat) {
+        cL1 = loadCell(i - 1, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        cR1 = loadCell(i + 1, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        cL2 = loadCell(i - 2, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        cR2 = loadCell(i + 2, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        cD1 = loadCell(i, j - 1, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        cU1 = loadCell(i, j + 1, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        cD2 = loadCell(i, j - 2, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        cU2 = loadCell(i, j + 2, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        sCx = slopeFor(cL1, cM, cR1, minDepth);
+        sRx = slopeFor(cM, cR1, cR2, minDepth);
+        sLx = slopeFor(cL2, cL1, cM, minDepth);
+        sCz = slopeFor(cD1, cM, cU1, minDepth);
+        sUz = slopeFor(cM, cU1, cU2, minDepth);
+        sDz = slopeFor(cD2, cD1, cM, minDepth);
+        bx = evalXFaceBase(cM, sCx, cR1, sRx, maxSpeed, g);
+        bz = evalZFaceBase(cM, sCz, cU1, sUz, maxSpeed, g);
+    }
+    uint lx = id.x & 7u;
+    uint lz = id.y & 7u;
+    shFluxX[lz][lx] = bx.flux; shHydroX[lz][lx] = bx.hydro;
+    shFluxZ[lz][lx] = bz.flux; shHydroZ[lz][lx] = bz.hydro;
+    GroupMemoryBarrierWithGroupSync();
+
+    if (dryFlat) {
+        float wetD = clamp(wetC * exp(-(drainage + evaporation) * dt), 0.0, 1.0);
+        float sedD = clamp(safeVal(sedC * exp(-dt * 2.0)), 0.0, SED_CAP);
+        float strandD = clamp(safeVal(strandC) * exp(-foamDecay * 0.75 * dt), 0.0, 0.08 * foamMax);
+        float tkeD = clamp(safeVal(tkeC * exp(-max(turbDamp, 0.05) * dt)), 0.0, 8.0);
+        stateOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
+        bedOut[int2(i, j)] = float4(wetD, sedD, strandD, tkeD);
+        return;
+    }
+
+    float foamC = max(0.0, safeVal(sC.w));
+    // Right/up faces from this thread's base flux + hydrostatic correction for the L side.
+    FaceFlux fRx, fLx, fRz, fLz;
+    {
+        float corrL = 0.5 * g * (bx.hydro.x * bx.hydro.x - bx.hydro.y * bx.hydro.y);
+        fRx.fh = bx.flux.x; fRx.fx = bx.flux.y + corrL; fRx.fy = bx.flux.z;
+    }
+    if (lx == 0u) {
+        fLx = evalXFace(cL1, sLx, cM, sCx, maxSpeed, g, minDepth, true);
+    } else {
+        float4 nbF = shFluxX[lz][lx - 1u];
+        float2 nbH = shHydroX[lz][lx - 1u];
+        float etaR = cM.eta - 0.5 * sCx.de;
+        float hRf = max(0.0, etaR - cM.z);
+        float hRs = max(0.0, etaR - nbF.w);
+        float corrR = 0.5 * g * (hRf * hRf - hRs * hRs);
+        fLx.fh = nbF.x; fLx.fx = nbF.y + corrR; fLx.fy = nbF.z;
+    }
+    {
+        float corrL = 0.5 * g * (bz.hydro.x * bz.hydro.x - bz.hydro.y * bz.hydro.y);
+        fRz.fh = bz.flux.x; fRz.fx = bz.flux.z; fRz.fy = bz.flux.y + corrL;
+    }
+    if (lz == 0u) {
+        fLz = evalZFace(cD1, sDz, cM, sCz, maxSpeed, g, minDepth, true);
+    } else {
+        float4 nbF = shFluxZ[lz - 1u][lx];
+        float2 nbH = shHydroZ[lz - 1u][lx];
+        float etaR = cM.eta - 0.5 * sCz.de;
+        float hRf = max(0.0, etaR - cM.z);
+        float hRs = max(0.0, etaR - nbF.w);
+        float corrR = 0.5 * g * (hRf * hRf - hRs * hRs);
+        fLz.fh = nbF.x; fLz.fx = nbF.z; fLz.fy = nbF.y + corrR;
+    }
 
     float invDx = 1.0 / cell;
     float h = cM.h - dt * invDx * ((fRx.fh - fLx.fh) + (fRz.fh - fLz.fh));
@@ -438,9 +592,10 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float v = 0.0;
     float nuT = 1e-5;
     float strainMag = 0.0;
+    float h13 = 0.0;
 
     if (h > minDepth) {
-        float h13 = pow(h, 1.0 / 3.0);
+        h13 = pow(h, 0.3333333333);
         u = qx / h; v = qy / h;
         speed = sqrt(u * u + v * v);
 
@@ -529,10 +684,14 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         // bore/breaking indicator: supercritical Froude number and flow convergence (bores)
         float divU = (cR1.u - cL1.u) / (2.0 * cell) + (cU1.v - cD1.v) / (2.0 * cell);
         float conv = max(0.0, -divU);
-        breakInt = saturate(sstep(0.75, 1.55, Fr) * saturate(speed / 1.2) + conv * 0.25);
-        float h13 = pow(h, 1.0 / 3.0);
+        // depth-limited breaking: steep free-surface slope in shoaling water (spilling breakers)
+        float slX = ((cR1.z + cR1.h) - (cL1.z + cL1.h)) / (2.0 * cell);
+        float slZ = ((cU1.z + cU1.h) - (cD1.z + cD1.h)) / (2.0 * cell);
+        float slopeEta = sqrt(slX * slX + slZ * slZ);
+        float steepBreak = sstep(0.10, 0.38, slopeEta) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.06, 0.28, h);
+        breakInt = saturate(sstep(0.42, 1.05, Fr) * saturate(speed / 0.70) + conv * 0.45 + steepBreak * 0.85);
         theta = (manning * manning * speed * speed) /
-                max(SPEC_GRAV_MINUS1 * GRAIN_D50 * h13, 1e-9);
+                max(SPEC_GRAV_MINUS1 * GRAIN_D50 * max(h13, 1e-5), 1e-9);
         float pShear = 3.0 * nuT * strainMag * strainMag;
         float pBreak = 0.05 * breakInt * g * speed;
         float pFric = 0.02 * g * manning * manning * speed * speed * speed / max(h13, 1e-4);
@@ -556,21 +715,21 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     // ---- foam: decay, stranding / re-entrainment, breaking generation ----
     float strandNew = strandC;
     if (h < foamMinDepth) {
-        float frac = 1.0 - exp(-foamStrand * 2.0 * dt);
-        float df = clamp(foam, 0.0, foamMax) * frac;
+        float frac = 1.0 - exp(-foamStrand * 1.1 * dt);
+        float df = min(clamp(foam, 0.0, foamMax), max(0.0, 0.08 * foamMax - strandNew)) * frac;
         foam -= df;
-        strandNew = min(2.0, strandNew + df);
+        strandNew = min(0.08 * foamMax, strandNew + df);
     } else {
-        float frac = 1.0 - exp(-foamStrand * 0.5 * dt);
+        float frac = 1.0 - exp(-foamStrand * 1.6 * dt);
         float de = strandNew * frac;
         strandNew -= de;
         foam += de;
-        float gen = foamGen * (0.35 * breakInt * saturate(speed / 1.5) + 0.015 * sqrt(max(kNew - 0.02, 0.0)));
+        float gen = foamGen * (1.20 * breakInt * saturate(speed / 1.2) + 0.010 * sqrt(max(kNew - 0.02, 0.0)));
         foam += dt * gen;
     }
     foam = clamp(safeVal(foam), 0.0, foamMax);
     foam *= exp(-foamDecay * dt);
-    strandNew = clamp(safeVal(strandNew) * exp(-foamDecay * 0.25 * dt), 0.0, 2.0);
+    strandNew = clamp(safeVal(strandNew) * exp(-foamDecay * 0.75 * dt), 0.0, 0.08 * foamMax);
 
     // ---- live player wading coupling: moving body drag/entrainment + footstep pressure pulse ----
     // Guarded so wadeStrength == 0 (headless --shot / non-walking) changes nothing bit-wise.
@@ -598,7 +757,8 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
             qx *= dragB; qy *= dragB;
             if (footImpulse > 0.0 && ub.u[0].z < 0.5) {
                 float rs = rr / 0.55;
-                float bump = exp(-rs * rs * 2.2) - 0.32 * exp(-pow((rs - 1.15) / 0.32, 2.0));
+                float rsr = (rs - 1.15) / 0.32;
+                float bump = exp(-rs * rs * 2.2) - 0.32 * exp(-rsr * rsr);
                 float amp = 0.016 * (0.35 + 0.65 * saturate(h / 0.12));
                 h += footImpulse * amp * bump;
                 if (h < 0.0) h = 0.0;

@@ -32,8 +32,11 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
     float t = u.p1.x;
     float sea = u.p1.z;
     float windSpeed = u.p1.w;
+    // Natural gust modulation (two incommensurate frequencies) so transport pulses instead of
+    // blowing as a steady sheet.
+    float gust = 1.0 + 0.30 * sin(t * 0.55) + 0.16 * sin(t * 1.37 + 1.2);
     float2 wdir = normalize(u.p12.xy + float2(1e-4, 0.0));
-    float3 wind3 = float3(wdir.x, 0.0, wdir.y) * windSpeed;
+    float3 wind3 = float3(wdir.x, 0.0, wdir.y) * windSpeed * gust;
     float3 cam = u.camPosTime.xyz;
     float3 footPos = u.p10.xyz;
     float footSpeed = u.p10.w;
@@ -58,7 +61,7 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
         float shear = clamp(log(alt / 0.003) / log(0.45 / 0.003), 0.05, 1.4);
         float3 target = wind3 * (0.30 + 0.75 * shear);
         vel += (target - vel) * clamp(dt * 2.6, 0.0, 1.0);
-        vel.y -= GRAV * dt;
+        vel.y -= gravAccel() * dt;
         pos += vel * dt;
         if (pos.y <= bed + 0.002) {
             pos.y = bed + 0.002;
@@ -68,7 +71,10 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
             vel.z = wind3.z * (0.25 + 0.25 * r);
         }
         // respawn if it drifted off the dry beach, too high, or wind died
-        bool off = (length(pos.xz - cam.xz) > 26.0) || (alt > 0.7) || submerged || (windSpeed < 0.4) ||
+        float inW; float4 bdW = swashSample(bedTex, pos.xz, inW);
+        float wetS = inW > 0.5 ? clamp(bdW.r, 0.0, 1.0) : 0.0;
+        float liftThresh = 3.0 + 4.5 * wetS;   // damp/cohesive sand raises the entrainment threshold
+        bool off = (length(pos.xz - cam.xz) > 20.0) || (alt > 0.45) || submerged || (windSpeed * gust < liftThresh) ||
                    (pos.x < -127.0 || pos.x > 127.0 || pos.z < -70.0 || pos.z > 86.0);
         if (off) {
             float x = cam.x + (randHash(i, uint(t * 2.0) + 21u) - 0.5) * 34.0;
@@ -91,7 +97,7 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
         bool submerged = (h > 0.01) || (bed < sea - 0.04);
         float3 rel = vel - wind3;
         vel -= rel * clamp(dt * (1.1 + windSpeed * 0.10), 0.0, 1.0);
-        vel.y -= GRAV * dt;
+        vel.y -= gravAccel() * dt;
         pos += vel * dt;
         float alt = pos.y - bed;
         if (alt <= 0.004) {
@@ -99,21 +105,26 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
             float r = randHash(i, uint(t * 11.0) + 7u);
             float r2 = randHash(i, uint(t * 7.0) + 31u);
             // Hop height scales with wind shear (5-45 cm), never hovering
-            float up = (0.35 + 0.55 * r2) * (0.25 + 0.22 * windSpeed);
+            float up = (0.10 + 0.22 * r2) * (0.15 + 0.08 * windSpeed);
             vel.y = abs(vel.y) * 0.22 + up;
             vel.x = wind3.x * (0.35 + 0.35 * r) + vel.x * 0.35;
             vel.z = wind3.z * (0.35 + 0.35 * r) + vel.z * 0.35;
         }
-        bool off = submerged || (windSpeed < 0.6) || (alt > 1.6) || (length(pos.xz - cam.xz) > 26.0) ||
+        float inW; float4 bdW = swashSample(bedTex, pos.xz, inW);
+        float wetS = inW > 0.5 ? clamp(bdW.r, 0.0, 1.0) : 0.0;
+        float liftThresh = 2.6 + 4.0 * wetS;
+        bool off = submerged || (windSpeed * gust < liftThresh) || (alt > 0.5) || (length(pos.xz - cam.xz) > 16.0) ||
                    (pos.x < -127.0 || pos.x > 127.0 || pos.z < -70.0 || pos.z > 86.0) ||
                    (randHash(i, uint(floor(t * 0.7)) + 5u) < 0.012);
         if (off) {
-            float x = cam.x + (randHash(i, uint(t * 2.0) + 41u) - 0.5) * 36.0;
-            float z = cam.z + (randHash(i, uint(t * 2.0) + 42u) - 0.5) * 36.0;
+            float x = cam.x + (randHash(i, uint(t * 2.0) + 41u) - 0.5) * 24.0;
+            float z = cam.z + (randHash(i, uint(t * 2.0) + 42u) - 0.5) * 24.0;
             float nb = heightSample(heightTex, sampClamp, float2(x, z));
             float nh; float2 nv; float nf;
             simWaterAt(float2(x, z), nb, nh, nv, nf);
-            if (nh > 0.01 || nb < sea - 0.04) {
+            float inB; float4 bdB = swashSample(bedTex, float2(x, z), inB);
+            float wetB = inB > 0.5 ? clamp(bdB.r, 0.0, 1.0) : 0.0;
+            if (nh > 0.005 || nb < sea + 0.02 || wetB > 0.42) {
                 x = cam.x; z = cam.z;
                 nb = heightSample(heightTex, sampClamp, float2(x, z));
             }
@@ -182,11 +193,11 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
             float3 relv = vel - wind3 * 0.25;
             float drag = 0.55 + 2.2 / (0.02 + size * 180.0);
             vel -= relv * clamp(drag * dt, 0.0, 0.7);
-            vel.y -= GRAV * dt;
+            vel.y -= gravAccel() * dt;
             pos += vel * dt;
             float alt = pos.y - surfEta;
             // dead when it lands back on the surface/bed, leaves the active area, or gets too high
-            bool dead = (alt < 0.0) || (length(pos.xz - cam.xz) > 30.0) || (alt > 4.0) ||
+            bool dead = (alt < 0.0) || (length(pos.xz - cam.xz) > 32.0) || (alt > 3.0) ||
                         (pos.y < bed - 0.2) || (pos.x < -127.5 || pos.x > 127.5 || pos.z < -71.5 || pos.z > 87.5);
             if (dead) {
                 // respawn from the simulated breaking/foam state (rejection sample a few points)
@@ -197,11 +208,11 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
                     uint kk = uint(k) * 97u + uint(floor(t * 3.0)) * 31u;
                     float rx = randHash(i, kk + 1u);
                     float rz = randHash(i, kk + 2u);
-                    float2 cand = cam.xz + float2(rx - 0.5, rz - 0.5) * 44.0;
+                    float2 cand = cam.xz + float2(rx - 0.5, rz - 0.5) * 34.0;
                     float cb; float ch; float2 cv; float cf;
                     simWaterAt(cand, cb, ch, cv, cf);
                     float spd = length(cv);
-                    if (ch > 0.025 && (cf > 0.012 || spd > 0.5)) {
+                    if (ch > 0.06 && (cf > 0.035 || spd > 0.95)) {
                         q = cand; qbed = cb; qh = ch; qfoam = cf; qvel = cv; found = true;
                         break;
                     }

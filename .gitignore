@@ -8,3 +8,4 @@ tools/bin/
 shots/
 _screens/
 *.tmp
+tools/audio/out/

@@ -16,13 +16,13 @@ SwashParams readSwashParams() {
     p.infiltration = P.getf("swash.infiltration", 2e-4);
     p.evaporation  = P.getf("swash.evaporation", 5e-4);
     p.drainage     = P.getf("swash.drainage", 2e-3);
-    p.foamGen      = P.getf("swash.foamGen", 1.0);
-    p.foamDecay    = P.getf("swash.foamDecay", 0.35);
+    p.foamGen      = P.getf("swash.foamGen", 0.25);
+    p.foamDecay    = P.getf("swash.foamDecay", 0.65);
     p.foamStrand   = P.getf("swash.foamStrand", 0.5);
     p.foamMinDepth = P.getf("swash.foamMinDepth", 0.02);
     p.foamMax      = P.getf("swash.foamMax", 1.0);
     p.inflowMean   = P.getf("swash.inflow.mean", 0.0);
-    p.inflowAmp    = P.getf("swash.inflow.amp", 0.32);
+    p.inflowAmp    = P.getf("swash.inflow.amp", 0.235) * P.getf("ocean.swell", 1.0);
     p.inflowPeriod = P.getf("swash.inflow.period", 9.0);
     p.inflowAmp2   = P.getf("swash.inflow.amp2", 0.12);
     p.inflowPeriod2= P.getf("swash.inflow.period2", 5.5);
@@ -103,7 +103,8 @@ const char* swashInitModeName(SwashInitMode m) {
 
 SwashInitResult buildSwashInitialState(const World& w, SwashInitMode mode, float seaLevel,
                                        float inflowMean, float hBoundExtra,
-                                       std::vector<float>& state, std::vector<float>& bed) {
+                                       std::vector<float>& state, std::vector<float>& bed,
+                                       const std::vector<float>* elevOverride) {
     (void)inflowMean;
     SwashInitResult res;
     const size_t n = (size_t)SWASH_NX * (size_t)SWASH_NZ;
@@ -120,7 +121,7 @@ SwashInitResult buildSwashInitialState(const World& w, SwashInitMode mode, float
     for (int j = 0; j < SWASH_NZ; ++j) {
         for (int i = 0; i < SWASH_NX; ++i) {
             float x, z; swashCellCenter(i, j, x, z);
-            float bz = w.heightAt(x, z);
+            float bz = elevOverride ? (*elevOverride)[((size_t)j * SWASH_NX + i)] : w.heightAt(x, z);
             res.minBed = std::min(res.minBed, (double)bz);
             res.maxBed = std::max(res.maxBed, (double)bz);
             float h = 0.0f, qx = 0.0f, qy = 0.0f, foam = 0.0f;

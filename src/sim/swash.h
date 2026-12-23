@@ -130,6 +130,7 @@ struct SwashInitResult {
 //   channel - river-like: fill to seaLevel + 0.55 m with initial along-+z momentum q = h*0.9 m/s.
 SwashInitResult buildSwashInitialState(const World& w, SwashInitMode mode, float seaLevel,
                                        float inflowMean, float hBoundExtra,
-                                       std::vector<float>& state, std::vector<float>& bed);
+                                       std::vector<float>& state, std::vector<float>& bed,
+                                       const std::vector<float>* elevOverride = nullptr);
 
 } // namespace tl

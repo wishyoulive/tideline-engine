@@ -83,6 +83,13 @@ float4 rock_fs_main(VSOut i) : SV_Target {
         alb = lerp(alb, alb * float3(0.52, 0.52, 0.56), smoothstep(0.86, 0.98, crumb1) * aaR1 * 0.55);
         alb = lerp(alb, alb * float3(1.24, 1.22, 1.17), smoothstep(0.88, 0.98, crumb2) * aaR2 * 0.45);
     }
+    // lichen crusts (upper faces only) and iron-stained runoff streaks
+    float lichenN = fbm3(q * 0.85 + float3(2.2, 0.3, 5.1), 3, 705u);
+    float lichen = smoothstep(0.53, 0.72, lichenN) * smoothstep(0.10, 0.65, N.y);
+    float3 lichenCol = lerp(float3(0.30, 0.34, 0.20), float3(0.52, 0.47, 0.28), fbm3(q * 3.1, 2, 706u));
+    alb = lerp(alb, lichenCol, lichen * 0.42);
+    float stain = smoothstep(0.55, 0.85, fbm3(q * float3(0.9, 0.35, 0.9) + 4.0, 3, 707u));
+    alb = lerp(alb, alb * float3(1.16, 0.95, 0.72), stain * 0.30);
     // fracture veins & crevices (dark lines, also perturb normal)
     float veinN = fbm3(q * float3(0.65, 1.4, 0.65) + float3(0.0, 1.7, 0.0), 4, 721u);
     float vein = pow(saturate(1.0 - abs(veinN * 2.0 - 1.0)), 7.0);
@@ -97,7 +104,16 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float hY = fbm3((q + float3(0,e,0)) * 7.5, 2, 703u) * 0.5;
     float hZ = fbm3((q + float3(0,0,e)) * 7.5, 2, 703u) * 0.5;
     float3 bump = float3(hX - fine * 0.5, hY - fine * 0.5, hZ - fine * 0.5) * 3.1;
-    N = normalize(N + bump + float3(veinN - 0.5, 0.0, veinN - 0.5) * 0.10);
+    float e2 = 0.010;
+    float m0 = fbm3(q * 26.0, 2, 751u);
+    float mx = fbm3((q + float3(e2, 0.0, 0.0)) * 26.0, 2, 751u) - m0;
+    float my = fbm3((q + float3(0.0, e2, 0.0)) * 26.0, 2, 751u) - m0;
+    float mz = fbm3((q + float3(0.0, 0.0, e2)) * 26.0, 2, 751u) - m0;
+    float3 microBump = float3(mx, my, mz) * 7.0;
+    // fine crystal facets (single-cell bursts) add sparkle/roughness at close range
+    float cris = hash31(floor(q * 55.0), 753u) - 0.5;
+    microBump += float3(cris, -cris * 0.7, cris * 0.5) * 0.35;
+    N = normalize(N + bump + microBump + float3(veinN - 0.5, 0.0, veinN - 0.5) * 0.13);
 
     // ---------- wet / algae waterline from the actual water surface + bed wetness (no painted wave)
     float bed = heightSample(heightTex, sampClamp, p);
@@ -124,20 +140,25 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     // ---------- lighting
     float3 V = normalize(u.camPosTime.xyz - wp);
     float3 L = u.sunDir.xyz;
-    float3 sunRad = u.sunColor.rgb * u.sunDir.w * 0.30;
-    float3 sunRadFull = sunRad;
-    float camSurf = waterSurfaceElevation(u.camPosTime.xz, t, sea, u.p2.x, heightTex, sampClamp, swashTex);
-    bool camUnder = (passMode < 0.5) && (u.camPosTime.y < camSurf - 0.003);
-    if (camUnder) {
-        if (wp.y < surfHere - 0.005) sunRad *= uwCausticLight(p, t);
-        sunRad *= 0.72;
-    }
-    float ndl = saturate(dot(N, L));
-    float sh = shadowFactor(wp + N * 0.09, ndl, shadowTex, sampClamp);
+    float3 sunRadFull = sunLightRadiance();
+    float3 sunRad = sunRadFull * 1.80;
+    bool camUnder = (passMode < 0.5) && (u.p6.w > 0.5);
     float3 skyUp = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
     float3 skyHor = sampleSky(skyTex, sampSky, normalize(float3(L.x, 0.08, L.z)));
     float3 skyN = sampleSky(skyTex, sampSky, normalize(N + float3(0.0, 0.35, 0.0)));
-    float3 amb = (skyUp * 0.42 + skyHor * 0.30 + skyN * 0.50) * 1.55;
+    float3 amb = (skyUp * 0.30 + skyHor * 0.22 + skyN * 0.42) * 1.85;
+    if (camUnder) {
+        float wDepth = max(surfHere - wp.y, 0.0);
+        float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wDepth));
+        if (wp.y < surfHere - 0.005) sunRad *= uwCausticLight(p, t) * depthT * 1.15;
+        // Rock keeps its mineral albedo: blue-green water light arrives but is absorbed on the
+        // return path by underwater fog; avoid the flat cyan wash from excessive scatter light.
+        float3 wamb = waterBodyRadiance(float3(0.0, 1.0, 0.0), sunRadFull, skyAmbientUp(skyTex, sampSky));
+        amb = skyAmbientUp(skyTex, sampSky) * 0.45 + wamb * 1.05;
+        alb *= float3(0.92, 0.96, 1.0);
+    }
+    float ndl = saturate(dot(N, L));
+    float sh = shadowFactor(wp + N * 0.09, ndl, shadowTex, sampClamp);
     // warm sand bounce onto lower rock faces
     float bounce = saturate(1.0 - wp.y * 0.35 + 0.2) * 0.30 * smoothstep(1.0, -0.2, N.y);
     float3 col = alb * (sunRad * ndl * sh + amb * ao + sunRad * bounce * ao * float3(1.05, 0.86, 0.62));
@@ -164,7 +185,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float dist = length(u.camPosTime.xyz - wp);
     float3 vdir = normalize(wp - u.camPosTime.xyz);
     if (camUnder) {
-        col = applyUnderwaterFog(col, u.camPosTime.xyz, wp, sunRadFull * 0.72, skyUp * 0.42 + skyHor * 0.30);
+        col = applyUnderwaterFog(col, u.camPosTime.xyz, wp, sunRadFull, skyAmbientUp(skyTex, sampSky));
     } else {
         float3 hazeCol = sampleSky(skyTex, sampSky, normalize(float3(vdir.x, 0.03, vdir.z)));
         float fog = 1.0 - exp(-dist * 0.0022);
