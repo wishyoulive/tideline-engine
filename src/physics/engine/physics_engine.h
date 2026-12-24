@@ -6,6 +6,7 @@
 #include "physics/engine/fluid_grid.h"
 #include "physics/engine/thermo_chem.h"
 #include "physics/engine/mechanics.h"
+#include "physics/engine/atmosphere.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -44,6 +45,7 @@ struct PhysicsConfig {
     double sunIrradianceWm2 = 0.0;
     double ambientTempK = 288.15;
     bool enableThermo = true;
+    bool enableAtmosphere = true;
 };
 
 struct BodySnapshot {
@@ -123,6 +125,11 @@ public:
     ThermoChemGrid2D* thermoGrid(int index = 0);
     const ThermoChemGrid2D* thermoGrid(int index = 0) const;
     int thermoGridCount() const { return (int)thermos_.size(); }
+    // ---- atmospheric / cloud microphysics layers owned by physics ----
+    int addAtmosphereGrid(int nx, int nz, double x0, double z0, double cell, double tempK, double pressurePa, double initialQv);
+    AtmosphereGrid2D* atmosphereGrid(int index = 0);
+    const AtmosphereGrid2D* atmosphereGrid(int index = 0) const;
+    int atmosphereGridCount() const { return (int)atmospheres_.size(); }
 
     // ---- scalar fields (physics-owned state; renderer samples snapshots) ----
     int addField(const std::string& name, int nx, int ny, double x0, double y0, double cell,
@@ -154,6 +161,7 @@ private:
     std::vector<FluidGrid2D> fluids_;
     std::vector<ThermoChemGrid2D> thermos_;
     std::vector<FractureEvent> fractureEvents_;
+    std::vector<AtmosphereGrid2D> atmospheres_;
     double simTime_ = 0.0;
     double accumulator = 0.0;
     uint64_t tick_ = 0;

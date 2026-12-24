@@ -5,6 +5,9 @@
 - New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
   spawn, solar-system gravity sources, mutual gravity, drag/buoyancy, universal pair kernels,
   tracked force comparison, snapshots, fields) + engine_core_test PASS.
+- DONE: engine-owned atmosphere/cloud microphysics layer: moist thermodynamics, saturation
+  adjustment + latent heat, Kessler autoconversion/rainout, cloud LWP/reff optical depth coupled
+  to two-stream RT, 2D advection grid; atmosphere_test 0 FAIL.
 - DONE: solid mechanics layer: soft-body Hookean bonds/fracture, material E/tensile strength,
   granular bed excavation + angle-of-repose avalanche, engine fractureBody (mass/momentum
   conserving fragments); mechanics_test 0 FAIL.

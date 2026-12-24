@@ -175,6 +175,19 @@ const ThermoChemGrid2D* PhysicsEngine::thermoGrid(int index) const {
     return (index >= 0 && index < (int)thermos_.size()) ? &thermos_[(size_t)index] : nullptr;
 }
 
+int PhysicsEngine::addAtmosphereGrid(int nx, int nz, double x0, double z0, double cell, double tempK, double pressurePa, double initialQv) {
+    AtmosphereGrid2D g;
+    g.init(nx, nz, x0, z0, cell, tempK, pressurePa, initialQv);
+    atmospheres_.push_back(std::move(g));
+    return (int)atmospheres_.size() - 1;
+}
+AtmosphereGrid2D* PhysicsEngine::atmosphereGrid(int index) {
+    return (index >= 0 && index < (int)atmospheres_.size()) ? &atmospheres_[(size_t)index] : nullptr;
+}
+const AtmosphereGrid2D* PhysicsEngine::atmosphereGrid(int index) const {
+    return (index >= 0 && index < (int)atmospheres_.size()) ? &atmospheres_[(size_t)index] : nullptr;
+}
+
 int PhysicsEngine::addField(const std::string& name, int nx, int ny, double x0, double y0, double cell, double initial) {
     ScalarField2D f;
     f.name = name; f.nx = std::max(1, nx); f.ny = std::max(1, ny);
@@ -355,6 +368,11 @@ void PhysicsEngine::stepOnce(double dt) {
             for(auto& tg : thermos_) {
                 if(tg.nx > 0 && tg.ny > 0)
                     tg.step(dt, &chemistry, config.sunIrradianceWm2, config.ambientTempK, fptr, true, true);
+            }
+        }
+        if(config.enableAtmosphere) {
+            for(auto& ag : atmospheres_) {
+                if(ag.nx > 0 && ag.nz > 0) ag.step(dt, config.windVelocity, true);
             }
         }
         computeForces(dt);

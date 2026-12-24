@@ -148,3 +148,21 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
 - mechanics_test.cpp: hooke law exact, bond fracture at strain threshold, plate creation,
   excavation mass conservation & tool failure, avalanche restitution to tan(repose) with zero mass
   drift, body fracture mass/momentum conservation. 0 FAIL.
+
+## Atmospheric + cloud microphysics layer landed
+- src/physics/engine/atmosphere.{h,cpp}: moist-air thermodynamics (Buck saturation vapor
+  pressure over water/ice, saturation mixing ratio, RH, dew point inversion, dry/moist adiabatic
+  lapse rates, hydrostatic scale height/pressure, LCL, virtual temperature/buoyancy/Brunt-Vaisala).
+- ColumnState microphysics: saturation adjustment condensing/evaporating cloud water with moist
+  psychrometric denominator + latent heating/cooling (conserves qv+qc); Kessler autoconversion
+  qc->qr above threshold + rain fallout to surface precipitation accumulator (water conserved).
+- Cloud optics coupling: droplet number/mass -> effective radius, LWP, geometric-optics optical
+  depth 3*LWP/(2 rho_w reff), liquid-volume-fraction absorption, conservative scattering medium;
+  two-stream slab verifies thin R~0.72/T~0.28, thick R~0.92/T~0.08.
+- AtmosphereGrid2D: 2D layer with conservative upwind wind advection of vapor/cloud/rain/ice,
+  per-column saturation adjustment and Kessler rainout, surface precipitation bookkeeping.
+- PhysicsEngine owns atmosphere grids (addAtmosphereGrid/atmosphereGrid), steps in substeps with
+  config windVelocity; config enableAtmosphere.
+- atmosphere_test.cpp: thermodynamics values, dewpoint, lapse rates, hydrostatic pressure, LCL,
+  condensation/evaporation conservation+latent heat, Kessler conservation/rain, cloud optics
+  thickness contrast, 2D grid advection+microphysics water drift 2.5e-3 with rain. 0 FAIL.
