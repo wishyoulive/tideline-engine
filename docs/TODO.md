@@ -1,30 +1,43 @@
 # Tideline Engine — TODO / Roadmap
 
-## NOW — Game-breaking bugs & stability (top priority)
-- Extreme-state robustness (wind.speed=1000, sea level=5 m):
-  - Giant flat green terrain/water polygon when water rises / camera goes underwater.
-  - Grid-scale checkerboard/spike wave fields from unbounded displacement/steepness.
-  - White "snow blanket" foam saturation over terrain/water at extreme forcing.
-  - Dark-blue/clear 1 cm "fake water" banding: discontinuous Fresnel/normal/mask transitions and
-    swash↔ocean dual-representation seam. Replace threshold masks with continuous physical state and
-    footprint-filtered wave normals.
-  - Camera underwater detection/seam correctness at arbitrary sea level.
-- Persistent wetness / drying:
-  - Rocks/sand must stay wet after submersion and dry gradually (evaporation timescale + capillary
-    fringe + seepage), not flip dry instantly when water recedes.
-  - Canonical shore state (W2) must persist and drive terrain/rock/ocean/audio consistently.
-- Integrate & verify W1 (optics/wind waves), W2 (shore state/rocks), W3 (foam population),
-  W4 (audio), W5 (terrain/clouds/sun/perf); resolve FrameUB/UboData/bindings conflicts.
-- Finish real audio (not proxy-driven):
-  - Non-stalling GPU compute downsample readback (32×20 tiles, triple-buffered, ~20 Hz):
-    foam layers/air, bubble number/radius, breaker intensity, TKE, flow speed, wetness.
-  - Drive surf/breaker/foam/bubble audio from solver state; feed canonical rock/material geometry
-    into acoustic occlusion/reflection (replace old ellipsoids/heightfield).
-- Performance validation on idle GPU (RTX 2050 target: 4K 60 via upscaling; Iris Xe 1080p 60 reduced)
-  with no competing worktree builds running.
-- Swash/selftest regression: stable conservation, deterministic hashes, updated baseline suite.
+## DONE — Pass 3 merge/fixes (committed on main)
+- W1 optics/wind WaveUB, W2 shore state/rocks, W3 foam population, W4 acoustics, W5 clouds/terrain/post merged.
+- FrameUB 60 slots, scene/swash/shore bindings merged; foam saturation/bubble opacity/far-whitecap dots fixed;
+  rock detail/terrain lighting recovered; foam lacy optics; world-space clouds + post fly-through/whiteout.
+- Recent commits: 49eae02 (W3 merge), 9523f49, 2ad5366, 5652584, d2572a6, 4e7bb5f.
 
-## NEXT — Make it a game, not just an engine (reference benchmark gap)
+## NOW — Critical gaps before content
+- **Real audio (still proxy-driven):** W4 synthesis/spatial acoustics are physical, but surf/foam/bubble
+  sources still use waveEnergy/shoreFlow/foam proxies. Implement non-stalling GPU compute downsample
+  readback (~32x20 tiles, triple-buffered, ~20 Hz) of foam layers/bubbles/breaker/TKE/flow/wetness;
+  drive acoustic emitters from solver state; feed canonical rock geometry/material table into
+  occlusion/reflection (replace old ellipsoid obstacles/heightfield).
+- **Clouds fully universal physics (currently only physically-inspired):**
+  - Currently: precomputed tileable 3D noise + weather map + Beer-Powder/self-shadow march + HG phase +
+    calibrated sun/sky ambient; in-cloud post overlay/whiteout tuned with partial neutral lighting.
+  - Missing: real thermodynamic/weather state (humidity, temperature, pressure, condensation/evaporation,
+    wind advection from wind field, precipitation), proper multiple scattering / radiative transfer,
+    cloud shadows cast onto terrain/ocean, cloud microphysics (droplet spectra, rain), coupling to
+    hydrology/water cycle and audio (rain/thunder); remove neutral-color artistic hacks once radiometry is right.
+- **Proper procedural planet/Earth terrain generation (big missing system):**
+  - Current world is a fixed ~400 m beach heightfield (world.cpp analytic beach/dunes/headlands/boulders),
+    not a planet. Need function-driven bounds + streamed regions: plate tectonics/continental masks,
+    elevation orogeny/erosion/hydrology (rivers/coastlines), climate/biome/soil maps, procedural
+    planet curvature/scale, seamless ocean-atmosphere coupling, detail-signal streaming/LOD (grain → beach →
+    region → continent → planet), bit-exact state persistence and fast math-based saves.
+- **Physics engine perfection (user priority before content):**
+  - Single universal canonical state across renderer/solver/collision/audio/save; eliminate remaining legacy paths.
+  - General kernels: rigid/soft bodies, granular digging/excavation, contact with mandatory force comparison,
+    material fracture/breakage (rock aggregate → clasts/cavities/gas), wood/vegetation structural mechanics,
+    coupled fluids/wetness/evaporation/seepage, heat/thermo/chemistry hooks.
+  - Robust extreme-state limits (wind 1000 / sea level 5 m checkerboard spikes, giant polygon/seam, foam
+    aftermath) and tests.
+- **Verification cleanup:** update/rebaseline full `tests/run_swash_tests.py` + docs; fix selftest flaky
+  `clean_console_shutdown` when window stays minimized; benchmark cool GPU for 4K60/1080p60 targets.
+- **Remaining visual polish:** cloud crispness/above-deck structure, rock geometry/material look closer to
+  old, water dark-blue/clear banding/seam continuity, underwater/refraction/caustics, wind whitecap density.
+
+## LATER — Game/content tier (user will direct tiers after physics core; reference benchmark gap)
 - Reference benchmark has full interaction breadth already: digging terrain/sand, chopping wood with
   stone tools, plucking plants, eating coconuts, etc. Ours currently has NONE of those object/tool/
   vegetation/consumption systems — we are far behind on gameplay-relevant physics, not just visuals.
