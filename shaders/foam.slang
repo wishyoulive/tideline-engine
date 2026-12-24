@@ -158,31 +158,43 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
     // material label X = p + d (d advected by the solver; no flow*time sliding lattice)
     float3 X = float3(p.x + fs.dx, wp.y * 1.5 + 1.37, p.y + fs.dz);
     float pixelAA = saturate(pixFoot * 1.5);
-    // multi-scale 3D detail on the advected material label: ~1.3 m clumping, ~0.62 m lace,
-    // ~1.4 m thickness modulation (all hash-based -> no repeating 2D lattice).
-    float n_cov = foamNoise3D(X / 1.2, 72u);
-    float n_lace = lerp(foamNoise3D(X / 0.55 + float3(1.7, 0.3, -2.1), 73u), 0.5, pixelAA * 0.85);
-    float n_lace2 = lerp(foamNoise3D(X / 0.55 + float3(3.1, 1.7, 5.3), 74u), 0.5, pixelAA * 0.85);
+    float farAA = saturate(pixFoot * 2.2);
+    // multi-scale 3D + cellular detail on the advected material label: clumping -> open lace
+    // cells -> fine strands/bubbles. Warping breaks value-noise lattice into irregular tendrils.
+    float n_cov = foamNoise3D(X / 1.25, 72u);
+    float n_lace = lerp(foamNoise3D(X / 0.42 + float3(1.7, 0.3, -2.1), 73u), 0.5, pixelAA * 0.85);
+    float n_lace2 = lerp(foamNoise3D(X / 0.21 + float3(3.1, 1.7, 5.3), 74u), 0.5, pixelAA * 0.85);
     float n_thick = foamNoise3D(X / 1.4, 75u);
     float n_thick2 = saturate(0.5 + (n_lace2 - 0.5) * 0.9);
+    float2 wq = X.xz + (float2(foamNoise3D(X / 1.1, 77u), foamNoise3D(X / 1.1 + float3(4.2, 0.6, 2.8), 78u)) - 0.5) * 0.85;
+    float cellsBig = worley2(wq * 2.9 + float2(1.3, 4.1), 771u);
+    float cellsFine = worley2(wq * 6.3 - float2(2.7, 1.1), 773u);
+    float holesBig = smoothstep(0.04, 0.34, cellsBig) * 0.72 + 0.28;
+    float holesFine = smoothstep(0.02, 0.28, cellsFine) * 0.55 + 0.45;
+    float filament = saturate(n_lace * 0.58 + n_lace2 * 0.42);
 
     // areal thick-foam coverage: sub-linear in thickness so thin rafts form lacy partial
     // patches and thick cores saturate smoothly (no binary white-patch threshold)
-    float A_t = saturate(pow(max(Ft, 0.0) / 0.008, 0.33));
-    float A_r = saturate(Fr / 0.0025);
-    float w = 0.10 + 0.08 * saturate(pixFoot * 0.5);
-    float covN = 0.30 * n_cov;
+    float A_t = saturate(pow(max(Ft, 0.0) / 0.006, 0.38));
+    float A_r = saturate(pow(max(Fr, 0.0) / 0.0009, 0.55));
+    float w = 0.040 + 0.050 * saturate(pixFoot * 0.5);
+    float covN = 0.34 * n_cov;
     // remap the triangular sum of two uniform noises back to uniform (area-proportional lace)
-    float covScoreT = foamUniformFromBell(covN + 0.70 * n_lace, 0.220);
-    float covScoreR = foamUniformFromBell(covN + 0.70 * n_lace2, 0.220);
+    float covScoreT = foamUniformFromBell(covN + 0.46 * n_lace + 0.20 * n_lace2, 0.215);
+    float covScoreR = foamUniformFromBell(covN + 0.44 * n_lace2 + 0.22 * n_lace, 0.215);
     float c_t = smoothstep(1.0 - A_t - w, 1.0 - A_t + w, covScoreT);
     float c_r = smoothstep(1.0 - A_r - w, 1.0 - A_r + w, covScoreR);
     c_t *= smoothstep(0.0, 0.08, A_t);
     c_r *= smoothstep(0.0, 0.08, A_r);
+    // open bubble cells perforate thin foam into lacy webs; distant pixels blend to mean density
+    float laceT = lerp(holesBig * (0.62 + 0.38 * filament), 0.82, farAA);
+    float laceR = lerp(holesFine * (0.55 + 0.45 * filament), 0.80, farAA);
+    c_t *= laceT;
+    c_r *= laceR;
     outCover = saturate(c_t * A_t + c_r * A_r);
 
-    float d_t_eff = (Ft / 0.65) * c_t * (0.55 + 0.90 * n_thick);
-    float d_r_eff = (Fr / 0.75) * c_r * (0.55 + 0.90 * n_thick2);
+    float d_t_eff = (Ft / 0.65) * c_t * (0.50 + 0.95 * n_thick) * (0.70 + 0.45 * filament);
+    float d_r_eff = (Fr / 0.75) * c_r * (0.55 + 0.90 * n_thick2) * (0.72 + 0.40 * holesFine);
     if (d_t_eff + d_r_eff <= 1e-9) return col;
 
     float a_t = clamp(fs.a_s * exp(0.25 * (n_lace - 0.5)), 1e-4, 4e-3);
@@ -201,10 +213,10 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
     // Whitewater is a rough highly-scattering slab: low-angle sunlight still reaches tilted
     // bubble facets (no flat-plate cosine extinction), and sky ambient is partially neutralized
     // so foam reads white/grey instead of sky-blue paint.
-    float ndlFoam = saturate(ndl * 1.5 + 0.22);
+    float ndlFoam = saturate(ndl * 1.65 + 0.30);
     float skyLum = dot(skyAmb, float3(0.2126, 0.7152, 0.0722));
-    float3 skyNeut = lerp(skyAmb, float3(skyLum), 0.80);
-    float3 L_irr = sunRad * ndlFoam * sunVis * 1.15 / PI + skyNeut * 1.5;
+    float3 skyNeut = lerp(skyAmb, float3(skyLum), 0.97) * float3(1.02, 1.0, 0.96);
+    float3 L_irr = sunRad * ndlFoam * sunVis * 2.20 / PI + skyNeut * 1.85 + float3(0.035, 0.034, 0.032);
     float tau_t = (1.5 * 0.65 / a_t + 0.55) * d_t_eff;
     float tau_r = (1.5 * 0.75 / a_r + 0.55) * d_r_eff;
     float sss_t = 0.25 * saturate(dot(-V, L) * 0.5 + 0.5) * exp(-0.4 * tau_t);
@@ -218,7 +230,7 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
     float lumR = saturate(dot(R_t + R_r, float3(0.3333, 0.3333, 0.3333)));
     if (lumR > 1e-4) {
         float sheen = ggxSpec(N, L, V, 0.35);
-        L2 += sunRad * sheen * ndl * sh * 0.05 * lumR;
+        L2 += sunRad * sheen * ndl * sh * 0.09 * lumR;
         float sparkAA = saturate(1.0 - pixFoot * 8.0);
         float sparkN = hash21(float2(X.x * 1.3 + X.y * 0.7, X.z * 1.3 - X.y * 0.9) * 95.0, 451u);
         L2 += sunRad * pow(sparkN, 18.0) * ndl * sh * 0.10 * lumR * sparkAA;

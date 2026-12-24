@@ -52,3 +52,12 @@ Realism recovery pass (why merged build looked flatter than pre-merge W1):
   three-octave detail erosion and finer domain scale (10.5 km).
 - Sand micro-detail: re-enabled medium-footprint grain variation and neutralized albedo slightly.
 - post.saturation restored nearby default 1.06.
+
+Foam visual realism pass (physics state kept):
+- W3 applyFoamPopulation used low-frequency 3D value noise -> soft blobs; rewrote coverage detail
+  with warped open cellular lace (worley2 big/fine bubble holes + high-freq 3D strands), narrower
+  smoothstep edges, thickness/normal modulation, and distance AA blending to mean coverage.
+- Foam slab lit too blue/lilac (sky ambient and KM water absorption tint): nearly neutralized sky
+  ambient toward luminance, boosted rough-slab sun component + small neutral fill, brighter wet
+  sheen/sparkle -> foam reads cream/white with cool shadows.
+- Kept W3 population physics state/caps calibrated earlier so normal play doesn't saturate.
