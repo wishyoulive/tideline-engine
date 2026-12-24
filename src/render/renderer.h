@@ -103,6 +103,7 @@ private:
     // images & buffers
     Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
+    Img foamTex[2], foamAuxTex[2]; // ping-pong RGBA32F foam population (Ft,Fr,Gb,Nb) + aux (dx,dz,Ns,age)
     Img swashElevTex;            // R32F grid-resolution terrain elevation (+ rock obstacles for swash)
     Img matTex;                  // static canonical material texture (RGBA8 1024x640)
     Img shoreTex[2];             // ping-pong canonical shore state RGBA32F: wetness, dz, compaction, armouring
@@ -110,7 +111,7 @@ private:
     Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;
-    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore;
+    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore, uboFoam;
     Buf worldDataBuf;            // SSBO: MaterialRec[32] + RockRec[64]
     Buf waveUbo;                 // 368 B shared WaveUB for swash boundary (binding 8)
     WaveUboData waveData{};
@@ -233,7 +234,9 @@ private:
     void writeSwashDescriptors();
     void writeShoreDescriptors();
     void writeSceneSwashDescriptors();
-    void uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed);
+    void writeFoamSceneDescriptors();   // binds foamTex/foamAuxTex[swashCur] at scene bindings 25/26 (ping-pong safe)
+    void uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed,
+                             const std::vector<float>& foam, const std::vector<float>& foamAux);
     void generateMeshes();
     void uploadHeightmap();
     void initParticles();

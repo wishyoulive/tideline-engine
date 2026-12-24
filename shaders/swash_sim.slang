@@ -20,7 +20,7 @@
 //     production from shear + breaking, advected foam with breaking generation / decay /
 //     stranding / re-entrainment, Shields-parameter sediment resuspension + settling.
 //
-// SwashUB layout (matches src/sim/swash.h, 160 bytes = float4 u[10]):
+// SwashUB layout (matches src/sim/swash.h, 192 bytes = float4 u[12]):
 //   u[0]=(nx,nz,substep,frame) u[1]=(x0,z0,cell,dt) u[2]=(time,seaLevel,g,manning_n)
 //   u[3]=(infiltration,evaporation,drainage,foamGen)
 //   u[4]=(foamDecay,foamStrand,foamMinDepth,foamMax)
@@ -32,9 +32,20 @@
 //   u[7].w = canonical shore/material flag (1 = matTex + shoreTex canonical bed, 0 = legacy hash path)
 
 #include "surface.slang"
+//
+// w3 foam population bindings (interface agreement w1/w2/w4/w5):
+//   7 = matTex (w2, reserved in descriptor layout)   8 = WaveUB (w1, reserved)
+//   9 = foamIn (SAMPLED RGBA32F: Ft,Fr,Gb,Nb)
+//  10 = foamAuxIn (SAMPLED RGBA32F: dx,dz,Ns,age)
+//  11 = foamOut (STORAGE RGBA32F), 12 = foamAuxOut (STORAGE RGBA32F)
+//  13 = FoamUB (UNIFORM_BUFFER, 192 B)
+// Legacy scalar F branch is bit-preserved behind FoamUB.f[6].z (swash.foam.population=0).
 
 struct SwashUB {
     float4 u[12];
+};
+struct FoamUB {
+    float4 f[12];
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SwashUB> ub;
@@ -56,6 +67,11 @@ struct WaveUB {
 [[vk::binding(7, 0)]] Texture2D<float4> matTex;       // canonical per-cell material (RGBA8)
 [[vk::binding(14, 0)]] Texture2D<float4> shoreTexIn;  // canonical shore state (RGBA16F): r=wet,g=dz,b=comp,a=armour
 [[vk::binding(15, 0)]] Texture2D<float4> footprintTex;// player deformation (2048^2 RGBA8)
+[[vk::binding(9, 0)]] Texture2D<float4> foamIn;
+[[vk::binding(10, 0)]] Texture2D<float4> foamAuxIn;
+[[vk::binding(11, 0)]] RWTexture2D<float4> foamOut;
+[[vk::binding(12, 0)]] RWTexture2D<float4> foamAuxOut;
+[[vk::binding(13, 0)]] ConstantBuffer<FoamUB> fub;
 
 static const float SW_PI = 3.14159265358979;
 static const float SW_TWO_PI = 6.28318530717959;
@@ -432,6 +448,259 @@ FaceBase evalZFaceBase(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float
     return o;
 }
 
+// ---------------------------------------------------------------- w3 foam population state helpers
+// foamTex RGBA32F: r=Ft thick whitecap air thickness [m], g=Fr raft thickness [m],
+//                  b=Gb submerged bubble-column air thickness [m], a=Nb submerged number [1/m^2]
+// foamAuxTex RGBA32F: r,g=dx,dz advected material displacement [m], b=Ns surface number [1/m^2],
+//                     a=age [s]
+struct FoamCell {
+    float4 q;    // Ft, Fr, Gb, Nb
+    float4 aux;  // dx, dz, Ns, age
+};
+
+FoamCell loadFoamCell(int i, int j, int NX, int NZ) {
+    FoamCell c;
+    c.q = float4(0.0, 0.0, 0.0, 0.0);
+    c.aux = float4(0.0, 0.0, 0.0, 0.0);
+    if (i < 0 || i >= NX || j < 0 || j >= NZ) return c;
+    float4 q = foamIn.Load(int3(i, j, 0));
+    float4 a = foamAuxIn.Load(int3(i, j, 0));
+    c.q = float4(max(safeVal(q.x), 0.0), max(safeVal(q.y), 0.0), max(safeVal(q.z), 0.0), max(safeVal(q.w), 0.0));
+    c.aux = float4(safeVal(a.x), safeVal(a.y), max(safeVal(a.z), 0.0), max(safeVal(a.w), 0.0));
+    return c;
+}
+
+// Face flux for a depth-integrated/areal quantity Q advected by velocity u = fh / h_upwind.
+// Using the same upwind state on both sides of an interior face keeps the finite-volume sum
+// telescoping (exact closed-domain conservation of gas/numbers).
+float faceVel(float fh, float hUp, float maxSpeed) {
+    float v = fh / max(hUp, 0.01);
+    return clamp(v, -maxSpeed, maxSpeed);
+}
+
+FoamCell advectFoam(FoamCell cC, FoamCell cL, FoamCell cR, FoamCell cD, FoamCell cU,
+                    float fhRx, float fhLx, float fhRz, float fhLz,
+                    float hC, float hL, float hR, float hD, float hU,
+                    float dt, float invDx, float maxSpeed) {
+    float vRx = faceVel(fhRx, (fhRx >= 0.0) ? hC : hR, maxSpeed);
+    float vLx = faceVel(fhLx, (fhLx >= 0.0) ? hL : hC, maxSpeed);
+    float vRz = faceVel(fhRz, (fhRz >= 0.0) ? hC : hU, maxSpeed);
+    float vLz = faceVel(fhLz, (fhLz >= 0.0) ? hD : hC, maxSpeed);
+    float4 qRx = (fhRx >= 0.0) ? cC.q : cR.q;
+    float4 qLx = (fhLx >= 0.0) ? cL.q : cC.q;
+    float4 qRz = (fhRz >= 0.0) ? cC.q : cU.q;
+    float4 qLz = (fhLz >= 0.0) ? cD.q : cC.q;
+    float4 aRx = (fhRx >= 0.0) ? cC.aux : cR.aux;
+    float4 aLx = (fhLx >= 0.0) ? cL.aux : cC.aux;
+    float4 aRz = (fhRz >= 0.0) ? cC.aux : cU.aux;
+    float4 aLz = (fhLz >= 0.0) ? cD.aux : cC.aux;
+    FoamCell o;
+    o.q = cC.q - dt * invDx * ((vRx * qRx - vLx * qLx) + (vRz * qRz - vLz * qLz));
+    o.aux = cC.aux - dt * invDx * ((vRx * aRx - vLx * aLx) + (vRz * aRz - vLz * aLz));
+    o.q = float4(max(safeVal(o.q.x), 0.0), max(safeVal(o.q.y), 0.0), max(safeVal(o.q.z), 0.0), max(safeVal(o.q.w), 0.0));
+    o.aux = float4(safeVal(o.aux.x), safeVal(o.aux.y), max(safeVal(o.aux.z), 0.0), max(safeVal(o.aux.w), 0.0));
+    return o;
+}
+
+FoamCell diffuseFoam(FoamCell c, FoamCell L, FoamCell R, FoamCell D, FoamCell U, float k) {
+    FoamCell o = c;
+    o.q.x = c.q.x + k * ((R.q.x - 2.0 * c.q.x + L.q.x) + (U.q.x - 2.0 * c.q.x + D.q.x));
+    o.q.y = c.q.y + k * ((R.q.y - 2.0 * c.q.y + L.q.y) + (U.q.y - 2.0 * c.q.y + D.q.y));
+    o.q.z = c.q.z + k * ((R.q.z - 2.0 * c.q.z + L.q.z) + (U.q.z - 2.0 * c.q.z + D.q.z));
+    o.q.w = c.q.w + k * ((R.q.w - 2.0 * c.q.w + L.q.w) + (U.q.w - 2.0 * c.q.w + D.q.w));
+    o.aux.z = c.aux.z + k * ((R.aux.z - 2.0 * c.aux.z + L.aux.z) + (U.aux.z - 2.0 * c.aux.z + D.aux.z));
+    float kd = k * 0.25;
+    o.aux.x = c.aux.x + kd * ((R.aux.x - 2.0 * c.aux.x + L.aux.x) + (U.aux.x - 2.0 * c.aux.x + D.aux.x));
+    o.aux.y = c.aux.y + kd * ((R.aux.y - 2.0 * c.aux.y + L.aux.y) + (U.aux.y - 2.0 * c.aux.y + D.aux.y));
+    o.q = float4(max(safeVal(o.q.x), 0.0), max(safeVal(o.q.y), 0.0), max(safeVal(o.q.z), 0.0), max(safeVal(o.q.w), 0.0));
+    o.aux = float4(safeVal(o.aux.x), safeVal(o.aux.y), max(safeVal(o.aux.z), 0.0), max(safeVal(o.aux.w), 0.0));
+    return o;
+}
+
+float foamRadiusFrom(float gasThickness, float numberDensity) {
+    if (gasThickness <= 1e-14 || numberDensity <= 1e-9) return 0.0;
+    return pow(3.0 * gasThickness / (4.0 * SW_PI * numberDensity), 0.3333333333);
+}
+
+void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float kNew,
+                float dt, float foamGen, float windSpeed, float foamStrand, float foamMinDepth,
+                float foamMax, float u, float v, inout float strandNew, out float legacyF) {
+    float4 f0 = fub.f[0], f1 = fub.f[1], f2 = fub.f[2], f3 = fub.f[3];
+    float4 f4 = fub.f[4], f5 = fub.f[5], f6 = fub.f[6];
+    float kThick0 = max(f0.x, 0.0), kRaft = max(f0.y, 0.0), raftYield = f0.z, subFrac = saturate(f0.w);
+    float C_brk = max(f1.x, 0.0), C_tke = max(f1.y, 0.0);
+    float aInjSub = clamp(f1.z, 1e-5, 2e-3), aInjSurf = clamp(f1.w, 2e-5, 4e-3);
+    float K_ep = max(f2.x, 0.0), aMin = max(f2.y, 1e-6), HmixMax = max(f2.z, 0.05), advMax = max(f2.w, 1.0);
+    float C_cs = max(f3.x, 0.0), C_ct = max(f3.y, 0.0), C_brksurf = max(f3.z, 0.0), C_kb = max(f3.w, 0.0);
+    float aRef = max(f4.x, 1e-5), kStrandMul = max(f4.y, 0.0), S_STRAND = max(f4.z, 1e-4), ageMax = max(f4.w, 1.0);
+    float FtMax = max(f5.x, 0.0), FrMax = max(f5.y, 0.0), GbMax = max(f5.z, 0.0), NsMax = max(f5.w, 1e6);
+    float C_wind = max(f6.x, 0.0);
+
+    const float fourPi3 = 4.18879020478639;
+    float Ft = max(fc.q.x, 0.0), Fr = max(fc.q.y, 0.0);
+    float Gb = max(fc.q.z, 0.0), Nb = max(fc.q.w, 0.0);
+    float dx = fc.aux.x, dz = fc.aux.y;
+    float Ns = max(fc.aux.z, 0.0), age = clamp(fc.aux.w, 0.0, ageMax);
+    float surfOld = Ft + Fr;
+    float aS = foamRadiusFrom(surfOld, Ns);
+    if (aS <= 0.0) aS = aInjSurf;
+    aS = clamp(aS, 1e-4, 4e-3);
+    float aB = foamRadiusFrom(Gb, Nb);
+    if (aB <= 0.0) aB = aInjSub;
+    aB = clamp(aB, 1e-5, 2e-3);
+    float Hmix = clamp(h, 0.05, HmixMax);
+
+    // ---- 1. air entrainment from breaking / TKE (+ optional wind aeration) ----
+    float dFtGen = 0.0;
+    float fgen = max(foamGen, 0.0);
+    if (fgen > 0.0) {
+        float S_air = fgen * (C_brk * breakInt * saturate(speed / 1.2)
+                            + C_tke * sqrt(max(kNew - 0.02, 0.0)));
+        float U10 = max(windSpeed, 0.0);
+        float W = 3.84e-6 * pow(U10, 3.41);
+        S_air += C_wind * max(W - 0.01, 0.0) * saturate((U10 - 8.0) / 12.0);
+        float dFt_gen = (1.0 - subFrac) * S_air * dt;
+        float dGb_gen = subFrac * S_air * dt;
+        dFtGen = dFt_gen;
+        Ft += dFt_gen;
+        Gb += dGb_gen;
+        Ns += dFt_gen / (fourPi3 * aInjSurf * aInjSurf * aInjSurf);
+        Nb += dGb_gen / (fourPi3 * aInjSub * aInjSub * aInjSub);
+    }
+    if (dFtGen > 0.0) {
+        float keep = surfOld / max(surfOld + dFtGen, 1e-15);
+        dx *= keep; dz *= keep;
+        age *= keep;
+    }
+
+    // ---- 2. buoyant rise of submerged bubbles to surface ----
+    if (Gb > 1e-14 && Nb > 1e-9) {
+        aB = clamp(foamRadiusFrom(Gb, Nb), 1e-5, 2e-3);
+        float ur = min(2.18e6 * aB * aB, 0.35 * sqrt(aB / 0.002));
+        float dGb = min(Gb, (Gb * ur / Hmix) * dt);
+        float frac = dGb / max(Gb, 1e-15);
+        Gb -= dGb;
+        Nb = max(0.0, Nb * (1.0 - frac));
+        Ft += dGb;
+        Ns += dGb / (fourPi3 * max(aB * aB * aB, 1e-18));
+    }
+    if (Gb <= 1e-14) { Gb = 0.0; Nb = 0.0; }
+
+    // ---- 3. Epstein-Plesset dissolution ----
+    if (Gb > 1e-14 && Nb > 1e-9 && K_ep > 0.0) {
+        float a0 = clamp(foamRadiusFrom(Gb, Nb), 1e-5, 2e-3);
+        float a02 = a0 * a0;
+        float aN2 = a02 - K_ep * dt;
+        if (aN2 <= 0.0 || sqrt(max(aN2, 0.0)) < aMin) {
+            Gb = 0.0; Nb = 0.0;
+        } else {
+            float ratio = aN2 / max(a02, 1e-20);
+            Gb *= ratio * sqrt(ratio);
+        }
+    }
+
+    // ---- 4. turbulent breakup ----
+    if (Gb > 1e-14 && Nb > 1e-9 && C_kb > 0.0 && kNew > 1e-6) {
+        aB = clamp(foamRadiusFrom(Gb, Nb), 1e-5, 2e-3);
+        float l_mix = max(0.1 * max(h, 0.05), 0.03);
+        float eps = 0.16 * pow(max(kNew, 0.0), 1.5) / l_mix;
+        float We = 1000.0 * pow(max(eps, 0.0), 0.6666667) * pow(aB, 1.6666667) / 0.072;
+        float k_brk = C_kb * (pow(max(eps, 0.0), 0.3333333) / pow(aB, 0.6666667))
+                    * saturate(We / 1.2);
+        Nb += 7.0 * k_brk * Nb * dt;
+    }
+    if (Ft > 1e-14 && Ns > 1e-6 && C_brksurf > 0.0) {
+        float k_brk_s = C_brksurf * breakInt;
+        Ns += k_brk_s * Ns * dt;
+    }
+
+    // ---- 5. coalescence ----
+    if (Gb > 1e-14 && Nb > 1e-9 && C_cs > 0.0) {
+        aB = clamp(foamRadiusFrom(Gb, Nb), 1e-5, 2e-3);
+        float ur = min(2.18e6 * aB * aB, 0.35 * sqrt(aB / 0.002));
+        float beta = Gb / Hmix;
+        float k_cs = C_cs * saturate(beta / 1e-3) * (ur / max(Hmix, 0.05));
+        Nb = max(0.0, Nb * (1.0 - min(k_cs * dt, 0.95)));
+    }
+    float surfTot = Ft + Fr;
+    if (Ft > 1e-14 && Ns > 1e-6 && surfTot > 1e-12 && C_ct > 0.0) {
+        float k_ct = C_ct * saturate(Ft / 0.008);
+        Ns = max(0.0, Ns * (1.0 - min(k_ct * (Ft / max(surfTot, 1e-15)) * dt, 0.95)));
+    }
+
+    // ---- 6. surface bursting / multi-timescale raft decay ----
+    if (Ft > 1e-14 && kThick0 > 0.0) {
+        float k_t = kThick0 * pow(max(aS, 1e-5) / aRef, 0.3);
+        float dFt = Ft * (1.0 - exp(-k_t * dt));
+        Ft -= dFt;
+        float raftAdd = raftYield * dFt;
+        Fr += raftAdd;
+        float surfNow = Ft + Fr;
+        float dNsBurst = (surfNow > 1e-15) ? Ns * dFt / surfNow : 0.0;
+        float aRaft = max(0.5 * aS, 1e-5);
+        float dNsRaft = raftAdd / (fourPi3 * aRaft * aRaft * aRaft);
+        Ns = max(0.0, Ns - dNsBurst + dNsRaft);
+    }
+    if (Fr > 1e-14 && kRaft > 0.0) {
+        float dFr = Fr * (1.0 - exp(-kRaft * dt));
+        Fr -= dFr;
+        float surfNow = Ft + Fr;
+        Ns = max(0.0, Ns - Ns * dFr / max(surfNow, 1e-15));
+    }
+
+    // ---- 7. age, material coordinates, stranding / re-entrainment ----
+    age = min(ageMax, age + dt);
+    float strandCap = 0.08 * foamMax;
+    if (h < foamMinDepth) {
+        // Thin/dry sheet: foam can only leave into the bed inventory when stranding is enabled
+        // (foamStrand=0 is the causal control and preserves all gas in place). Include the
+        // submerged bubble gas column in the transfer: a dry cell cannot suspend bubbles, and
+        // the total gas budget (Ft+Fr+Gb+strand*S_STRAND) stays closed.
+        if (foamStrand > 0.0) {
+            float frac = 1.0 - exp(-max(foamStrand, 0.0) * 1.1 * dt);
+            float surf = Ft + Fr + Gb;
+            float want = frac * surf;
+            float roomU = max(0.0, strandCap - strandNew);
+            float addU = min(want / S_STRAND, roomU);
+            float dF = addU * S_STRAND;
+            if (surf > 1e-15 && dF > 0.0) {
+                float sc = max(0.0, 1.0 - dF / surf);
+                Ft *= sc; Fr *= sc; Gb *= sc; Nb *= sc; Ns *= sc;
+            }
+            strandNew += addU;
+        }
+    } else {
+        float frac = 1.0 - exp(-max(foamStrand, 0.0) * 1.6 * dt);
+        float de = frac * max(strandNew, 0.0);
+        strandNew -= de;
+        float dF_in = de * S_STRAND;
+        Ft += 0.30 * dF_in;
+        Fr += 0.70 * dF_in;
+        float aR = max(0.5 * aS, 1e-5);
+        Ns += dF_in / (fourPi3 * aR * aR * aR);
+        dx -= u * dt;
+        dz -= v * dt;
+    }
+    float k_strand = kStrandMul * kRaft;
+    strandNew *= exp(-max(k_strand, 0.0) * dt);
+    strandNew = clamp(safeVal(strandNew), 0.0, strandCap);
+
+    // ---- 8. clamps / sanitise ----
+    Ft = clamp(safeVal(Ft), 0.0, FtMax);
+    Fr = clamp(safeVal(Fr), 0.0, FrMax);
+    Gb = clamp(safeVal(Gb), 0.0, GbMax);
+    if (Gb <= 1e-14) { Gb = 0.0; Nb = 0.0; }
+    Nb = clamp(safeVal(Nb), 0.0, NsMax);
+    Ns = clamp(safeVal(Ns), 0.0, NsMax);
+    age = clamp(safeVal(age), 0.0, ageMax);
+    dx = clamp(safeVal(dx), -advMax, advMax);
+    dz = clamp(safeVal(dz), -advMax, advMax);
+
+    fc.q = float4(Ft, Fr, Gb, Nb);
+    fc.aux = float4(dx, dz, Ns, age);
+    legacyF = saturate((Ft + 0.5 * Fr) / 0.010);
+}
+
 // Shared-memory face cache: each cell computes only its +x and +z face HLLC fluxes; the
 // left/down faces come from the neighbouring thread's shared result (only workgroup-edge
 // columns/rows recompute the full face). Cuts HLLC work ~44% with identical conservation.
@@ -566,10 +835,40 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     GroupMemoryBarrierWithGroupSync();
 
     if (dryFlat) {
+        bool usePopD = fub.f[6].z > 0.5;
         float wetD = clamp(wetC * exp(-(drainage + evaporation) * dt), 0.0, 1.0);
         float sedD = (ub.u[7][3] > 0.5) ? clamp(safeVal(sedC), 0.0, SED_CAP)
                                           : clamp(safeVal(sedC * exp(-dt * 2.0)), 0.0, SED_CAP);
-        float strandD = clamp(safeVal(strandC) * exp(-foamDecay * 0.75 * dt), 0.0, 0.08 * foamMax);
+        float strandD;
+        if (usePopD) {
+            float strandCap = 0.08 * foamMax;
+            float kRaftD = max(fub.f[0].y, 0.0);
+            float kStrandD = max(fub.f[4].y, 0.0) * kRaftD;
+            float S_STRAND = max(fub.f[4].z, 1e-4);
+            float ageMaxD = max(fub.f[4].w, 1.0);
+            FoamCell fD = loadFoamCell(i, j, NX, NZ);
+            float ageD = min(ageMaxD, fD.aux.w + dt);
+            strandD = clamp(safeVal(strandC) * exp(-kStrandD * dt), 0.0, strandCap);
+            float dFtot = max(fD.q.x, 0.0) + max(fD.q.y, 0.0) + max(fD.q.z, 0.0);
+            if (foamStrand > 0.0 && dFtot > 1e-15) {
+                float roomU = max(0.0, strandCap - strandD);
+                float addU = min(dFtot / S_STRAND, roomU);
+                float dF = addU * S_STRAND;
+                strandD = clamp(strandD + addU, 0.0, strandCap);
+                // anything above the bed capacity stays in the cell (no silent gas loss)
+                float sc = saturate(1.0 - dF / max(dFtot, 1e-15));
+                fD.q *= sc;
+                fD.aux.z *= sc;
+            }
+            // Preserve residual gas through dry steps: with foamStrand>0 this is only the excess
+            // above capacity; with foamStrand=0 it is the full state (causal control / re-wetting).
+            foamOut[int2(i, j)] = fD.q;
+            foamAuxOut[int2(i, j)] = float4(fD.aux.x, fD.aux.y, fD.aux.z, ageD);
+        } else {
+            strandD = clamp(safeVal(strandC) * exp(-foamDecay * 0.75 * dt), 0.0, 0.08 * foamMax);
+            foamOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
+            foamAuxOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
+        }
         float tkeD = clamp(safeVal(tkeC * exp(-max(turbDamp, 0.05) * dt)), 0.0, 8.0);
         stateOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
         bedOut[int2(i, j)] = float4(wetD, sedD, strandD, tkeD);
@@ -577,6 +876,17 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     }
 
     float foamC = max(0.0, safeVal(sC.w));
+    bool usePop = fub.f[6].z > 0.5;
+    FoamCell fC, fL, fR, fD, fU;
+    fC.q = float4(0.0, 0.0, 0.0, 0.0); fC.aux = float4(0.0, 0.0, 0.0, 0.0);
+    fL = fC; fR = fC; fD = fC; fU = fC;
+    if (usePop) {
+        fC = loadFoamCell(i, j, NX, NZ);
+        fL = loadFoamCell(i - 1, j, NX, NZ);
+        fR = loadFoamCell(i + 1, j, NX, NZ);
+        fD = loadFoamCell(i, j - 1, NX, NZ);
+        fU = loadFoamCell(i, j + 1, NX, NZ);
+    }
     // Right/up faces from this thread's base flux + hydrostatic correction for the L side.
     FaceFlux fRx, fLx, fRz, fLz;
     {
@@ -614,9 +924,16 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float h = cM.h - dt * invDx * ((fRx.fh - fLx.fh) + (fRz.fh - fLz.fh));
     float qx = cM.qx - dt * invDx * ((fRx.fx - fLx.fx) + (fRz.fx - fLz.fx));
     float qy = cM.qy - dt * invDx * ((fRx.fy - fLx.fy) + (fRz.fy - fLz.fy));
-    float foam = foamC - dt * invDx * (
-        (fRx.fh * ((fRx.fh >= 0.0) ? foamC : cR1.foam) - fLx.fh * ((fLx.fh >= 0.0) ? cL1.foam : foamC)) +
-        (fRz.fh * ((fRz.fh >= 0.0) ? foamC : cU1.foam) - fLz.fh * ((fLz.fh >= 0.0) ? cD1.foam : foamC)));
+    float foam = foamC;
+    FoamCell fState = fC;
+    if (usePop) {
+        fState = advectFoam(fC, fL, fR, fD, fU, fRx.fh, fLx.fh, fRz.fh, fLz.fh,
+                            cM.h, cL1.h, cR1.h, cD1.h, cU1.h, dt, invDx, maxSpeed);
+    } else {
+        foam = foamC - dt * invDx * (
+            (fRx.fh * ((fRx.fh >= 0.0) ? foamC : cR1.foam) - fLx.fh * ((fLx.fh >= 0.0) ? cL1.foam : foamC)) +
+            (fRz.fh * ((fRz.fh >= 0.0) ? foamC : cU1.foam) - fLz.fh * ((fLz.fh >= 0.0) ? cD1.foam : foamC)));
+    }
 
     // neighbour sediment values come from bedIn directly
     cL1.sed = clamp(safeVal(bedIn.Load(int3(clamp(i - 1, 0, NX - 1), j, 0)).y), 0.0, SED_CAP);
@@ -695,9 +1012,20 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         qx += dt * nuT * lapU;
         qy += dt * nuT * lapV;
 
-        // mild foam diffusion
-        float lapF = (cR1.foam - 2.0 * foamC + cL1.foam + cU1.foam - 2.0 * foamC + cD1.foam) * invDx2;
-        foam += dt * min(max(nuT, 2e-4), 2e-3) * lapF;
+        // mild foam diffusion (legacy scalar or population gas/moment fields)
+        if (usePop) {
+            float kdiff = min(max(nuT, 2e-4), 2e-3) * dt * invDx2;
+            // zero-gradient (zero-flux) at domain edges and dry neighbours: diffusion must not
+            // leak gas into dry/no-data cells where it would be silently discarded.
+            FoamCell dL = (i > 0 && hL > minDepth) ? fL : fState;
+            FoamCell dR = (i < NX - 1 && hR > minDepth) ? fR : fState;
+            FoamCell dD = (j > 0 && hD > minDepth) ? fD : fState;
+            FoamCell dU = (j < NZ - 1 && hU > minDepth) ? fU : fState;
+            fState = diffuseFoam(fState, dL, dR, dD, dU, kdiff);
+        } else {
+            float lapF = (cR1.foam - 2.0 * foamC + cL1.foam + cU1.foam - 2.0 * foamC + cD1.foam) * invDx2;
+            foam += dt * min(max(nuT, 2e-4), 2e-3) * lapF;
+        }
 
         // re-evaluate velocity after friction/wind/diffusion
         float invh = 1.0 / h;
@@ -772,24 +1100,35 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         sed = clamp(safeVal(sed), 0.0, SED_CAP);
     }
 
-    // ---- foam: decay, stranding / re-entrainment, breaking generation ----
+    // ---- foam: population closure (default) or legacy scalar closure (A/B) ----
     float strandNew = strandC;
-    if (h < foamMinDepth) {
-        float frac = 1.0 - exp(-foamStrand * 1.1 * dt);
-        float df = min(clamp(foam, 0.0, foamMax), max(0.0, 0.08 * foamMax - strandNew)) * frac;
-        foam -= df;
-        strandNew = min(0.08 * foamMax, strandNew + df);
+    if (usePop) {
+        float legacyF = 0.0;
+        evolveFoam(fState, h, speed, breakInt, kNew, dt, foamGen, windSpeed, foamStrand, foamMinDepth,
+                   foamMax, u, v, strandNew, legacyF);
+        foam = legacyF;
+        foamOut[int2(i, j)] = fState.q;
+        foamAuxOut[int2(i, j)] = fState.aux;
     } else {
-        float frac = 1.0 - exp(-foamStrand * 1.6 * dt);
-        float de = strandNew * frac;
-        strandNew -= de;
-        foam += de;
-        float gen = foamGen * (1.20 * breakInt * saturate(speed / 1.2) + 0.010 * sqrt(max(kNew - 0.02, 0.0)));
-        foam += dt * gen;
+        if (h < foamMinDepth) {
+            float frac = 1.0 - exp(-foamStrand * 1.1 * dt);
+            float df = min(clamp(foam, 0.0, foamMax), max(0.0, 0.08 * foamMax - strandNew)) * frac;
+            foam -= df;
+            strandNew = min(0.08 * foamMax, strandNew + df);
+        } else {
+            float frac = 1.0 - exp(-foamStrand * 1.6 * dt);
+            float de = strandNew * frac;
+            strandNew -= de;
+            foam += de;
+            float gen = foamGen * (1.20 * breakInt * saturate(speed / 1.2) + 0.010 * sqrt(max(kNew - 0.02, 0.0)));
+            foam += dt * gen;
+        }
+        foam = clamp(safeVal(foam), 0.0, foamMax);
+        foam *= exp(-foamDecay * dt);
+        strandNew = clamp(safeVal(strandNew) * exp(-foamDecay * 0.75 * dt), 0.0, 0.08 * foamMax);
+        foamOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
+        foamAuxOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
     }
-    foam = clamp(safeVal(foam), 0.0, foamMax);
-    foam *= exp(-foamDecay * dt);
-    strandNew = clamp(safeVal(strandNew) * exp(-foamDecay * 0.75 * dt), 0.0, 0.08 * foamMax);
 
     // ---- live player wading coupling: moving body drag/entrainment + footstep pressure pulse ----
     // Guarded so wadeStrength == 0 (headless --shot / non-walking) changes nothing bit-wise.

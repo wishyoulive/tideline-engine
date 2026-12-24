@@ -41,6 +41,31 @@ struct SwashUB {
 };
 static_assert(sizeof(SwashUB) == 192, "SwashUB must be exactly 192 bytes (std430 float4[12])");
 
+// Foam population closure / renderer-discovered parameters (w3-foam-population).
+// Layout mirrors shaders/swash_sim.slang FoamUB; 192 B = float4 f[12].
+//   f[0] = (kThick0, kRaft, raftYield, subFrac)
+//   f[1] = (C_brk, C_tke, aInjSub, aInjSurf)
+//   f[2] = (K_ep, aMin, HmixMax, advMax)
+//   f[3] = (C_cs, C_ct, C_brksurf, C_kb)
+//   f[4] = (aRef, kStrandMul, strandScale, ageMax)
+//   f[5] = (FtMax, FrMax, GbMax, NsMax)
+//   f[6] = (C_wind, C_rock, populationEnable, 0)   // z: 0 = legacy scalar F, 1 = population
+//   f[7..11] reserved
+struct FoamUB {
+    float f[12][4];
+    void zero() { for (auto& r : f) for (float& v : r) v = 0.0f; }
+};
+static_assert(sizeof(FoamUB) == 192, "FoamUB must be exactly 192 bytes (std430 float4[12])");
+
+// Foam texture state layout (RGBA32F 1024x640, row-major j*NX+i):
+//   foamTex:    (Ft thick whitecap air volume/area [m], Fr raft air volume/area [m],
+//                Gb submerged bubble-column air volume/area [m], Nb submerged bubble number/area [m^-2])
+//   foamAuxTex: (dx, dz advected material-coordinate displacement [m],
+//                Ns surface bubble number/area [m^-2], age [s])
+static constexpr float FOAM_S_STRAND = 0.02f;   // legacy inventory unit -> gas volume [m] per bed.z unit
+static constexpr float FOAM_PHI_T = 0.65f;
+static constexpr float FOAM_PHI_R = 0.75f;
+
 
 // ---------------------------------------------------------------- grid helpers
 inline void swashCellCenter(int i, int j, float& x, float& z) {
@@ -102,6 +127,41 @@ struct SwashParams {
     float maxDz        = 0.25f;   // bed delta clamp [m]
     float dryTau       = 90.0f;   // persistent wetness drying e-folding time [s]
     float shoreShieldsCrit = 0.04f; // canonical Exner mobilization threshold (independent of legacy solver)
+    // ---- w3 foam population parameters (swash.foam.*) ----
+    float foamPopulation = 1.0f;  // 1 = population solver (default), 0 = legacy scalar F
+    float foamKThick0 = 0.55f;
+    float foamKRaft = 0.06f;
+    float foamRaftYield = 0.06f;
+    float foamSubFrac = 0.35f;
+    float foamCBrk = 0.060f;
+    float foamCTke = 0.006f;
+    float foamAInjSub = 1.5e-4f;
+    float foamAInjSurf = 5.0e-4f;
+    float foamKEp = 2.0e-12f;
+    float foamAMin = 5.0e-6f;
+    float foamHmixMax = 0.5f;
+    float foamAdvMax = 32.0f;
+    float foamCCs = 0.5f;
+    float foamCCt = 0.6f;
+    float foamCBrkSurf = 0.8f;
+    float foamCKb = 0.1f;
+    float foamARef = 1.0e-3f;
+    float foamKStrandMul = 0.5f;
+    float foamStrandScale = 0.02f;
+    float foamAgeMax = 600.0f;
+    float foamFtMax = 0.08f;
+    float foamFrMax = 0.03f;
+    float foamGbMax = 0.05f;
+    float foamNsMax = 1.0e12f;
+    float foamCWind = 0.25f;
+    float foamCRock = 0.0f;
+    // CPU-side initial injection (debug / validation tests; default 0 = zero foam)
+    float foamInitFt = 0.0f;
+    float foamInitFr = 0.0f;
+    float foamInitGb = 0.0f;
+    float foamInitAb = 1.5e-4f;
+    float foamInitAs = 5.0e-4f;
+    float foamInitAge = 0.0f;
 };
 
 // Reads all swash.* / core.gravity / ocean.tide / wind.* params fresh from the registry.
@@ -111,6 +171,7 @@ SwashParams readSwashParams();
 // changes are a single edit). fillSwashUB packs per-substep values.
 void fillSwashUB(SwashUB& ub, const SwashParams& p, int substep, uint32_t frame,
                  float time, float dtSub);
+void fillFoamUB(FoamUB& ub, const SwashParams& p);
 
 // CFL substep count: max(requested, ceil(frameDt / dtCfl)), capped at SWASH_SUB_MAX.
 // cfl = 0.45 safety factor; wave speed bound = maxSpeed + sqrt(gravity * hBound).
