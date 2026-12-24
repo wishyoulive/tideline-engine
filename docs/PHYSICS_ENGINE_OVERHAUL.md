@@ -94,3 +94,20 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
 - Tests: granular_particle_test (contact repulsion sign, friction reduces slip and induces spin +
   torque, offset impulse rotation + |q|=1, seeded Brownian determinism/seed changes) 0 FAIL;
   particle_physics_test (B energy, E accel, ExB drift, decay kinematics) 0 FAIL; all prior tests 0 FAIL.
+
+## Optics / light dual-nature layer landed (engine-owned)
+- src/physics/engine/optics.{h,cpp}: wave + particle optics, spectral media, radiative transfer.
+- Particle nature: photon energy/momentum/flux, radiation pressure (absorb/mirror), photoelectric
+  threshold KE, Compton scattering wavelength shift/recoil/electron KE, pair-production threshold.
+- Wave optics: Sellmeier dispersion (water/quartz/air + generic Lorentz-Lorenz from material),
+  Fresnel s/p reflectance, Snell/TIR, Brewster/critical angle, thin-film Airy interference,
+  double-slit interference+envelope, Rayleigh cross-section (lambda^-4), full Mie series
+  (Bohren-Huffman, small-x Rayleigh limit and large-x extinction ~2 validated; complex index
+  absorption), geometric-optics fallback for x>140.
+- Spectral media: pure-water absorption spectrum (400-700 nm), molecular scattering, clarity/
+  chlorophyll/sediment medium model; bubble population optics derived from fluid-grid Gb/Nb state
+  (number density, mean radius, Mie sigma_ext/sigma_sca, g) + applyBubbleLayer.
+- Radiative transfer: two-stream Kubelka-Munk slab with multiple scattering, absorption and
+  background reflectance; Beer-Lambert limit, conservative R+T=1, R+T+A=1 verified.
+- optics_test.cpp: 36 checks 0 FAIL (all wave/particle/media/RT values above).
+- Not yet wired into renderer; renderer optics remain legacy until integration.

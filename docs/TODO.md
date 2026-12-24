@@ -5,6 +5,9 @@
 - New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
   spawn, solar-system gravity sources, mutual gravity, drag/buoyancy, universal pair kernels,
   tracked force comparison, snapshots, fields) + engine_core_test PASS.
+- DONE: engine-owned optics layer (wave+particle duality: photon interactions/Compton/photoelectric/
+  pair production, Sellmeier/Fresnel/Snell/thin-film/double-slit/Rayleigh/Mie, spectral water +
+  bubble population optics, two-stream radiative transfer); optics_test 0 FAIL.
 - DONE: granular/particle layer: Coulomb friction torque at contacts, quaternion rotation/angular
   inertia, impulse-at-point, Brownian fluctuation-dissipation, relativistic Boris particle pusher +
   two-body decay kinematics; tests PASS.
