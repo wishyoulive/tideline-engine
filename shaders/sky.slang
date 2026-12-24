@@ -39,7 +39,7 @@ float phaseHG(float cosT, float g) {
 }
 
 float3 cloudCoord(float3 pos, float scale) {
-    float invScale = 1.0 / (14000.0 * max(scale, 0.05));
+    float invScale = 1.0 / (10500.0 * max(scale, 0.05));
     return float3(pos.x, pos.y * 2.5, pos.z) * invScale - float3(u.p15.z, 0.0, u.p15.w) * u.p1.x * invScale;
 }
 
@@ -47,11 +47,12 @@ float3 cloudCoord(float3 pos, float scale) {
 float cloudCore(float3 pos, float hNorm, float coverEff, float weather, float scale, out float baseField) {
     float3 q = cloudCoord(pos, scale);
     float4 s3 = cloudShapeTex.SampleLevel(sampNoise, q, 0.0);
-    float base = s3.r * 0.56 + s3.g * 0.27 + s3.b * 0.17;
+    float4 s4 = cloudShapeTex.SampleLevel(sampNoise, q * 2.35 + float3(0.13, 0.57, 0.29), 0.0);
+    float base = s3.r * 0.50 + s3.g * 0.24 + s3.b * 0.15 + s4.g * 0.11;
     baseField = base;
     // coverage forms large cloud banks via the weather map; strong columns rise into towers
-    float thresh = 0.700 - 0.24 * coverEff + (weather - 0.5) * 0.28;
-    float core = smoothstep(thresh, thresh + 0.110, base);
+    float thresh = 0.690 - 0.24 * coverEff + (weather - 0.5) * 0.28;
+    float core = smoothstep(thresh, thresh + 0.070, base);
     float rel = max(base - thresh, 0.0);
     // vertical shape: soft flat condensation base + dome tops varying with column strength
     float topH = clamp(0.28 + rel * 3.0, 0.22, 0.94);
@@ -64,10 +65,13 @@ float cloudDensity(float3 pos, float hNorm, float coverEff, float weather, float
     float baseField;
     float core = cloudCore(pos, hNorm, coverEff, weather, scale, baseField);
     if (core <= 0.004) return 0.0;
-    float3 qd = cloudCoord(pos, scale) * 1.35 + float3(0.17, 0.31, 0.53);
+    float3 qd = cloudCoord(pos, scale) * 1.75 + float3(0.17, 0.31, 0.53);
     float det = cloudShapeTex.SampleLevel(sampNoise, qd, 0.0).a;
-    float d = saturate(core - (1.0 - core) * det * 0.52);
-    return saturate(d * (0.76 + 0.46 * det));
+    float det2 = cloudShapeTex.SampleLevel(sampNoise, qd * 3.1 + float3(0.61, 0.23, 0.47), 0.0).a;
+    float det3 = cloudShapeTex.SampleLevel(sampNoise, qd * 6.7 + float3(0.37, 0.83, 0.19), 0.0).a;
+    float ero = det * 0.46 + det2 * 0.30 + det3 * 0.24;
+    float d = saturate(core * 1.12 - (1.0 - core) * ero * 1.02 - 0.075 * (1.0 - det3));
+    return saturate(d * (0.66 + 0.55 * det + 0.26 * det2 + 0.18 * det3));
 }
 
 // Raymarched finite cloud slab: flat base at u.p15.x, dome tops toward u.p15.y.

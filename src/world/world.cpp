@@ -58,7 +58,7 @@ float World::heightAtRaw(float x, float z) const {
         // erosional drainage gullies carved into the vegetated hillside
         float gullyN = ridged2(x*0.042f + 1.7f, z*0.042f - 2.6f, 3, 38);
         float gully = std::pow(std::max(0.0f, gullyN - 0.42f) / 0.58f, 2.0f);
-        h -= 0.85f * gully * hillMask * smoothstep(34.0f, 96.0f, s);
+        h -= 0.25f * gully * hillMask * smoothstep(34.0f, 96.0f, s);
         // rocky strata / outcrop ledges on the headlands
         float ledge = std::sin(wp_terrace(s, x, z));
         h += headMask * 0.16f * ledge * smoothstep(2.0f, 10.0f, s) * smoothstep(0.0f, 0.35f, hillMask);

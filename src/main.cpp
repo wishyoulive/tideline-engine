@@ -35,7 +35,7 @@ static void defineParams(){
     P.define("post.bloom", 0.65, "1", "Bloom strength", 0.0, 3.0);
     P.define("post.bloomThreshold", 0.95, "1", "HDR luminance threshold for energy-aware bloom prefilter", 0.05, 8.0);
     P.define("post.bloomKnee", 0.45, "1", "Soft-knee width for bloom threshold", 0.01, 4.0);
-    P.define("post.saturation", 1.04, "1", "Post-ACES saturation (bounded to avoid highlight blowout)", 0.6, 1.3);
+    P.define("post.saturation", 0.98, "1", "Post-ACES saturation (bounded to avoid highlight blowout)", 0.6, 1.3);
     P.define("post.flare", 0.40, "1", "Subtle physical lens flare strength (0 = off)", 0.0, 2.0);
     P.define("post.godrays", 0.35, "1", "Subtle screen-space sun shaft strength (0 = off)", 0.0, 2.0);
     P.define("sky.cloud.steps", 0.0, "1", "Volumetric cloud ray-march steps (0 = auto from render.quality)", 0.0, 64.0);
@@ -129,15 +129,15 @@ static void defineParams(){
     P.define("wind.angle", 0.0, "rad", "Wind direction relative to +z (0 = blowing toward +z)", -3.14159265, 3.14159265);
     P.define("shore.canonical", 1.0, "1", "Canonical shore/material/rock state path (1 = matTex+shoreTex+material coupling, 0 = legacy solver hash path)", 0.0, 1.0);
     P.define("shore.capillary", 0.20, "m", "Capillary fringe thickness for canonical wetness equilibrium", 0.0, 2.0);
-    P.define("shore.exner.erode", 1e-4, "m/s", "Exner mobile-bed erosion thickness rate scale (finite mobile inventory)", 0.0, 0.1);
+    P.define("shore.exner.erode", 6e-5, "m/s", "Exner mobile-bed erosion thickness rate scale (finite mobile inventory)", 0.0, 0.1);
     P.define("shore.exner.deposit", 120.0, "1", "Exner settling deposition multiplier (shallow-swash capture efficiency)", 0.0, 500.0);
     P.define("shore.shieldsCrit", 0.04, "1", "Canonical shore Exner critical Shields parameter for sediment mobilization", 0.005, 0.2);
     P.define("shore.rhoBulk", 1643.0, "kg/m3", "Bulk density of deposited/mobile sediment for Exner dz conversion", 500.0, 4000.0);
     P.define("shore.mobileDepth", 0.06, "m", "Finite mobile sediment inventory thickness (erodible sand)", 0.0, 2.0);
     P.define("shore.armour.rate", 0.5, "1/s", "Armouring growth/decay rate (erosion lag + Bagnold saltation)", 0.0, 20.0);
     P.define("shore.compact.rate", 0.02, "1/s", "Swash consolidation compaction rate", 0.0, 10.0);
-    P.define("shore.maxDz", 0.25, "m", "Clamp on canonical morphodynamic bed delta dz", 0.0, 5.0);
-    P.define("shore.dryTau", 90.0, "s", "Persistent wetness evaporation e-folding time for receding water on sand/rock", 0.1, 3600.0);
+    P.define("shore.maxDz", 0.06, "m", "Clamp on canonical morphodynamic bed delta dz", 0.0, 5.0);
+    P.define("shore.dryTau", 45.0, "s", "Persistent wetness evaporation e-folding time for receding water on sand/rock", 0.1, 3600.0);
     P.define("audio.enabled", 1.0, "1", "Procedural audio output (0 = muted; synthesized live from sim state)", 0.0, 1.0);
     P.define("audio.master", 0.8, "1", "Master audio volume (soft-limited headroom)", 0.0, 1.0);
 

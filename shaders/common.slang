@@ -557,9 +557,9 @@ float3 sandBaseColor(float2 p, float wet) {
     // slightly warms the albedo smoothly (porous water saturation, no abrupt switch).
     float n1 = fbm2(p * 0.075, 3, 41u);
     float n2 = fbm2(p * 0.65 + float2(3.0, 1.0), 2, 77u);
-    float3 dry = lerp(float3(0.60, 0.50, 0.385), float3(0.74, 0.62, 0.47), n1);
+    float3 dry = lerp(float3(0.60, 0.54, 0.45), float3(0.74, 0.66, 0.55), n1);
     dry *= 0.93 + 0.14 * n2;
-    float3 wetC = dry * float3(0.56, 0.54, 0.52);
+    float3 wetC = dry * float3(0.57, 0.56, 0.54);
     float w = saturate(wet);
     w = w * w * (3.0 - 2.0 * w);
     return lerp(dry, wetC, w);

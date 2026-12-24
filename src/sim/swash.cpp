@@ -44,14 +44,14 @@ SwashParams readSwashParams() {
     p.windAngle    = P.getf("wind.angle", 0.0);
     p.capillary    = P.getf("shore.capillary", 0.20);
     p.canonical    = P.getf("shore.canonical", 1.0);
-    p.exnerErode   = P.getf("shore.exner.erode", 1e-4);
+    p.exnerErode   = P.getf("shore.exner.erode", 6e-5);
     p.exnerDeposit = P.getf("shore.exner.deposit", 120.0);
     p.rhoBulk      = P.getf("shore.rhoBulk", 1643.0);
     p.mobileDepth  = P.getf("shore.mobileDepth", 0.06);
     p.armourRate   = P.getf("shore.armour.rate", 0.5);
     p.compactRate  = P.getf("shore.compact.rate", 0.02);
-    p.maxDz        = P.getf("shore.maxDz", 0.25);
-    p.dryTau       = P.getf("shore.dryTau", 90.0);
+    p.maxDz        = P.getf("shore.maxDz", 0.06);
+    p.dryTau       = P.getf("shore.dryTau", 45.0);
     p.shoreShieldsCrit = P.getf("shore.shieldsCrit", 0.04);
     p.capillary    = 0.2f;
     // ---- w3 foam population parameters ----

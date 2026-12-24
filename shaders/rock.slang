@@ -267,7 +267,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float3 V = normalize(u.camPosTime.xyz - wp);
     float3 L = u.sunDir.xyz;
     float3 sunRadFull = sunLightRadiance();
-    float3 sunRad = sunRadFull * 1.80;
+    float3 sunRad = sunRadFull * 1.15;
     bool camUnder = (passMode < 0.5) && (u.p6.w > 0.5);
     float3 skyUp = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
     float3 skyHor = sampleSky(skyTex, sampSky, normalize(float3(L.x, 0.08, L.z)));

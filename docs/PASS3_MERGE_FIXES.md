@@ -24,3 +24,17 @@ Verified: headless exact user close-up camera warmup 900 (~15 s) now keeps norma
 water with sparse lacy white/grey foam instead of pastel sheet/black blobs; preset1 golden shot
 normal; ~17 ms @640x360 during test. Remaining art tuning: lacy foam contrast/distance breakup,
 cloud detail, terrain color blend, extreme wind1000+sea5 Exner aftermath behavior.
+
+Second fix batch (art + extreme-state cleanup):
+5. Terrain/rock lighting de-saturated: removed leftover W5 pre-W1 sun multipliers
+   (terrain sunRadFull*3.10 -> 1.0, rock *1.80 -> 1.15) and rebalanced ambient/Lambert so sand/
+   grass are no longer neon orange/yellow under W1 calibrated sunset radiometry; sand albedo
+   shifted slightly toward neutral quartz; post.saturation default 1.04 -> 0.98.
+6. Terrain brown strip: reduced W5 ridged gully erosion depth (0.85 -> 0.25 m) so inland grass
+   no longer shows a bare brown road-like swath.
+7. Extreme storm aftermath: shore.maxDz 0.25 -> 0.06 m, shore.exner.erode 1e-4 -> 6e-5 m/s,
+   shore.dryTau 90 -> 45 s so wind1000/sea5 Exner excavation and wet persistence relax to a
+   believable scale instead of leaving huge wavy bed craters.
+8. Cloud detail: cloud domain scale 14000 -> 10500 m, added second shape octave in cloudCore,
+   three-octave detail erosion in cloudDensity with sharper threshold — smaller, more ragged
+   cumulus silhouettes with crisp edges instead of giant soft blobs.
