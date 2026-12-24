@@ -35,7 +35,7 @@ static void defineParams(){
     P.define("post.bloom", 0.65, "1", "Bloom strength", 0.0, 3.0);
     P.define("post.bloomThreshold", 0.95, "1", "HDR luminance threshold for energy-aware bloom prefilter", 0.05, 8.0);
     P.define("post.bloomKnee", 0.45, "1", "Soft-knee width for bloom threshold", 0.01, 4.0);
-    P.define("post.saturation", 0.98, "1", "Post-ACES saturation (bounded to avoid highlight blowout)", 0.6, 1.3);
+    P.define("post.saturation", 1.06, "1", "Post-ACES saturation (bounded to avoid highlight blowout)", 0.6, 1.3);
     P.define("post.flare", 0.40, "1", "Subtle physical lens flare strength (0 = off)", 0.0, 2.0);
     P.define("post.godrays", 0.35, "1", "Subtle screen-space sun shaft strength (0 = off)", 0.0, 2.0);
     P.define("sky.cloud.steps", 0.0, "1", "Volumetric cloud ray-march steps (0 = auto from render.quality)", 0.0, 64.0);

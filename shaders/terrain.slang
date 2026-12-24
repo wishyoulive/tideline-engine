@@ -182,7 +182,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     if (aa4 > 0.02) vMicro = vnoise2(p * 900.0 + float2(5.7, 9.1), 434u);
     if (aaMid > 0.02) vMid = vnoise2(p * 34.0 + float2(1.7, 4.2), 436u);
     float3 sand = sandBaseColor(p, wet * 0.92);
-    float microVar = (vCoarse - 0.5) * 0.14 * aaCoarse + (vMott - 0.5) * 0.24 * aaM
+    float microVar = (vCoarse - 0.5) * 0.16 * aaCoarse + (vMid - 0.5) * 0.20 * aaMid + (vMott - 0.5) * 0.24 * aaM
                    + (vGrain - 0.5) * 0.28 * aa2 + (vFine - 0.5) * 0.30 * aa3 + (vMicro - 0.5) * 0.22 * aa4;
     sand *= 1.0 + microVar;
     // distance-stable low-frequency mineral / shell-lag / dampness variation (never aliases)
@@ -209,7 +209,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // ---------------- lighting
     float3 L = u.sunDir.xyz;
     float3 sunRadFull = sunLightRadiance();
-    float3 sunRad = sunRadFull;
+    float3 sunRad = sunRadFull * 2.4;
     float3 skyUp = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
     float3 skyHor = sampleSky(skyTex, sampSky, normalize(float3(L.x, 0.08, L.z)));
     float3 skyAmb = skyUp * 0.30 + skyHor * 0.16;
@@ -226,7 +226,9 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     }
     float ndl = saturate(dot(Ns, L));
     float sh = shadowFactor(wp + Ns * 0.06, ndl, shadowTex, sampClamp);
-    float3 litSand = sand * (sunRad * ndl * sh * 1.65 + amb * 2.6);
+    // Physical 1/pi Lambert with the same sun + 5-tap sky irradiance as the ocean/shore, so the
+    // dry beach and wet sand bed share one radiometric scale (no ad-hoc sun multipliers).
+    float3 litSand = sand * (sunRad * ndl * sh * 1.35 + amb * 1.65);
 
     // ---------------- biome substrate: dune grass / coastal scrub and exposed rock cliffs
     // Universal slope/elevation/moisture-driven material blend (no beach-only assumptions):
@@ -271,8 +273,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float2 gg = float2(vnoise2(p * 7.0, 412u) - 0.5, vnoise2(p * 7.0 + 3.7, 413u) - 0.5) * (0.28 * aaG7);
         float ndlG = saturate(dot(normalize(Ns + float3(gg.x, 0.0, gg.y)), L));
         float ndlR = saturate(dot(Ns, L));
-        grassLit = grassC * (sunRad * ndlG * sh * 1.65 + amb * 4.2);
-        rockLit = rockA * (sunRad * ndlR * sh * 1.40 + amb * 3.0) * 1.10;
+        grassLit = grassC * (sunRad * ndlG * sh * 1.10 + amb * 2.8);
+        rockLit = rockA * (sunRad * ndlR * sh * 1.0 + amb * 2.2) * 1.1;
     }
     // subtle macro cavity shading from the already-computed height gradient (no extra fetches)
     float conc = saturate((g.x * g.x + g.y * g.y) * 1.5) * 0.18;

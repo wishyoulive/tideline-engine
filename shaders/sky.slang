@@ -49,6 +49,9 @@ float cloudCore(float3 pos, float hNorm, float coverEff, float weather, float sc
     float4 s3 = cloudShapeTex.SampleLevel(sampNoise, q, 0.0);
     float4 s4 = cloudShapeTex.SampleLevel(sampNoise, q * 2.35 + float3(0.13, 0.57, 0.29), 0.0);
     float base = s3.r * 0.50 + s3.g * 0.24 + s3.b * 0.15 + s4.g * 0.11;
+    // sub-voxel procedural perturbation breaks the 64^3 voxel silhouette into ragged wisps
+    base += (vnoise3(pos * 0.0068 + float3(0.0, 0.7, 0.3), 977u) - 0.5) * 0.085;
+    base += (vnoise3(pos * 0.019 + float3(4.1, 1.3, 2.7), 978u) - 0.5) * 0.028;
     baseField = base;
     // coverage forms large cloud banks via the weather map; strong columns rise into towers
     float thresh = 0.690 - 0.24 * coverEff + (weather - 0.5) * 0.28;
@@ -69,8 +72,9 @@ float cloudDensity(float3 pos, float hNorm, float coverEff, float weather, float
     float det = cloudShapeTex.SampleLevel(sampNoise, qd, 0.0).a;
     float det2 = cloudShapeTex.SampleLevel(sampNoise, qd * 3.1 + float3(0.61, 0.23, 0.47), 0.0).a;
     float det3 = cloudShapeTex.SampleLevel(sampNoise, qd * 6.7 + float3(0.37, 0.83, 0.19), 0.0).a;
-    float ero = det * 0.46 + det2 * 0.30 + det3 * 0.24;
-    float d = saturate(core * 1.12 - (1.0 - core) * ero * 1.02 - 0.075 * (1.0 - det3));
+    float wisp = vnoise3(pos * 0.013 + float3(0.006 * u.p1.x, 0.0, 0.004 * u.p1.x), 991u);
+    float ero = det * 0.44 + det2 * 0.28 + det3 * 0.22 + wisp * 0.10;
+    float d = saturate(core * 1.15 - (1.0 - core) * ero * 1.05 - 0.055 * (1.0 - det3));
     return saturate(d * (0.66 + 0.55 * det + 0.26 * det2 + 0.18 * det3));
 }
 
