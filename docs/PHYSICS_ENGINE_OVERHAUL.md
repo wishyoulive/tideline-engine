@@ -55,3 +55,14 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
     diffusion conserves total, 100 grains x12 substeps ~0.7ms CPU, snapshot export. 0 FAIL.
 - Live engine integration NOT done yet: renderer/swash/foam/shore/audio still run on legacy pillars;
   next phase moves live solver state/pipelines behind PhysicsEngine ownership/snapshots.
+
+## Fluid field layer landed
+- src/physics/engine/fluid_grid.{h,cpp}: conserved 2D shallow-water field (h, qx, qy, bed, foam)
+  owned by PhysicsEngine: explicit Rusanov finite-volume fluxes, CFL substepping, zero-flux wall
+  boundary with hydrostatic pressure reaction (exact lake-at-rest), wind surface stress,
+  semi-implicit Manning friction, bilinear state sampling, volume diagnostics.
+- PhysicsEngine coupling: fluids_ grids stepped in every substep before forces; bodies inside a
+  fluid grid use local water surface/velocity for submerged drag + buoyancy (air outside);
+  addFluidGrid/fluidGrid accessors; snapshots/fields remain read-only consumer API.
+- fluid_grid_test.cpp: lake-at-rest exact (maxq/maxdh=0), dam-break volume drift -3.9e-10 &
+  spread & boundedness, wind momentum input, floating cork buoyancy > weight & rises. 0 FAIL.

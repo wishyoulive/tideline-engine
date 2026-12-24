@@ -80,6 +80,22 @@ bool PhysicsEngine::setLiquidBridge(uint64_t id, double fraction) {
     Entity* e = findBody(id); if(!e) return false; e->liquidBridgeFraction = std::clamp(fraction, 0.0, 1.0); return true;
 }
 
+int PhysicsEngine::addFluidGrid(int nx, int nz, double x0, double z0, double cell, double gravity) {
+    FluidGrid2D g;
+    g.nx = std::max(1, nx); g.ny = std::max(1, nz);
+    g.x0 = x0; g.z0 = z0; g.cell = std::max(1e-6, cell); g.gravity = gravity;
+    size_t n = (size_t)g.nx * (size_t)g.ny;
+    g.bed.assign(n, 0.0); g.h.assign(n, 0.0); g.qx.assign(n, 0.0); g.qy.assign(n, 0.0); g.foam.assign(n, 0.0);
+    fluids_.push_back(std::move(g));
+    return (int)fluids_.size() - 1;
+}
+FluidGrid2D* PhysicsEngine::fluidGrid(int index) {
+    return (index >= 0 && index < (int)fluids_.size()) ? &fluids_[(size_t)index] : nullptr;
+}
+const FluidGrid2D* PhysicsEngine::fluidGrid(int index) const {
+    return (index >= 0 && index < (int)fluids_.size()) ? &fluids_[(size_t)index] : nullptr;
+}
+
 int PhysicsEngine::addField(const std::string& name, int nx, int ny, double x0, double y0, double cell, double initial) {
     ScalarField2D f;
     f.name = name; f.nx = std::max(1, nx); f.ny = std::max(1, ny);
@@ -141,16 +157,33 @@ void PhysicsEngine::accumulateExternalGravity(ForceAccum& acc, const Entity& e, 
 
 void PhysicsEngine::applyMediumForces(ForceAccum& acc, const Entity& e, double /*dt*/) {
     if(config.fluidDensityKgM3 <= 0.0 || e.kind == EntityKind::PointMass) return;
-    const double rho = config.fluidDensityKgM3;
-    const double mu = std::max(config.fluidViscosityPas, 1e-12);
+    double rho = config.fluidDensityKgM3;
+    double mu = std::max(config.fluidViscosityPas, 1e-12);
+    double wind[3] = { config.windVelocity[0], config.windVelocity[1], config.windVelocity[2] };
+    for(const auto& fg : fluids_) {
+        if(fg.inDomain(e.pos[0], e.pos[2]) && fg.nx > 0 && fg.ny > 0) {
+            double eta = fg.sampleBed(e.pos[0], e.pos[2]) + fg.sampleH(e.pos[0], e.pos[2]);
+            double r = std::max(e.radiusM, 1e-9);
+            double frac = std::clamp((eta - (e.pos[1] - r)) / (2.0 * r), 0.0, 1.0);
+            if(frac > 0.0) {
+                rho = fg.rhoWater;
+                mu = std::max(mu * 55.0, 1e-4);
+                wind[0] = fg.sampleVelX(e.pos[0], e.pos[2]);
+                wind[1] = 0.0;
+                wind[2] = fg.sampleVelZ(e.pos[0], e.pos[2]);
+                break;
+            }
+        }
+    }
     if(config.enableDrag) {
-        double vrel[3] = { config.windVelocity[0] - e.vel[0], config.windVelocity[1] - e.vel[1], config.windVelocity[2] - e.vel[2] };
+        double vrel[3] = { wind[0] - e.vel[0], wind[1] - e.vel[1], wind[2] - e.vel[2] };
         double sp = v3len(vrel);
         if(sp > 1e-12) {
-            double Re = rho * sp * (2.0 * std::max(e.radiusM, 1e-9)) / mu;
+            double rr = std::max(e.radiusM, 1e-9);
+            double Re = rho * sp * (2.0 * rr) / mu;
             double fmag;
-            if(Re < 1.0) fmag = 6.0 * Constants::pi * mu * std::max(e.radiusM, 1e-9) * sp; // Stokes
-            else fmag = 0.5 * rho * config.dragCd * Constants::pi * e.radiusM * e.radiusM * sp * sp;
+            if(Re < 1.0) fmag = 6.0 * Constants::pi * mu * rr * sp;
+            else fmag = 0.5 * rho * config.dragCd * Constants::pi * rr * rr * sp * sp;
             for(int c=0;c<3;c++) acc.fluidDrag[c] += vrel[c] / sp * fmag;
         }
     }
@@ -207,6 +240,9 @@ void PhysicsEngine::integrate(double dt) {
 void PhysicsEngine::stepOnce(double dt) {
     auto t0 = std::chrono::high_resolution_clock::now();
     if(dt > 0.0) {
+        for(auto& fg : fluids_) {
+            if(fg.nx > 0 && fg.ny > 0) fg.step(dt, config.windVelocity, (double)tick_ * dt);
+        }
         computeForces(dt);
         integrate(dt);
         simTime_ += dt;

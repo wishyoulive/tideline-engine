@@ -3,6 +3,7 @@
 // Consumers submit intents/read immutable snapshots. See docs/PHYSICS_ENGINE_OVERHAUL.md.
 #include "physics/universal.h"
 #include "physics/advanced.h"
+#include "physics/engine/fluid_grid.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -94,6 +95,12 @@ public:
     Entity* findBody(uint64_t id);
     const Entity* findBody(uint64_t id) const;
 
+    // ---- fluid grids (conserved shallow-water fields owned by physics) ----
+    int addFluidGrid(int nx, int nz, double x0, double z0, double cell, double gravity = 9.81);
+    FluidGrid2D* fluidGrid(int index = 0);
+    const FluidGrid2D* fluidGrid(int index = 0) const;
+    int fluidGridCount() const { return (int)fluids_.size(); }
+
     // ---- scalar fields (physics-owned state; renderer samples snapshots) ----
     int addField(const std::string& name, int nx, int ny, double x0, double y0, double cell,
                  double initialValue = 0.0);
@@ -121,6 +128,7 @@ private:
     std::vector<ForceAccum> accum_;
     std::vector<GravSource> gravSources_;
     std::vector<ScalarField2D> fields_;
+    std::vector<FluidGrid2D> fluids_;
     double simTime_ = 0.0;
     double accumulator = 0.0;
     uint64_t tick_ = 0;
