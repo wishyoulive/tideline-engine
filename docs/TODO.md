@@ -5,6 +5,9 @@
 - New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
   spawn, solar-system gravity sources, mutual gravity, drag/buoyancy, universal pair kernels,
   tracked force comparison, snapshots, fields) + engine_core_test PASS.
+- DONE: ab-initio atomic/quantum chemistry slice: hydrogenic orbitals, Gaussian integrals,
+  STO-3G Hartree-Fock SCF for H2/H2+ (H2 equilibrium 0.714 A, binding 5.02 eV vs STO-3G atoms);
+  quantum_chem_test 0 FAIL. Minimal basis/closed-shell RHF only (not general QMC/DFT/QFT).
 - DONE: engine-owned atmosphere/cloud microphysics layer: moist thermodynamics, saturation
   adjustment + latent heat, Kessler autoconversion/rainout, cloud LWP/reff optical depth coupled
   to two-stream RT, 2D advection grid; atmosphere_test 0 FAIL.

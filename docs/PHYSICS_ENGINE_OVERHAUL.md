@@ -166,3 +166,21 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
 - atmosphere_test.cpp: thermodynamics values, dewpoint, lapse rates, hydrostatic pressure, LCL,
   condensation/evaporation conservation+latent heat, Kessler conservation/rain, cloud optics
   thickness contrast, 2D grid advection+microphysics water drift 2.5e-3 with rain. 0 FAIL.
+
+## Atomic/electronic structure + ab-initio quantum chemistry slice landed
+- src/physics/engine/quantum_chem.{h,cpp}:
+  * hydrogenic radial wavefunctions R_nl for arbitrary n,l (generalized Laguerre), radial
+    probability, normalization/mean/most-probable radius (1s max=1 bohr, <r>=1.5; 2p max=4),
+    orbital energies -Z²/(2n²) Hartree.
+  * normalized primitive Gaussian s integrals (Boys F0, overlap, kinetic, nuclear attraction,
+    two-electron ERIs); STO-3G H contraction normalized; H2/H2+ basis set builder; electron
+    density from density matrix.
+  * restricted closed-shell Hartree-Fock SCF (Löwdin orthogonalization 2x2, Fock J/K from ERI,
+    density mixing): H2 SCF converged Etot=-1.1167 Hartree at R=1.4 bohr, HOMO=-0.578/LUMO=0.670;
+    equilibrium scan R=1.350 bohr (0.714 A), binding 0.1843 Hartree=5.02 eV vs two isolated
+    STO-3G H atoms (H2+ one-electron total -0.583 Hartree at R=2).
+  * Honest limits: minimal STO-3G basis, H2/H2+ closed-shell RHF only; RHF static-correlation
+    dissociation error documented (far-R RHF rises; binding compared to isolated atoms); not
+    QCD/QFT or general many-electron relativistic quantum chemistry.
+- quantum_chem_test.cpp: 0 FAIL (orbitals, normalization, Boys, STO-3G normalization, H2 SCF,
+  HOMO/LUMO, electron density, equilibrium bond length/binding, H2+ energy).
