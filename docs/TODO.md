@@ -1,5 +1,16 @@
 # Tideline Engine — TODO / Roadmap
 
+## DONE — Universal physics v0 foundation (committed)
+- 118-element effective reference table + CODATA constants + derived substance properties
+  (London C6/LJ/Hamaker/surface energy/cohesion), semi-empirical nuclear binding + weak decay hook,
+  pairwise gravity/Coulomb/dispersion/capillary/Hertz-contact, tracked force accumulator with
+  mandatory dominant-force comparison; standalone test 0 FAIL. Still needs integration + GPU parity.
+
+## MISSING FROM REQUEST — Graphics settings UI
+- Proper in-game Graphics settings tab (F1): resolution/render scale, quality tier, clouds/volumetric
+  quality, shadows size/cascades, reflections, bloom/exposure/saturation/flare/godrays, FOV,
+  RT toggle, texture/shadow up to 32K with warnings, v-sync; wired live to Params/renderer.
+
 ## DONE — Pass 3 merge/fixes (committed on main)
 - W1 optics/wind WaveUB, W2 shore state/rocks, W3 foam population, W4 acoustics, W5 clouds/terrain/post merged.
 - FrameUB 60 slots, scene/swash/shore bindings merged; foam saturation/bubble opacity/far-whitecap dots fixed;
