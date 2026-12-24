@@ -323,6 +323,14 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     acScene.obstacles = acObstacles.empty() ? nullptr : acObstacles.data();
     acScene.obstacleCount = (int)acObstacles.size();
     double acousticTimer = 0.0;
+    float acousticFoamProxy = 0.15f;
+    float acousticWindProxy = P.getf("wind.speed", 4.5f);
+    {
+        float swell0 = std::max(0.0f, P.getf("ocean.swell", 1.0f));
+        float amp0 = std::max(0.0f, P.getf("swash.inflow.amp", 0.235f));
+        float wE0 = clampf(0.45f * swell0 * (amp0 / 0.235f) + 0.12f * (acousticWindProxy / 4.5f), 0.05f, 1.5f);
+        acousticFoamProxy = clampf(0.22f * wE0, 0.0f, 1.0f);
+    }
     auto refreshAcousticScene = [&](){
         if(!audioOk) return;
         const float tide = P.getf("ocean.tide", 0.0f);
@@ -330,6 +338,12 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         acScene.airTempC = 20.0f; acScene.humidity = 0.60f;
         float swell = std::max(0.0f, P.getf("ocean.swell", 1.0f));
         float amp = std::max(0.0f, P.getf("swash.inflow.amp", 0.235f));
+        float windSpeed = acousticWindProxy;
+        // Sea-state inputs for rough-water coherent reflection and underwater bubble loss.
+        acScene.waveRmsHeight = clampf(0.018f + 0.035f * std::max(0.25f, swell) * (0.55f + 0.45f * amp / 0.235f)
+                                       + 0.0045f * windSpeed, 0.008f, 0.45f);
+        acScene.windSpeed = windSpeed;
+        acScene.foam = clampf(acousticFoamProxy, 0.0f, 1.5f);
         float strength = clampf((0.55f + 0.45f * amp / 0.235f) * std::max(0.25f, swell), 0.25f, 2.2f);
         acScene.surfSourceCount = 0;
         // find shoreline crossings (terrain height == tide) for x samples near the listener
@@ -653,6 +667,20 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     fc.waterDepthM = std::max(0.0f, sea - ground);
                     fc.compaction = clampf(0.15f + 0.55f * fc.moisture, 0.0f, 1.0f);
                     fc.pan = stepFoot ? 0.22f : -0.22f;
+                    // Rock/stone contact estimate: steep terrain or intertidal boulder footprint.
+                    float rock = 0.0f;
+                    float sl = world.slope(feet.x, feet.z);
+                    rock = std::max(rock, (sl - 0.42f) / 0.35f);
+                    for(const auto& b : world.boulders){
+                        float ex = (feet.x - b.x) / std::max(b.rx, 0.05f);
+                        float ez = (feet.z - b.z) / std::max(b.rz, 0.05f);
+                        float rr = ex * ex + ez * ez;
+                        if(rr < 0.55f && ground > sea - 0.35f){
+                            float w = (1.0f - rr / 0.55f) * clampf(1.4f - b.ry * 0.35f, 0.25f, 1.0f);
+                            rock = std::max(rock, 0.75f * w);
+                        }
+                    }
+                    fc.rockiness = clampf(rock, 0.0f, 1.0f);
                     audio.triggerFootstep(fc, 0.72f);
                 }
             }
@@ -692,6 +720,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             float mv = P.getf("audio.master", 0.8f) * (P.getf("audio.enabled", 1.0f) >= 0.5f ? 1.0f : 0.0f);
             ap.masterVolume = clampf(mv, 0.0f, 1.0f);
             audio.updateParams(ap);
+            acousticFoamProxy = ap.foam;
+            acousticWindProxy = windSpeed;
             acousticTimer += (double)dtReal;
             if(acousticTimer >= 0.25){
                 acousticTimer = 0.0;

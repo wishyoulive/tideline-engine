@@ -3,6 +3,7 @@
 // verifies numeric properties (finite, peak, DC, RMS, band balance, determinism).
 // Optional --live runs a short WASAPI smoke test (skips gracefully if unavailable).
 #include "audio/audio.h"
+#include "audio/acoustics.h"
 
 #include <algorithm>
 #include <chrono>
@@ -210,6 +211,14 @@ bool check(bool cond, const char* what) {
     return cond;
 }
 
+static float testGroundFlat(void*, float, float) { return 0.0f; }
+static float testGroundRidge(void*, float x, float z) {
+    (void)x;
+    float d = (z - 5.0f) / 0.6f;
+    return 4.0f * std::exp(-d * d);
+}
+static float testWaterBed(void*, float, float) { return -2.0f; }
+
 int runLiveSmoke() {
     std::printf("\n--- live WASAPI smoke ---\n");
     AudioEngine eng;
@@ -386,6 +395,233 @@ int main(int argc, char** argv) {
     allOk &= check(stats[1].rms > stats[0].rms * 2.0f, "storm RMS > 2x calm RMS");
     allOk &= check(stats[3].bandHigh < stats[1].bandHigh * 0.35f,
                    "underwater high-band fraction < 0.35x storm");
+
+    // ---- synthetic propagation / acoustics physics unit tests
+    {
+        std::printf("\n=== acoustics physics ===\n");
+        using namespace tl::acoustics;
+        float a4 = isoAirAbsorptionDbPerM(4000.0f, 20.0f, 60.0f);
+        float a8 = isoAirAbsorptionDbPerM(8000.0f, 20.0f, 60.0f);
+        float a025 = isoAirAbsorptionDbPerM(250.0f, 20.0f, 60.0f);
+        float a6 = isoAirAbsorptionDbPerM(6000.0f, 20.0f, 60.0f);
+        allOk &= check(std::fabs(a4 - 0.0256f) < 0.003f, "ISO 9613-1 4kHz ~0.0256 dB/m @20C/60%RH");
+        allOk &= check(std::fabs(a8 - 0.0890f) < 0.009f, "ISO 9613-1 8kHz ~0.089 dB/m @20C/60%RH");
+        allOk &= check(a6 > a025 * 20.0f && a8 > a4 * 2.5f, "ISO absorption rises strongly with frequency");
+        allOk &= check(std::isfinite(a4) && std::isfinite(a8), "ISO absorption finite");
+
+        float rSand[kBands], rWet[kBands], rGrass[kBands], rWaterCalm[kBands], rWaterRough[kBands], rRock[kBands];
+        surfaceReflectionBands(SurfaceKind::Sand, kBandCenterHz, 0.5f, 0.10f, 0.0f, rSand);
+        surfaceReflectionBands(SurfaceKind::WetSand, kBandCenterHz, 0.5f, 0.90f, 0.0f, rWet);
+        surfaceReflectionBands(SurfaceKind::Grass, kBandCenterHz, 0.5f, 0.25f, 0.0f, rGrass);
+        surfaceReflectionBands(SurfaceKind::Water, kBandCenterHz, 0.5f, 1.0f, 0.0f, rWaterCalm);
+        surfaceReflectionBands(SurfaceKind::Water, kBandCenterHz, 0.5f, 1.0f, 0.15f, rWaterRough);
+        surfaceReflectionBands(SurfaceKind::Rock, kBandCenterHz, 0.5f, 0.4f, 0.0f, rRock);
+        bool reflOk = true;
+        for (int b = 0; b < kBands; ++b) {
+            reflOk &= std::isfinite(rSand[b]) && rSand[b] >= 0.0f && rSand[b] <= 1.0f;
+            reflOk &= std::isfinite(rWet[b]) && rWet[b] >= 0.0f && rWet[b] <= 1.0f;
+            reflOk &= std::isfinite(rGrass[b]) && rGrass[b] >= 0.0f && rGrass[b] <= 1.0f;
+            reflOk &= std::isfinite(rRock[b]) && rRock[b] >= 0.0f && rRock[b] <= 1.0f;
+        }
+        allOk &= check(reflOk, "Delany-Bazley surface reflection finite 0..1");
+        allOk &= check(rSand[3] < rSand[0], "porous sand high-frequency reflection roll-off");
+        allOk &= check(rWet[2] >= rSand[2], "wet sand more reflective than dry sand");
+        allOk &= check(rRock[2] > rGrass[2], "rock more reflective than grass");
+        allOk &= check(rWaterCalm[2] > 0.90f, "calm water coherent reflection near total");
+        allOk &= check(rWaterRough[3] < rWaterCalm[3] * 0.25f && rWaterRough[3] < rWaterRough[0],
+                       "rough-water coherent reflection loses HF");
+
+        allOk &= check(std::fabs(maekawaDiffractionDb(0.0f) - 4.77f) < 0.15f, "Maekawa N=0 ~4.77 dB");
+        allOk &= check(std::fabs(maekawaDiffractionDb(1.0f) - 13.42f) < 0.35f, "Maekawa N=1 ~13.4 dB");
+        allOk &= check(maekawaDiffractionDb(-1.0f) == 0.0f, "Maekawa illuminated side 0 dB");
+        float dg[kBands];
+        diffractionBandGains(0.5f, 343.0f, dg);
+        allOk &= check(dg[3] < dg[0] && dg[0] > 0.0f && dg[3] <= 1.0f, "diffraction is frequency-dependent");
+
+        float itd90 = hrtfItdSeconds(3.14159265f * 0.5f);
+        allOk &= check(std::fabs(itd90 * 1000.0f - 0.656f) < 0.06f, "HRTF ITD 90deg ~0.656 ms (Woodworth)");
+        allOk &= check(std::fabs(hrtfItdSeconds(0.0f)) < 1e-6f &&
+                       std::fabs(hrtfItdSeconds(3.14159265f)) < 1e-5f &&
+                       hrtfItdSeconds(-3.14159265f * 0.5f) < 0.0f, "HRTF ITD front/back zero, sign flips");
+        float hl[kBands], hr[kBands];
+        hrtfEarBandGains(3.14159265f * 0.5f, 0.0f, 343.0f, hl, hr);
+        float ild2k = 20.0f * std::log10(hr[2] / hl[2]);
+        float ild6k = 20.0f * std::log10(hr[3] / hl[3]);
+        allOk &= check(ild2k > 2.0f && ild2k < 4.5f, "HRTF head shadow ILD @2kHz ~3 dB");
+        allOk &= check(ild6k > 4.5f && ild6k < 8.0f, "HRTF head shadow ILD @6kHz ~6 dB");
+
+        float f10 = minnaertFreq(1.0e-3f, 0.0f);
+        float f1d = minnaertFreq(1.0e-3f, 10.33f);
+        float q1 = minnaertQ(1.0e-3f);
+        allOk &= check(std::fabs(f10 - 3283.0f) < 8.0f, "Minnaert f0(1mm)=3.283/a Hz");
+        allOk &= check(std::fabs(f1d / f10 - std::sqrt(2.0f)) < 0.02f, "Minnaert depth factor sqrt(1+d/10.33)");
+        allOk &= check(q1 > 8.0f && q1 < 80.0f && std::isfinite(minnaertDecayTau(1e-3f, 2.0f)),
+                       "Minnaert Q and decay finite");
+
+        float cw = underwaterSoundSpeed(20.0f, 35.0f, 0.0f);
+        allOk &= check(std::fabs(cw - 1521.5f) < 1.0f, "Mackenzie underwater c ~1521.5 m/s @20C/35PSU");
+        allOk &= check(underwaterSurfaceReflection() == -1.0f, "pressure-release surface R=-1");
+        float rb = underwaterBottomReflection();
+        allOk &= check(rb > 0.15f && rb < 0.5f, "sediment bottom impedance reflection ~0.3");
+        float f0b = minnaertFreq(1.0e-3f, 1.0f);
+        float eRes = bubbleExtinctionNpPerM(f0b, 1.0e-3f, 1000.0f, 1.0f);
+        float eOff = bubbleExtinctionNpPerM(f0b * 0.4f, 1.0e-3f, 1000.0f, 1.0f);
+        allOk &= check(eRes > eOff * 3.0f, "bubble extinction peaks at Minnaert resonance");
+
+        ImageSourceHit is = imageSourcePlane(0, 2, 0, 0, 2, 10, 0, 343.0f);
+        float expLen = std::sqrt(10.0f * 10.0f + 4.0f * 4.0f);
+        allOk &= check(is.valid && std::fabs(is.pathLen - expLen) < 1e-3f &&
+                       std::fabs(is.delay - expLen / 343.0f) < 1e-4f &&
+                       std::fabs(is.bounceZ - 5.0f) < 1e-3f, "image-source plane path/delay/bounce");
+
+        // Synthetic flat-ground scene: direct emitter + deterministic ground image tap
+        AcousticScene sc;
+        sc.heightUser = nullptr; sc.heightAt = testGroundFlat;
+        sc.seaLevel = -5.0f; sc.airTempC = 20.0f; sc.humidity = 60.0f;
+        sc.waveRmsHeight = 0.05f; sc.windSpeed = 5.0f; sc.foam = 0.2f;
+        sc.surfSourceCount = 1;
+        sc.surfSources[0] = { 0.0f, 2.0f, 10.0f, 1.0f };
+        float lp[3] = { 0.0f, 2.0f, 0.0f };
+        PropSnapshot snap;
+        buildPropagationSnapshot(sc, lp, 0.0f, snap);
+        allOk &= check(snap.surfCount == 1 && snap.tapCount > 0 && snap.tapCount <= kMaxTaps,
+                       "synthetic scene produces direct source + reflection taps");
+        bool rtOk = true;
+        for (int b = 0; b < kBands; ++b)
+            rtOk &= std::isfinite(snap.rt60Bands[b]) && snap.rt60Bands[b] >= 0.15f && snap.rt60Bands[b] <= 2.6f;
+        allOk &= check(rtOk, "per-band RT60 finite and bounded");
+        allOk &= check(snap.airAbsDbPerM[3] > snap.airAbsDbPerM[0], "snapshot carries ISO band absorption");
+        float directG = snap.surf[0].gain[0][0] + snap.surf[0].gain[1][0];
+        allOk &= check(directG > 0.01f && std::isfinite(directG), "direct surf emitter propagation gain present");
+        float expGroundDelay = std::sqrt(10.0f * 10.0f + 4.0f * 4.0f) / 343.0f;
+        bool foundGround = false; float groundGain = 0.0f;
+        for (int ti = 0; ti < snap.tapCount; ++ti) {
+            float d = 0.5f * (snap.taps[ti].delayL + snap.taps[ti].delayR);
+            if (std::fabs(d - expGroundDelay) < 0.004f) {
+                groundGain = snap.taps[ti].gain[0][1] + snap.taps[ti].gain[1][1];
+                if (groundGain > 1e-5f) foundGround = true;
+            }
+        }
+        allOk &= check(foundGround, "image-source ground bounce tap at expected delay/gain");
+
+        // Occlusion: terrain ridge blocks the direct path -> Maekawa frequency-dependent loss
+        AcousticScene scOcc = sc;
+        scOcc.heightAt = testGroundRidge;
+        PropSnapshot snapOcc;
+        buildPropagationSnapshot(scOcc, lp, 0.0f, snapOcc);
+        float occSum = 0.0f, freeSum = 0.0f;
+        if (snapOcc.surfCount == 1 && snap.surfCount == 1) {
+            for (int b = 0; b < kBands; ++b) {
+                occSum += snapOcc.surf[0].gain[0][b] + snapOcc.surf[0].gain[1][b];
+                freeSum += snap.surf[0].gain[0][b] + snap.surf[0].gain[1][b];
+            }
+        }
+        allOk &= check(occSum > 0.0f && occSum < freeSum * 0.65f, "terrain ridge occludes/diffracts direct surf");
+        if (snapOcc.surfCount == 1) {
+            float hi = snapOcc.surf[0].gain[0][3] + snapOcc.surf[0].gain[1][3];
+            float lo = snapOcc.surf[0].gain[0][0] + snapOcc.surf[0].gain[1][0];
+            allOk &= check(hi < lo, "occlusion diffraction is frequency-dependent (HF more attenuated)");
+        }
+
+        // Water image-source tap on a synthetic flat-bottomed water scene
+        AcousticScene scW = sc;
+        scW.heightAt = testWaterBed; scW.seaLevel = 0.0f; scW.waveRmsHeight = 0.05f;
+        scW.surfSources[0] = { 0.0f, 1.0f, 10.0f, 1.0f };
+        float lpW[3] = { 0.0f, 2.0f, 0.0f };
+        PropSnapshot snapW;
+        buildPropagationSnapshot(scW, lpW, 0.0f, snapW);
+        float expWaterDelay = std::sqrt(10.0f * 10.0f + (2.0f * 0.0f - 1.0f - 2.0f) * (2.0f * 0.0f - 1.0f - 2.0f)) / 343.0f;
+        bool foundWater = false;
+        for (int ti = 0; ti < snapW.tapCount; ++ti) {
+            float d = 0.5f * (snapW.taps[ti].delayL + snapW.taps[ti].delayR);
+            float g = 0.0f;
+            for (int b = 0; b < kBands; ++b) g += snapW.taps[ti].gain[0][b] + snapW.taps[ti].gain[1][b];
+            if (std::fabs(d - expWaterDelay) < 0.004f && g > 1e-5f) foundWater = true;
+        }
+        allOk &= check(foundWater, "image-source water bounce tap at expected delay/gain");
+
+        // Underwater propagation snapshot: c_w, pressure doubling, bubble extinction, finite RT60
+        AcousticScene scU = scW;
+        float lpU[3] = { 0.0f, -2.0f, 0.0f };
+        PropSnapshot snapU;
+        buildPropagationSnapshot(scU, lpU, 0.0f, snapU);
+        allOk &= check(snapU.underwater && std::fabs(snapU.speedOfSound - 1521.5f) < 2.0f,
+                       "underwater snapshot uses ~1521.5 m/s");
+        allOk &= check(snapU.pressureGain > 1.9f, "air->water pressure doubling +6 dB");
+        allOk &= check(snapU.bubbleExtinction[2] > snapU.bubbleExtinction[0],
+                       "underwater bubble extinction stronger at high band");
+        bool uwFinite = snapU.surfCount == 1;
+        for (int b = 0; b < kBands; ++b)
+            uwFinite &= std::isfinite(snapU.rt60Bands[b]) && snapU.rt60Bands[b] > 0.15f;
+        allOk &= check(uwFinite, "underwater snapshot finite");
+    }
+
+    // ---- live engine spatial surf scene smoke (decorrelated emitters + acoustic taps)
+    {
+        std::printf("\n=== spatial surf scene ===\n");
+        AudioEngine eng;
+        eng.init(kSr, 0x13572468u);
+        AudioParams p;
+        p.windSpeed = 9.0f; p.windDirRel = -0.4f; p.waveEnergy = 0.9f;
+        p.shoreFlow = 1.0f; p.foam = 0.55f; p.masterVolume = 0.8f;
+        eng.updateParams(p);
+        AcousticScene sc;
+        sc.heightUser = nullptr; sc.heightAt = testWaterBed;
+        sc.seaLevel = 0.0f; sc.airTempC = 20.0f; sc.humidity = 60.0f;
+        sc.waveRmsHeight = 0.12f; sc.windSpeed = 9.0f; sc.foam = 0.55f;
+        sc.surfSourceCount = 3;
+        sc.surfSources[0] = { -30.0f, 1.0f, -40.0f, 1.0f };
+        sc.surfSources[1] = { 0.0f, 1.0f, -45.0f, 1.0f };
+        sc.surfSources[2] = { 35.0f, 1.0f, -35.0f, 1.0f };
+        float lp[3] = { 0.0f, 2.0f, 0.0f };
+        eng.updateAcousticScene(sc, lp, 0.0f);
+        uint32_t frames = (uint32_t)(3.0 * kSr);
+        std::vector<float> buf((size_t)frames * 2u, 0.0f);
+        uint32_t pos = 0;
+        while (pos < frames) {
+            uint32_t chunk = std::min<uint32_t>(kBlock, frames - pos);
+            eng.renderOffline(buf.data() + (size_t)pos * 2u, chunk);
+            pos += chunk;
+        }
+        Stats st = analyze(buf, 0.0);
+        std::printf("  surfSrc=%d taps=%d rt60=%.2fs peak=%.4f rms=%.4f\n",
+                    eng.acousticSurfCount(), eng.acousticTapCount(), (double)eng.acousticRt60(),
+                    st.peak, st.rms);
+        allOk &= check(eng.acousticSurfCount() == 3 && eng.acousticTapCount() > 0,
+                       "acoustic scene exposes 3 emitters + reflection taps");
+        allOk &= check(std::isfinite(eng.acousticRt60()) && eng.acousticRt60() > 0.1f,
+                       "multi-band RT60 valid");
+        allOk &= check(st.nonFinite == 0 && st.peak <= 0.9501f, "spatial surf no NaN / peak <= 0.95");
+        allOk &= check(st.rms > 0.004f && st.rms < 0.45f, "spatial surf RMS sensible");
+        eng.shutdown();
+    }
+
+    // ---- rock/stone modal footstep impact smoke
+    {
+        std::printf("\n=== rock impact ===\n");
+        AudioEngine eng;
+        eng.init(kSr, 0x2468ACE1u);
+        AudioParams p;
+        p.windSpeed = 0.0f; p.waveEnergy = 0.0f; p.shoreFlow = 0.0f;
+        p.foam = 0.0f; p.masterVolume = 0.8f;
+        eng.updateParams(p);
+        FootstepContact c;
+        c.impactSpeed = 0.95f; c.moisture = 0.35f; c.compaction = 0.6f; c.rockiness = 0.9f; c.pan = -0.15f;
+        eng.triggerFootstep(c, 0.8f);
+        uint32_t frames = (uint32_t)(0.8 * kSr);
+        std::vector<float> buf((size_t)frames * 2u, 0.0f);
+        uint32_t pos = 0;
+        while (pos < frames) {
+            uint32_t chunk = std::min<uint32_t>(kBlock, frames - pos);
+            eng.renderOffline(buf.data() + (size_t)pos * 2u, chunk);
+            pos += chunk;
+        }
+        Stats st = analyze(buf, 0.0);
+        allOk &= check(st.nonFinite == 0 && st.peak <= 0.9501f, "rock impact finite / peak <= 0.95");
+        allOk &= check(st.peak > 0.002f && st.rms > 0.0005f, "rock impact audible");
+        allOk &= check(st.bandMid + st.bandHigh > 0.15f, "rock modal energy present in mid/high bands");
+        eng.shutdown();
+    }
 
     // Determinism check: two independent init/render passes must match bit-exact.
     std::printf("\n=== determinism ===\n");

@@ -20,6 +20,7 @@ struct FootstepContact {
     float waterDepthM       = 0.0f;     // free water layer above substrate [m]
     float compaction        = 0.25f;    // relative compaction 0..1
     float pan               = 0.0f;     // stereo pan -1..1 (pan of the foot)
+    float rockiness         = 0.0f;     // 0 = granular sand/soil .. 1 = hard rock/stone impact
 };
 
 // Spatial acoustics: game thread supplies the real scene (terrain heightfield, rock
@@ -43,6 +44,15 @@ struct AcousticScene {
     float seaLevel = 0.0f;
     float airTempC = 20.0f;
     float humidity = 0.60f;
+    // Optional surface material classification: 0=sand, 1=wet sand, 2=rock, 3=grass, 4=water.
+    // When null the propagator infers rock/wet-sand/sand from terrain slope and sea level.
+    uint8_t (*surfaceKindAt)(void* user, float x, float z) = nullptr;
+    void* surfaceUser = nullptr;
+    // Sea-state / bubble-layer inputs (optional, additive): RMS wave height [m] for the
+    // coherent rough-water reflection loss, wind speed [m/s] and foam/turbulence [0..1].
+    float waveRmsHeight = 0.0f;
+    float windSpeed = 0.0f;
+    float foam = 0.15f;
 };
 
 // Legacy convenience labels retained for offline tests; mapped to physical FootstepContact
@@ -67,6 +77,7 @@ struct AudioParams {
     float camVelY         = 0.0f;   // camera-local up velocity [m/s]
     float camVelZ         = 0.0f;   // camera-local forward velocity [m/s]
     float masterVolume    = 0.8f;   // 0..1 (soft-limited headroom applied after)
+    float rainIntensity   = 0.0f;   // 0..1 rain (Marshall-Palmer drop-size hiss); optional
 };
 
 // Procedural audio engine. Game-thread API (updateParams/triggerFootstep) is lock-free:
@@ -107,6 +118,8 @@ public:
     int acousticTapCount() const noexcept;
     int acousticSurfCount() const noexcept;
     float acousticRt60() const noexcept;
+    float acousticRt60Band(int band) const noexcept;
+    bool acousticUnderwater() const noexcept;
     bool isRunning() const noexcept;
     bool isDeviceActive() const noexcept;
     uint32_t sampleRate() const noexcept;

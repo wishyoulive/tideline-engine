@@ -1,18 +1,19 @@
-# Tideline Engine — Procedural Audio Pillar (Phase 1)
+# Tideline Engine — Procedural Audio Pillar (Phase 2, max-realism)
 
 All audio is synthesized at runtime from math and simulation state. There are no sample
 files, no third-party audio libraries, and no DSP assets. The module is isolated so it can
-be wired into `main.cpp` / `interactive.cpp` / the swash readback later without touching
-the current renderer, shaders or build script.
+be wired into `interactive.cpp` / later swash readback without touching the renderer.
 
 Files:
 
 | Path | Purpose |
 |---|---|
-| `src/audio/audio.h` | Public game-thread API (`tl::AudioEngine`, `AudioParams`, `FootstepSurface`) |
-| `src/audio/audio.cpp` | DSP graph, lock-free parameter/event plumbing, WASAPI backend, Linux stub |
-| `tools/audio/audio_test.cpp` | Standalone offline renderer + numeric verification + `--live` smoke mode |
-| `tools/audio/out/*.wav` | Deterministic 48 kHz stereo 16-bit reference renders |
+| `src/audio/audio.h` | Public game-thread API (`tl::AudioEngine`, `AudioParams`, `FootstepContact`, `AcousticScene`) |
+| `src/audio/audio.cpp` | Realtime DSP graph, source synthesis, spatial renderer, underwater bus, lock-free plumbing, WASAPI backend, Linux stub |
+| `src/audio/acoustics.h` | Pure deterministic acoustics math API (ISO absorption, Delany-Bazley, Maekawa, HRTF, Minnaert, underwater, propagation snapshot) |
+| `src/audio/acoustics.cpp` | ISO 9613-1 / Delany-Bazley / rough-water / Maekawa / HRTF / Minnaert / Mackenzie / 2-bounce ray tracer + image-source propagation |
+| `tools/audio/audio_test.cpp` | Standalone offline renderer + numeric checks + acoustics physics unit tests + `--live` smoke |
+| `tools/audio/out/*.wav` | Deterministic 48 kHz stereo 16-bit reference renders (ignored) |
 
 ---
 
@@ -22,11 +23,14 @@ Files:
 game / renderer / sim thread                       audio thread (dedicated)
 ┌─────────────────────────────┐                   ┌──────────────────────────────────────┐
 │ AudioEngine::updateParams() │── atomics (POD) ─▶│ snapshot once per render block       │
-│ triggerFootstep()           │── SPSC ring ─────▶│ consume events → fixed voice pool    │
-└─────────────────────────────┘                   │                                      │
-                                                   │ per-sample DSP (48 kHz stereo)       │
-                                                   │  surf / wind / foam / steps / uw    │
-                                                   │  → DC blocker → master → soft limiter│
+│ triggerFootstep()           │── SPSC ring ─────▶│ consume events → fixed voice pools   │
+│ updateAcousticScene()       │── double-buffered │                                      │
+│   (terrain + obstacles +    │   PropSnapshot ──▶│ per-sample DSP (48 kHz stereo)       │
+│    surf emitters, ~4 Hz)    │                   │  layered surf/anchor/breakers/wind   │
+└─────────────────────────────┘                   │  spatial emitters + 4-band prop      │
+                                                   │  reflections/multiband FDN           │
+                                                   │  underwater acoustic bus             │
+                                                   │  → DC blocker → master → soft limiter │
                                                    └───────────────┬──────────────────────┘
                                                                    │ float32 interleaved
                                       ┌────────────────────────────┴────────────────────┐
@@ -36,257 +40,272 @@ game / renderer / sim thread                       audio thread (dedicated)
                                       └──────────────────────────────────────────────────┘
 ```
 
-### Synthesis graph (all math, no assets)
-
-1. **Ocean surf** — three layered noise bands driven by swash energy/flow/foam:
-   - **low rumble**: two cascaded one-pole low-passes at 90 Hz, shared/correlated stereo
-     input; amplitude scales with wave energy, shore flow and the surge envelope.
-   - **mid surf body**: TPT state-variable band-pass per channel, centre
-     `260 + 70·waveEnergy + 70·shoreFlow` Hz (clamped 180–900 Hz, Q 0.8);
-     stereo-decorrelated white noise.
-   - **wash hiss**: two cascaded one-pole high-passes at 1.8 kHz + 7 kHz low-pass,
-     modulated by a slower trailing "wash" envelope (450 ms) so receding swashes hiss
-     after the crest.
-   - **swell evolution**: phase accumulator with rate `0.085 + 0.035·min(waveEnergy,2)`
-     Hz (~12 s calm → ~7.5 s storm), per-wave random amplitude, slow 0.12 Hz random LFO,
-     and a squared-cosine crest shape. Natural irregular wave sets without sample loops.
-2. **Wind** — three band-passed noise layers (low whoosh, mid body, resonant high
-   whistle) through TPT SVFs whose centre frequencies rise with relative wind speed.
-   Gust modulation is a slow random target (~0.35–1.25 s) plus fast turbulence
-   (~20–70 ms). Stereo pan comes from the rightward wind component relative to camera;
-   camera speed adds relative wind tone and a separate low-passed air-rush layer.
-3. **Foam fizz** — two layers: granular high-passed noise (2.6 kHz ×2, amplitude
-   sample-held at ~1–5 ms) driven by the foam input, plus Poisson-triggered damped
-   sine "bubbles" (0.9–3.4 kHz, 10–28 ms decays, randomized stereo pan).
-4. **Footsteps** — 8-voice fixed pool (no allocation). Each event spawns a grain with a
-   click-free smoothstep attack, exponential decay, end fade, stochastic noise through a
-   swept TPT band-pass and a low sine body:
-   - **DrySand**: high band-pass (~0.9–1.6 kHz) crunch, fast 2 ms attack, ~25–35 ms
-     decay, coarse granular AM, 92–116 Hz thump.
-   - **WetSand**: resonant Q 2.3 band-pass sweeping ~0.6–0.9 kHz → ~0.25–0.36 kHz
-     squelch, 5 ms attack, ~45–65 ms decay, slow granular AM, 155→90 Hz low body.
-   - **Wading**: longer (0.24–0.32 s) splash with band-pass sweeping ~1.3–2.0 kHz →
-     ~0.4–0.6 kHz, granular AM, 300→135 Hz bubble body.
-   - Equal-power stereo pan per event; randomized timbre from the audio-thread RNG.
-5. **Underwater** — the dry mix is crossfaded (160 ms smoothing on `underwater`) with a
-   4-pole TPT low-pass (`2×` SVF per channel) whose cutoff is
-   `clamp(560·exp(-0.11·depth), 140, 560)` Hz, plus correlated low rumble (85 Hz ×2)
-   and Poisson-triggered rising "bloop" bubbles (280–900 Hz). Cutting highs and adding
-   low rumble/bubbles creates the muffle without a hard switch.
-6. **Master chain** — per-channel DC blocker (`y[n] = x[n] − x[n−1] + 0.9985·y[n−1]`),
-   smoothed master volume, C1 soft limiter (linear ≤ 0.72, asymptotic ceiling 0.95,
-   hard safety clamp at 0.95), and a per-sample finite guard.
+- **No locks / no allocation in the callback.** `init()` allocates one `Impl` (fixed-size
+  arrays only), including delay rings for 6 spatial emitters, 4-band reflection ring,
+  4-band 8-line FDN, and fixed voice pools. All per-sample DSP uses stack locals.
+- **Parameters**: each `AudioParams` field is an atomic, loaded once per block. Per-sample
+  one-pole smoothing removes zipper noise.
+- **Footstep events**: 64-slot SPSC ring; events are consumed at the start of each render
+  block and drive an 8-voice fixed pool.
+- **Acoustic snapshots**: double-buffered `PropSnapshot` written by the game thread
+  (`updateAcousticScene`) and consumed by the audio thread. Snapshot changes are
+  **crossfaded over 250 ms** (per-sample gain weights on all taps/surf emitters) so 4 Hz
+  scene updates never click; tap delays use fractional linear interpolation.
+- **Control rate**: filter coefficients, envelopes, Poisson events and amplitudes update
+  every 32 samples (0.67 ms); voices run per sample. Block-size independent and deterministic.
+- **Windows backend**: COM MTA + default render endpoint, WASAPI shared event-driven 20 ms
+  buffer, float32 stereo 48 kHz, PCM16 fallback, silent-running loop on device failure.
+- **Linux**: same DSP state/thread, silent stub ready for an ALSA backend.
 
 ---
 
-## 2. Physical mapping (sim quantity → synthesis parameter)
+## 2. Source synthesis (physically layered, no static loop)
 
-`AudioParams` is a plain POD struct; all fields are smoothed in the audio thread.
+### 2.1 Ocean surf
+- **Layered beds** use separate decorrelated noise buses (no single shared noise source):
+  - low rumble: correlated noise through two cascaded 90 Hz one-pole low-passes;
+  - mid surf body: stereo SVF band-pass centred `260 + 70·waveEnergy + 70·shoreFlow` Hz
+    (clamped 180–900 Hz, Q 0.8);
+  - wash hiss: two cascaded 1.8 kHz high-passes + 7 kHz low-pass, driven by a slower
+    receding-wash envelope (450 ms lag).
+- **Wave-set envelope**: irregular swell phase (`0.085 + 0.035·min(waveEnergy,2)` Hz) with
+  random per-wave amplitude and slow LFO. Each crest can trigger a **discrete breaker
+  voice** (6 voices) plus secondary Poisson breakers scaled by wave energy/flow.
+- **Breaker voices** synthesize a short attack body sweep (520–1080 Hz → 150–280 Hz
+  band-pass) + whitewater hiss (1.7–3.9 kHz) + granular foam crackle, panned with wind
+  direction + randomness and faded out. This separates individual breaking waves from the
+  continuous bed.
 
-| Sim / game quantity | Source in current engine | `AudioParams` field | Synthesis effect |
-|---|---|---|---|
-| Wind speed | `Params["wind.speed"]` [m/s] | `windSpeed` | Wind layer amplitudes (`(speed/20)^1.25`), SVF centre frequencies (100–3200 Hz), relative-wind tone with camera speed |
-| Wind direction relative to camera | `wind.angle` vs `camera yaw` | `windDirRel` [rad] | Stereo wind balance `pan = 0.85·sin(rel)`, attenuating opposite channel up to −12 dB while keeping decorrelated stereo width |
-| Swash / wave energy | swash readback (see §4) or forcing proxy | `waveEnergy` (0≈calm, 1.5≈storm) | Swell rate, surge crest, surf rumble/mid/hiss amplitudes |
-| Shore flow speed | swash readback: mean `|q|/h` over wet cells [m/s] | `shoreFlow` | Surf base level, mid-band centre shift, rumble and wash-hiss gain |
-| Foam / turbulence | swash readback: mean `F` / TKE proxy [0..1] | `foam` | Foam high-pass fizz, bubble grain rate, extra surf hiss |
-| Underwater flag | camera below sea level (`cam.pos.y < ocean.tide`) | `underwater` [0/1] | Smooth crossfade into submerged mix (160 ms) |
-| Underwater depth | `ocean.tide − cam.pos.y` [m] | `underwaterDepth` | 4-pole low-pass cutoff `560·exp(-0.11·depth)` Hz, bubble rate |
-| Camera velocity | `CameraCtl::vel` rotated into camera right/up/forward | `camVelX/Y/Z` [m/s] | Raises wind tone, adds air-rush noise, lateral pan |
-| Master volume | `Params["audio.master"]` (optional) | `masterVolume` [0..1] | Output gain before limiter |
-| Footstep impact | `footImp > 0` frame in walk loop | `triggerFootstep(surface, strength, pan)` | Spawns dry / wet / wading granular voice |
-| Footstep surface | terrain height vs sea level at foot | `FootstepSurface` | Selects DrySand / WetSand / Wading synthesis |
+### 2.2 Spatial shoreline surf emitters
+When `AcousticScene` supplies shoreline emitters (up to 6), each emitter slot has its own
+RNG, 4-band crossover network and delay ring — **decorrelated per-source noise**, not the
+same mono surf buffer shared by all emitters. Each source is shaped into 4 propagation
+bands (250/700/2k/6k Hz centres) and delayed per ear with per-band gains from the
+propagation snapshot. Listener motion relative to each emitter applies a Doppler delay
+drift (`dopplerFrequencyRatio`). When no scene is active the layered ambient bed is used;
+cross-fade between ambient bed and spatial emitters is smoothed (~180 ms).
 
-Suggested surface classification at the existing player-interaction block in
-`src/app/interactive.cpp`:
+### 2.3 Wind
+- Relative wind vector combines `windSpeed/windDirRel` with camera velocity
+  (`camVelX/Y/Z`), giving `U_rel`.
+- Amplitude scales as `U_rel^1.5` with a gust envelope (0.35–0.9 s targets) and fast
+  turbulence (20–50 ms), plus a slow random gust component in `waveEnergy`.
+- Filter centres rise with `U_rel`: low whoosh 100–380 Hz, mid body 160–1500 Hz, high
+  whistle 550–3200 Hz (Q 2.2). Opposite-ear attenuates instead of a hard pan; camera
+  speed adds a separate low-passed air-rush layer.
+- Optional **rain** (`AudioParams::rainIntensity` 0..1): drop-size hiss band-pass at
+  ~2.6 kHz plus sparse `NoisePop` droplets (Marshall-Palmer-inspired intensity scaling).
 
-```cpp
-float ground = world.heightAt(feet.x, feet.z);
-float sea = P.getf("ocean.tide", 0.0f);
-float depth = sea - ground;
-FootstepSurface surf = depth > 0.10f ? FootstepSurface::Wading
-                     : (ground < sea + 0.40f ? FootstepSurface::WetSand
-                                             : FootstepSurface::DrySand);
-float strength = 0.65f + 0.35f * clamp(hs / 7.0f, 0.0f, 1.0f); // hs = speed
-float pan = stepFoot ? 0.18f : -0.18f;                        // left/right foot
-audio.triggerFootstep(surf, strength, pan);
-```
+### 2.4 Foam fizz + air bubble bursts (no tonal pings in air)
+- Granular high-passed noise (2.6 kHz ×2) driven by foam/turbulence.
+- **NoisePop** pool: short noise bursts through a resonant SVF (1.3–4.6 kHz, Q 2.2–4.6,
+  6–20 ms decay) spawned by Poisson foam events and breaker crests. Air foam bubbles are
+  broadband noise bursts, never sine pings.
+- Breakers spawn extra foam pops at the crest.
 
----
-
-## 3. Audio-thread design
-
-- **No locks, no allocation in the callback.** `init()` allocates one `Impl` (fixed-size
-  arrays only). The render loop uses stack locals and fixed pools.
-- **Parameters**: each `AudioParams` field is a `std::atomic<float>` loaded once per
-  render block (relaxed). No seqlock retry and no shared mutable object; a block may see
-  one field from the next frame, which is inaudible and race-free. Per-sample one-pole
-  smoothing (50–400 ms time constants) removes zipper noise.
-- **Footstep events**: 64-slot SPSC ring of `{surface, strength, pan}` with
-  acquire/release indices. Writer never blocks; if full, the new event is dropped and
-  counted. Events are consumed at the start of each render block (10 ms timing grid).
-- **Control rate**: filter coefficients, swell/gust envelopes, bubble Poisson triggers and
-  amplitude coefficients update every 32 samples (0.67 ms), avoiding per-sample `tanf` /
-  `powf`; fast voice envelopes and bubbles run per sample.
-- **Block size**: WASAPI event-driven shared mode with a 20 ms buffer (960 frames at
-  48 kHz). The DSP is block-size independent.
-- **Windows backend**: `CoInitializeEx(MTA)` on the audio thread, default render endpoint,
-  `IAudioClient::Initialize` with `AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
-  AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`,
-  format 48 kHz stereo float32; if that fails, 48 kHz stereo PCM16 (converted with
-  rounding); if COM/enumeration/init fails at any step, the thread stays alive in a 10 ms
-  sleep loop (silent but `isRunning() == true`, `isDeviceActive() == false`). Device loss
-  during playback also degrades to the silent loop (no auto-reopen yet).
-- **Linux**: `#if !defined(_WIN32)` compiles the same DSP state and thread but runs a
-  silent stub (`statusMessage()` reports the stub; `deviceActive == false`). The ALSA
-  backend plugs into the same place the Windows loop calls `fillDeviceBuffer()`:
-  `snd_pcm_open(SND_PCM_STREAM_PLAYBACK)`, `SND_PCM_FORMAT_FLOAT_LE`, 2 ch, 48 kHz,
-  `snd_pcm_writei()` in ~10–20 ms chunks.
-
-### Latency / CPU
-
-- WASAPI shared mode: 20 ms engine buffer + OS shared-mode period/mixing ≈ 30–60 ms
-  end-to-end on typical Windows setups. Footstep/parameter latency is bounded by one
-  10 ms render block plus that queue.
-- Measured offline synthesis on this machine (Zig `-O2`, 48 kHz stereo, full layers + 12
-  footsteps + underwater transition): **0.35–0.65 % of one CPU core** at realtime
-  (0.035–0.065 s to render 10 s of audio), well below the 1–2 % target. Live WASAPI smoke
-  ran with `deviceActive=1` and float32 output.
+### 2.5 Underwater Minnaert bubble chorus
+- Fixed 16-voice damped sinusoidal resonator pool. Bubble radii are sampled from the
+  physical size distribution `dN/da ~ a^-3.5` over 0.5–5 mm.
+- Frequency from Minnaert resonance:
+  `f0 = (3.283 / a) * sqrt(1 + depth/10.33)` [Hz, a in metres, depth in metres].
+- Damping `Q(a) = 1 / [k·a + 0.008 + 0.035·(a/1e-4)^-1/2]`, decay
+  `τ = Q / (π f0)`, with a small upward frequency drift as bubbles rise.
+- Trigger rate scales with underwater state, depth, foam and flow. Bubbles are routed
+  through a dedicated ~950 Hz bubble-layer low-pass and mixed into the underwater bus so
+  HF stays physically muted.
 
 ---
 
-## 4. Integration steps (for main agent; files outside audio were NOT modified)
+## 3. Propagation / acoustics (per band: 250, 700, 2000, 6000 Hz)
 
-1. **`build.py`** (read-only for phase 1):
-   - `compile_cpp()` already walks all `src/**/*.cpp`, so `src/audio/audio.cpp` is picked
-     up automatically.
-   - Link libs: the audio module needs **`-lole32`** on Windows (`CoInitializeEx`,
-     `CoCreateInstance`, WASAPI COM). Existing link line already has `-lole32 -lwinmm`.
-     `-luuid`, `-lksuser`, `-lavrt` are **not** required by this implementation.
-   - Linux: `-pthread` (and when the ALSA backend is added later, `-lasound`). The current
-     Linux branch is a silent stub and does not require ALSA headers at compile time.
-   - Include path: `-I src` is already present; include `"audio/audio.h"`.
-2. **`src/main.cpp` / `src/app/interactive.cpp`**:
-   - Add an `AudioEngine audio;` owned by the app. Call `audio.init(48000)` and
-     `audio.start()` after engine/window init; call `audio.stop(); audio.shutdown();`
-     on shutdown/quit.
-   - Each frame build `AudioParams` and call `audio.updateParams(...)`:
-     - `windSpeed = P.getf("wind.speed", 4.5f)`;
-     - `windDirRel = P.getf("wind.angle", 0.0f) + radians(cam.yawDeg)` (rightward
-       component; `sin(windDirRel)` drives pan). For full dot-product form:
-       `windDirRel = atan2(dot(windVec, rightH), dot(windVec, fwdH))`.
-     - camera-local velocity from `CameraCtl::vel`:
-       `camVelX = dot(vel, rightH)`, `camVelY = vel.y`, `camVelZ = dot(vel, fwdH)`
-       (camera basis already computed in `camera.cpp`; `fwdH = (sin yaw, 0, −cos yaw)`,
-       `rightH = (cos yaw, 0, sin yaw)`).
-     - `underwater = (cam.pos.y < seaLevel - 0.01f) ? 1.0f : 0.0f`,
-       `underwaterDepth = max(0, seaLevel - cam.pos.y)`.
-     - `masterVolume` from a new optional param `audio.master` (default 0.8), or 0.8.
-     - `waveEnergy`, `shoreFlow`, `foam` from swash stats (§ below), with a fallback
-       proxy when readback is not wired yet: e.g.
-       `waveEnergy = clamp(0.35 * (swash inflowAmp/0.32) + windSpeed/45, 0, 1.5)`,
-       `shoreFlow = 0`, `foam = 0`.
-   - In the existing player-interaction block where `footImp` becomes non-zero, trigger
-     one footstep with the surface/strength/pan classification shown in §2. Ensure it
-     fires once per landing (reset `footImp`/consume flag as the renderer already does).
-3. **Swash stats readback (renderer-side, suggested)**:
-   - `renderer.h` currently exposes swash stepping but **no CPU stats**. Add an async,
-     low-rate (10–15 Hz) reduction of `swashTex` / `bedTex` (ping-pong RGBA32F, grid
-     1024×640) into a tiny host buffer, e.g. a small compute reduction over a stride or
-     64×40 downsample, copying into a host-visible staging buffer for the *previous*
-     completed frame to avoid pipeline stalls, or map the readback buffer only when
-     `vkWaitForFences` already completed.
-   - Output `struct SwashAudioStats { float waveEnergy, shoreFlow, foam; };`:
-     - `shoreFlow = mean over wet cells (h > 0.01) of |q| / h` [m/s].
-     - `foam = clamp(mean over wet cells of F, 0, 1)` (optionally blend with mean TKE).
-     - `waveEnergy = clamp(0.45*mean(|q|/h) + 0.55*foam + 0.5*maxCellSpeed/5, 0, 2)`
-       or similar normalized energy proxy; tune constants against the WAV test presets.
-   - Feed these three floats directly into `AudioParams` in the frame loop. Until that
-     exists, the renderer/audio coupling is intentionally not wired.
-4. **Optional console params**: define `audio.master` (0..1, default 0.8) and
-   `audio.enabled` in `main.cpp`; pass master volume to `AudioParams::masterVolume`.
+Implemented in `src/audio/acoustics.{h,cpp}`, exposed as a deterministic
+`PropSnapshot` (direct emitters + early reflection taps + per-band RT60/wet gains).
+
+### 3.1 ISO 9613-1 air absorption
+`isoAirAbsorptionDbPerM(f, T, RH)` implements the full ISO 9613-1 formula (saturation
+vapour pressure, oxygen/nitrogen relaxation frequencies, temperature/humidity terms).
+Validated at 20 °C / 60 % RH: **0.0256 dB/m @ 4 kHz, 0.0889 dB/m @ 8 kHz**. Each band
+gain includes `10^(-α_b·distance/20)`.
+
+### 3.2 Frequency-dependent surface reflection
+- **Porous sand / wet sand / grass** use a Delany–Bazley characteristic-impedance model
+  `Zc/(ρ0c0) = 1 + 0.0571 X^-0.754 - i 0.0870 X^-0.732`, `X = ρ0 f / σ`, with flow
+  resistivity `σ` ~ 35 kPa·s/m² for sand/grass classes and oblique-incidence factor
+  `cosθ`. Wetness raises effective σ and adds a coherent water-film specular component,
+  so wet sand is more reflective than dry sand.
+- **Rock** is high-reflectivity (~0.85–0.95) with a gentle HF roll-off.
+- **Water** uses near-total pressure reflection modulated by coherent rough-surface loss
+  `R_coh = 0.98·exp(-2(k·σ_h·cosθ)^2)`, where `σ_h` is RMS wave height supplied by
+  `AcousticScene::waveRmsHeight` (wind-sea proxy). Calm water is near total; rough water
+  loses HF specular energy.
+- Surface classes are inferred from hit type, slope, and sea-level proximity, or supplied
+  by the optional `AcousticScene::surfaceKindAt` callback (0 sand, 1 wet sand, 2 rock,
+  3 grass, 4 water).
+
+### 3.3 Occlusion / diffraction (Maekawa single edge)
+`occlusionBandGains` samples the listener→source segment against terrain and rock
+ellipsoids, finds the dominant obstruction edge and geometric path difference
+`δ = d1 + d2 - d0`, then applies Maekawa:
+`IL(N) = 10 log10(3 + 20 N)` dB for Fresnel number `N = 2δ/λ`, clamped 0–28 dB. Because
+`λ = c/f`, high bands are attenuated more than low bands. Direct surf emitter bands get
+this frequency-dependent gain instead of a binary occlusion flag.
+
+### 3.4 HRTF / ITD / head shadow
+- **ITD** uses the Woodworth rigid-sphere formula with head radius 0.0875 m:
+  `ITD = (a/c)(θ + sin θ)` where θ is the lateral angle from the median plane
+  (0 front/back, ±π/2 side). At 90° this gives **0.656 ms**; front/back give 0.
+- **Head shadow / pinna** per ear/band: attenuation rises with frequency as
+  `4.7 dB · shadow · (f/4000)^0.65` plus a small rear-source pinna roll-off. At 90° the
+  far ear is ~3 dB down at 2 kHz, ~6 dB at 6 kHz (interpolating to ~4.7 dB at 4 kHz).
+- Direct emitters, reflection taps and underwater paths all use the same per-ear band
+  delays/gains.
+
+### 3.5 Reflection geometry: image source + 2-bounce ray tracing
+1. **Deterministic image-source taps** for each shoreline emitter:
+   - water mirror across `seaLevel` validated against terrain at the bounce point;
+   - ground mirror when local terrain is approximately planar, validated at the bounce
+     point, with Delany–Bazley ground reflection bands.
+2. **2-bounce reverse ray tracing**: 96 deterministic Fibonacci-sphere rays from the
+   listener, analytic ray–ellipsoid intersection for rock obstacles, terrain/water
+   marching for heightfield hits. At each first and second hit, next-event estimation
+   connects to shoreline emitters with visibility checks, reflection-band products,
+   air absorption, geometric spreading and HRTF. Taps are merged within 2.5 ms and capped
+   at 10 (weakest tap replaced); deterministic across runs.
+
+### 3.6 Multi-band late reverb (FDN)
+- 8-line Hadamard feedback delay network replicated across 4 bands (32 delay lines),
+  with per-band RT60:
+  `RT60_b = 13.8155 / [ c · (2·α_Np,b + (-ln<R_b²>)/d̄) ]`
+  where `R_b` is the ray-traced mean surface reflection magnitude per band, `d̄` the
+  mean ray free path and `α_Np = α_dB · ln(10)/20`. RT60/gains are smoothed over ~300 ms.
+- Early reflection taps are read from a 4-band fractional delay ring; wet gains per band
+  come from ray-traced late energy and are smoothed. FDN tail is mixed with per-band wet
+  gain.
+
+### 3.7 Doppler / listener motion
+`dopplerFrequencyRatio` applies `f_obs/f = 1/(1 - v_closing/c)` (clamped 0.85..1.18) to
+spatial surf emitter delay reads when the listener moves relative to an emitter, with the
+delay drift reset on each 4 Hz snapshot update and hidden by the 250 ms crossfade.
 
 ---
 
-## 5. Standalone test (`tools/audio/`)
+## 4. Underwater acoustics
 
-Build (Zig bundled C++, no Vulkan needed):
+- **Sound speed**: Mackenzie nine-term equation `underwaterSoundSpeed(T, S, D)`; at
+  20 °C / 35 PSU / 0 m gives **1521.5 m/s** (used for underwater propagation delays and
+  ITD scaling instead of 343 m/s).
+- **Boundaries**: pressure-release sea surface `R = -1`; sediment bottom reflection from
+  acoustic impedance `R_bottom = (Z_sed - Z_w)/(Z_sed + Z_w)` (~0.32 for 1800 kg/m³ /
+  1650 m/s sediment over water).
+- **Bubble-layer extinction**: `σ_ext(f) = 4π a² δ / [(1-(f/f0)²)² + (δ f/f0)²]`
+  per bubble (with δ = 1/Q), multiplied by number density from void fraction. Strongly
+  peaks at Minnaert resonance and attenuates HF across the water column.
+- **Air→water coupling**: surface emitters are received through a Snell cone factor,
+  +6 dB (2×) pressure doubling, and path extinction; a bottom-bounce image tap is added
+  per emitter.
+- **Realtime crossing**: `AudioParams.underwater` is smoothed over **~85 ms** (no click).
+  The underwater bus runs a depth/foam-controlled 4-pole TPT low-pass
+  (`~600·exp(-0.11·depth)/(1+0.75·foam)`, clamped 120–620 Hz), low rumble (85 Hz ×2),
+  and the filtered Minnaert bubble chorus. Underwater RT60 uses bottom/surface energy
+  and bubble extinction rather than air absorption.
+
+---
+
+## 5. Footsteps / rock impacts
+
+`FootstepContact` carries physical substrate/contact state (impact speed, effective mass,
+contact patch, d50, grain density, moisture, water depth, compaction, pan, rockiness).
+
+- **Granular contact** model unchanged in principle: grain band/rate/damping derived from
+  `v/d50`, capillary saturation damping, low porous body, and mass-displacement splash
+  with Froude scaling. Per-strike subtle deterministic jitter on d50 (±10%) and
+  compaction (±0.04) avoids machine-gun repetition.
+- **Rock / stone impacts** (`rockiness` 0..1): blends down granular sand components and
+  adds a sharp contact click (high-passed noise ~3.2 kHz, τ ~3 ms) plus 3 inharmonic
+  modal stone resonances (`f1`, 1.73·f1, 2.61·f1, 11–30 ms decays), scaled by kinetic
+  energy. `interactive.cpp` derives rockiness from terrain slope and intertidal boulder
+  footprints; cadence (cooldown 0.30–0.62 s) and trigger loudness (0.72) are unchanged.
+- `FootstepSurface` remains a thin convenience adapter mapping to physical moisture/water
+  depth; there are no named-preset DSP branches.
+
+---
+
+## 6. Game-thread integration (`src/app/interactive.cpp`)
+
+- Per-frame audio feed: wind speed/relative direction, swash stats (`SwashAudioStats` when
+  valid, otherwise the forcing proxy), camera underwater/depth, camera-local velocity,
+  master volume. Acoustic scene inputs also receive wave RMS height proxy
+  (`AcousticScene::waveRmsHeight`), wind speed, and foam proxy for rough-water reflection
+  and underwater bubble extinction.
+- Acoustic scene refresh at ~4 Hz: terrain heightfield callback, rock ellipsoid obstacles,
+  sea level/air temp/humidity, up to 6 shoreline surf emitters found by tide crossing scan
+  (open-water fallback of 3 broad offshore emitters). Because renderer readback is still
+  the forcing proxy in this wave, no GPU readback changes are required; the audio API and
+  `AcousticScene` callback path are unchanged and additive.
+- Footsteps trigger once per landing with physical contact state; cadence/loudness logic
+  untouched.
+
+---
+
+## 7. Performance
+
+- Offline single-core measurements on the reference machine (Zig `-O2`, 48 kHz stereo):
+  - calm/storm/footsteps: **~1.0–1.1 % of one core at realtime**;
+  - underwater (16-voice Minnaert pool): **~1.9 %**;
+  - spatial surf scene (3-6 emitters, 4-band propagation + FDN + 2-bounce snapshot
+    generation at 4 Hz): well under the 5 % budget. All heavy buffers are fixed-size and
+    allocation-free in `renderDSP`.
+- Propagation snapshot build runs synchronously on the caller/game thread at 4 Hz (no
+  worker thread needed in this wave); 96 rays × up to 2 bounces, 6 NEE sources, analytic
+  ellipsoid intersections. 250 ms snapshot crossfade hides the update cadence.
+- Memory: delay rings for spatial emitters (~3.1 MB), 4-band reflection ring (~1.0 MB),
+  multiband FDN (~0.5 MB), fixed voice pools, total Impl roughly 5–6 MB.
+
+---
+
+## 8. Standalone test (`tools/audio/`)
+
+Build with bundled Zig (no Vulkan needed):
 
 ```sh
 cd c++_build
-zig c++ -std=c++20 -O2 -fno-rtti -Wno-unused-function \
+ZIG="C:/Users/saket/AppData/Local/Microsoft/WinGet/Packages/zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe/zig-x86_64-windows-0.17.1/zig"
+"$ZIG" c++ -std=c++20 -O2 -fno-rtti -Wno-unused-function \
   -DWIN32_LEAN_AND_MEAN -DNOMINMAX -Isrc \
-  tools/audio/audio_test.cpp src/audio/audio.cpp \
+  tools/audio/audio_test.cpp src/audio/*.cpp \
   -o tools/audio/tideline_audio_test.exe -lole32
-./tools/audio/tideline_audio_test.exe            # offline render + numeric checks
-./tools/audio/tideline_audio_test.exe --live     # also runs 1.5 s WASAPI smoke test
+./tools/audio/tideline_audio_test.exe            # offline render + unit tests
+./tools/audio/tideline_audio_test.exe --live     # + 1.5 s WASAPI smoke
 ```
 
-Outputs (48 kHz stereo 16-bit PCM WAV, 10 s each) in `tools/audio/out/`:
-`calm_beach.wav`, `storm_surf_wind.wav`, `footsteps.wav`, `underwater.wav`.
+Offline tests render `calm_beach`, `storm_surf_wind`, `footsteps`, `underwater` WAVs and
+verify:
+- no NaN/Inf; peak ≤ 0.95; |DC| < 0.003; sensible RMS and band balance; storm > 2× calm;
+  underwater HF strongly attenuated and low/mid dominated; determinism bit-exact;
+- acoustics unit tests: ISO 9613-1 values at 4/8 kHz, Delany–Bazley reflection roll-off
+  and wetness, rough-water coherent loss, Maekawa diffraction values/frequency dependence,
+  HRTF ITD/ILD, Minnaert frequency/depth/Q, Mackenzie sound speed, pressure-release and
+  bottom impedance reflection, bubble resonance extinction peak, image-source plane,
+  synthetic flat-ground direct + ground-bounce tap, terrain-ridge occlusion diffraction,
+  water-bounce image tap, underwater snapshot speed/pressure/extinction/RT60;
+- live engine spatial surf scene smoke: 3 emitters, reflection taps, per-band RT60,
+  finite output, peak/RMS bounds.
 
-Verified numeric results from the committed run:
-
-| Scenario | Peak | RMS | Crest | \|DC\| (L/R) | Band energy low / mid / high |
-|---|---|---|---|---|---|
-| calm_beach | 0.4255 | 0.0327 | 13.0 | 1e-5 | 0.049 / 0.448 / 0.503 |
-| storm_surf_wind | 0.8669 | 0.1951 | 4.44 | 1.2e-4 | 0.209 / 0.436 / 0.355 |
-| footsteps | 0.8471 | 0.0423 | 20.0 | <1e-5 | 0.207 / 0.537 / 0.256 |
-| underwater | 0.4108 | 0.0679 | 6.05 | 1.1e-4 | 0.602 / 0.398 / 0.000 |
-
-Checks that pass for every file: no NaN/Inf; peak ≤ 0.95; |DC| < 0.003; non-silent with
-sensible RMS bounds; band-energy presence/balance; storm RMS > 2× calm RMS; underwater
-high-band fraction < 0.35× storm (actual ~0); two independent seeded renders are
-bit-identical. `--live` reports WASAPI status and exits 0 either way (on this machine it
-opened `WASAPI shared 48k stereo float32`, `deviceActive=1`).
+`--live` reports WASAPI status and exits 0 either way (device or silent fallback).
 
 ---
 
-## 6. Honest limitations
+## 9. Honest limitations
 
-- **Swash coupling is not wired yet.** `waveEnergy` / `shoreFlow` / `foam` need a small
-  GPU→CPU stats readback added to the renderer; until then the game would use the
-  forcing proxy in §4. No files outside the audio ownership scope were edited.
-- **Linux output is a stub.** It compiles and runs silently; ALSA playback is structured
-  but not implemented/linked.
-- **Device changes/reopen**: WASAPI failure or device invalidation drops to a silent
-  running loop; it does not hot-swap endpoints automatically. No exclusive-mode or
-  device-selection UI.
-- **Fixed 48 kHz synth**: if a driver rejects both 48 kHz float and 48 kHz PCM16 with
-  `AUTOCONVERTPCM`, the engine falls back to silence rather than resampling internally.
-- **Spatialization is limited** to stereo panning/balance (wind rightward component,
-  camera lateral motion, footstep pan). No HRTF, occlusion, distance attenuation, or
-  reverb/room acoustics; wind only uses the rightward component, not front/back spectral
-  filtering.
-- **Procedural sound character**: filtered-noise surf/wind and modal-sine bubbles are
-  synthetic approximations; they are deterministic and asset-free but will not match a
-  recorded library in detail. Footstep pool is 8 voices; extremely dense rapid triggers
-  steal quiet voices rather than allocating.
-- **Underwater** approximates muffle with a depth-driven 4-pole low-pass plus added
-  rumble/bubbles; surface-to-underwater transitions are smoothed over 160 ms and are not
-  a physical acoustic model.
-- **CPU measurement** is offline single-threaded synthesis on this machine; live WASAPI
-  adds OS audio-engine overhead not included in the 0.35–0.65 % figure. Live smoke was a
-  1.5 s check (1 footstep, no long-run soak or device-invalidation test).
-- Parameter fields are independent atomics, so a block may combine one field from a new
-  game frame with another from the previous frame; smoothing makes this inaudible, but
-  it is not a coherent frame-snapshot transaction.
-
-
----
-
-## 7. Physics-derived footsteps + spatial acoustic engine (live)
-
-- **Footsteps are no longer named-surface presets.** `FootstepContact` carries physical substrate/contact state (impact speed, effective mass, contact patch, grain diameter/density, moisture saturation, free-water depth, compaction, pan). `spawnFootstep()` derives one generic granular-contact voice from those quantities:
-  - grain band frequency/rate/damping from `v/d50` scaling, kinetic energy and capillary damping at higher saturation;
-  - low porous body from compacted substrate damping;
-  - free-water splash component from displaced water mass `rho*A*h`, impact energy, Froude scaling, shallow-film vs deep-water band sweep and duration.
-  - No sine/modal components in air footsteps or air foam; the previous high-Q tonal "ting" bubble pings were removed. Underwater bubbles remain lowered swept sine micro-bloops (Minnaert-like).
-  - Legacy `FootstepSurface` overload only maps to physical moisture/waterDepth states and uses the same model.
-- **Spatial acoustics (`updateAcousticScene`)**: the game thread supplies the real terrain height callback, rock-obstacle ellipsoids, sea level, air temp/humidity, listener pose and up to 6 shoreline surf emitters (~4 Hz). The module:
-  - ray-marches 128 Fibonacci-sphere rays against terrain/rock ellipsoids/water plane (one bounce) to find early reflection taps and diffuse energy;
-  - computes shoreline emitter direct delays, water/rock occlusion, spherical spreading, air-absorption low-pass, equal-power pan + interaural time difference (ITD);
-  - merges early reflection taps (up to 10) with per-tap delay/ITD/gain/low-pass and renders them through a delay buffer;
-  - feeds an 8-line Hadamard feedback delay network for the late diffuse tail with ray-traced RT60 and damping;
-  - spatializes the surf bus from the shoreline emitters (delayed, air-damped, panned).
-- Verified live: `surfSrc=6 taps=10 rt60=0.69s`, WASAPI shared 48 kHz stereo float32 active, 1280x720 60 fps.
+- **Solver readback still pending.** Renderer swash audio stats readback is owned by
+  another wave; the audio engine consumes `SwashAudioStats` when valid, else uses the
+  physical forcing proxy. Per-beam/foam-population bubble state from `foamTex` is not yet
+  consumed; underwater bubble triggers use local sea-state/foam approximations.
+- **Rock geometry** is still ellipsoids from `AcousticScene`, not canonical rock mesh/SDF
+  triangles; material callbacks are optional and currently inferred from slope/tide.
+- **Propagation thread**: snapshot synthesis is synchronous at 4 Hz (cheap enough);
+  no separate worker thread or quality tiers yet.
+- **Linux** remains a silent stub (ALSA-ready structure).
+- **Fixed 48 kHz** WASAPI format negotiation; no exclusive mode/hot-swap endpoints.
+- **Procedural synthesis** is deterministic filtered-noise/modal math, not a recorded
+  library; detailed spectral character will not match field recordings exactly.
