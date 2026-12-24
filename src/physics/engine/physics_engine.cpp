@@ -119,6 +119,20 @@ const FluidGrid2D* PhysicsEngine::fluidGrid(int index) const {
     return (index >= 0 && index < (int)fluids_.size()) ? &fluids_[(size_t)index] : nullptr;
 }
 
+int PhysicsEngine::addThermoGrid(int nx, int nz, double x0, double z0, double cell, const ThermoMaterial& mat,
+                                 double initialTempK) {
+    ThermoChemGrid2D g;
+    g.init(nx, nz, x0, z0, cell, mat, &chemistry, (int)chemistry.species.size(), initialTempK);
+    thermos_.push_back(std::move(g));
+    return (int)thermos_.size() - 1;
+}
+ThermoChemGrid2D* PhysicsEngine::thermoGrid(int index) {
+    return (index >= 0 && index < (int)thermos_.size()) ? &thermos_[(size_t)index] : nullptr;
+}
+const ThermoChemGrid2D* PhysicsEngine::thermoGrid(int index) const {
+    return (index >= 0 && index < (int)thermos_.size()) ? &thermos_[(size_t)index] : nullptr;
+}
+
 int PhysicsEngine::addField(const std::string& name, int nx, int ny, double x0, double y0, double cell, double initial) {
     ScalarField2D f;
     f.name = name; f.nx = std::max(1, nx); f.ny = std::max(1, ny);
@@ -293,6 +307,13 @@ void PhysicsEngine::stepOnce(double dt) {
     if(dt > 0.0) {
         for(auto& fg : fluids_) {
             if(fg.nx > 0 && fg.ny > 0) fg.step(dt, config.windVelocity, (double)tick_ * dt);
+        }
+        if(config.enableThermo) {
+            const FluidGrid2D* fptr = fluids_.empty() ? nullptr : &fluids_[0];
+            for(auto& tg : thermos_) {
+                if(tg.nx > 0 && tg.ny > 0)
+                    tg.step(dt, &chemistry, config.sunIrradianceWm2, config.ambientTempK, fptr, true, true);
+            }
         }
         computeForces(dt);
         integrate(dt);

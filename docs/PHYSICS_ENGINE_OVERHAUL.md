@@ -111,3 +111,21 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
   background reflectance; Beer-Lambert limit, conservative R+T=1, R+T+A=1 verified.
 - optics_test.cpp: 36 checks 0 FAIL (all wave/particle/media/RT values above).
 - Not yet wired into renderer; renderer optics remain legacy until integration.
+
+## Thermodynamics + chemistry + phase-change layer landed
+- src/physics/engine/thermo_chem.{h,cpp}: ChemistryRegistry with arbitrary species composition,
+  molar mass, formation enthalpy, cp, molar volume; balanced reactions (elemental/mass validation),
+  derived or explicit reaction enthalpy, Arrhenius kinetics; ThermoMaterial derived from substance
+  (Dulong-Petit solid cp, measured water/ice/quartz/air overrides, conductivity, emissivity,
+  melting/boiling points, latent fusion/vaporization, column thickness).
+- ThermoChemGrid2D: conserved enthalpy per area + mass; piecewise enthalpy->temperature with
+  latent-heat phase pinning (solid/liquid/vapor fractions), explicit 2D conduction substepped
+  for stability with insulated conservation, radiative exchange (solar absorptivity + Stefan-
+  Boltzmann to ambient), upwind fluid advection of energy and species, per-cell Arrhenius reaction
+  networks with mass conservation and heat release/absorption (-dH -> thermal).
+- PhysicsEngine owns thermo grids (addThermoGrid/thermoGrid), steps them after fluid substeps with
+  engine chemistry registry, fluid advection coupling, config sunIrradianceWm2/ambientTempK.
+- thermo_chem_test.cpp: water cp/Lf/Lv, latent heat melt/boil pinning, conduction energy drift 0,
+  radiative cooling/solar warming, Arrhenius temperature ratio match, exothermic heat release,
+  H2+0.5O2->H2O mass/element balance + derived -285.8 kJ/mol, species advection conservation
+  3.6e-16. 0 FAIL.

@@ -4,6 +4,7 @@
 #include "physics/universal.h"
 #include "physics/advanced.h"
 #include "physics/engine/fluid_grid.h"
+#include "physics/engine/thermo_chem.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -39,6 +40,9 @@ struct PhysicsConfig {
     bool enableRotation = true;
     double angularDamping = 0.02; // 1/s ambient rotational drag
     uint64_t rngSeed = 0x9E3779B97F4A7C15ULL;
+    double sunIrradianceWm2 = 0.0;
+    double ambientTempK = 288.15;
+    bool enableThermo = true;
 };
 
 struct BodySnapshot {
@@ -80,6 +84,7 @@ class PhysicsEngine {
 public:
     PhysicsConfig config;
     MaterialRegistry materials;
+    ChemistryRegistry chemistry;
 
     PhysicsEngine() = default;
     explicit PhysicsEngine(const PhysicsConfig& cfg) : config(cfg) {}
@@ -108,6 +113,12 @@ public:
     FluidGrid2D* fluidGrid(int index = 0);
     const FluidGrid2D* fluidGrid(int index = 0) const;
     int fluidGridCount() const { return (int)fluids_.size(); }
+    // ---- thermodynamics / chemistry fields owned by physics ----
+    int addThermoGrid(int nx, int nz, double x0, double z0, double cell, const ThermoMaterial& mat,
+                      double initialTempK = 288.15);
+    ThermoChemGrid2D* thermoGrid(int index = 0);
+    const ThermoChemGrid2D* thermoGrid(int index = 0) const;
+    int thermoGridCount() const { return (int)thermos_.size(); }
 
     // ---- scalar fields (physics-owned state; renderer samples snapshots) ----
     int addField(const std::string& name, int nx, int ny, double x0, double y0, double cell,
@@ -137,6 +148,7 @@ private:
     std::vector<GravSource> gravSources_;
     std::vector<ScalarField2D> fields_;
     std::vector<FluidGrid2D> fluids_;
+    std::vector<ThermoChemGrid2D> thermos_;
     double simTime_ = 0.0;
     double accumulator = 0.0;
     uint64_t tick_ = 0;
