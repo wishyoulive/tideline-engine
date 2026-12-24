@@ -87,20 +87,36 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 sunRad, float3 skyZen
     float up = dir.y;
     float baseY = u.p15.x;
     float topY = u.p15.y;
-    if (cover < 0.002 || up < 0.004 || topY <= baseY + 10.0) return float4(0.0, 0.0, 0.0, 0.0);
-    float camAlt = 4.0;
-    float t0 = max((baseY - camAlt) / up, 0.0);
-    float t1 = (topY - camAlt) / up;
+    if (cover < 0.002 || topY <= baseY + 10.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float3 camPos = u.camPosTime.xyz;
+    float camY = camPos.y;
     float maxT = 72000.0;
-    if (t0 > maxT) return float4(0.0, 0.0, 0.0, 0.0);
+    // Ray / finite cloud slab intersection from the actual world camera (allows flying above,
+    // below or directly through the cloud layer; works for descending and horizontal rays too).
+    float t0 = 0.0, t1 = 0.0;
+    if (abs(up) < 1e-4) {
+        if (camY < baseY || camY > topY) return float4(0.0, 0.0, 0.0, 0.0);
+        t0 = 0.0; t1 = maxT;
+    } else {
+        float ta = (baseY - camY) / up;
+        float tb = (topY - camY) / up;
+        t0 = max(min(ta, tb), 0.0);
+        t1 = max(ta, tb);
+        if (t1 <= t0 + 1.0 || t0 > maxT) return float4(0.0, 0.0, 0.0, 0.0);
+    }
     t1 = min(t1, maxT);
     // Cap grazing path length so horizon clouds fade into haze instead of stacking into a wall
-    t1 = min(t1, t0 + 7500.0);
+    t1 = min(t1, t0 + 7500.0 * max(0.35, abs(up) + 0.25));
     if (t1 <= t0 + 1.0) return float4(0.0, 0.0, 0.0, 0.0);
-    float horizonFade = smoothstep(0.012, 0.170, up);
+    bool camInsideSlab = (camY > baseY && camY < topY);
+    float horizonFade = camInsideSlab ? 1.0 : smoothstep(0.008, 0.120, abs(up));
 
-    // One weather modulation tap per ray to break up tiling and shape cloud banks.
-    float2 wuv = dir.xz * 0.85 + float2(-u.p15.z, -u.p15.w) * time * 0.00035;
+    // Weather map evaluated at the ray's mid-slab world position (world-anchored clouds that
+    // stay put as the camera moves / flies through them).
+    float midY = 0.5 * (baseY + topY);
+    float tW = (abs(up) > 1e-3) ? clamp((midY - camY) / up, 40.0, 60000.0) : 2500.0;
+    float2 wpos = camPos.xz + dir.xz * tW;
+    float2 wuv = wpos * 0.00024 + float2(-u.p15.z, -u.p15.w) * time * 0.00035;
     float weather = cloudNoiseTex.SampleLevel(sampClamp, frac(wuv), 0.0).g;
     float coverEff = saturate(cover * (0.72 + 0.62 * weather) + 0.030 * (weather - 0.5));
     if (coverEff < 0.004) return float4(0.0, 0.0, 0.0, 0.0);
@@ -125,7 +141,7 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 sunRad, float3 skyZen
     float T = 1.0;
 
     for (int i = 0; i < steps; i++) {
-        float3 pos = float3(0.0, camAlt, 0.0) + dir * t;
+        float3 pos = camPos + dir * t;
         float hNorm = saturate((pos.y - baseY) / (topY - baseY));
         float dens = cloudDensity(pos, hNorm, coverEff, weather, scale);
         if (dens > 0.002) {
@@ -178,7 +194,7 @@ float4 sky_fs_main(SkyVSOut i) : SV_Target {
     float cosS = dot(dir, sd);
     float cloudT = 1.0;
 
-    if (cloudCover > 0.002 && up > 0.010) {
+    if (cloudCover > 0.002) {
         float3 skyZen = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
         // hemisphere ambient: zenith + anti-solar horizon bounce, gives cool cloud shadows
             float3 skyAmbient = (skyZen * 2.6 + sampleSky(skyTex, sampSky, normalize(float3(-sd.x, 0.22, -sd.z))) * 0.95) * u.p16.w;

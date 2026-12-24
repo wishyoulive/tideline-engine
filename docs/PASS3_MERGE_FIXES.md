@@ -61,3 +61,16 @@ Foam visual realism pass (physics state kept):
   ambient toward luminance, boosted rough-slab sun component + small neutral fill, brighter wet
   sheen/sparkle -> foam reads cream/white with cool shadows.
 - Kept W3 population physics state/caps calibrated earlier so normal play doesn't saturate.
+
+Cloud 3D fly-through pass:
+- Sky raymarch now starts from the real world camera position u.camPosTime.xyz (was fixed at
+  origin/4 m) and uses a general ray/slab intersection for upward, horizontal and descending rays;
+  weather map is anchored at mid-slab world position, so clouds stay fixed in world space and
+  flying above/through the slab behaves correctly.
+- Added post-pass cloud interception (post bindings 5/6/7/8: cloudNoiseTex, cloudShapeTex,
+  sampNoise, skyTex): when camera is inside/above the slab, rays are sampled through the cloud
+  slab and composited in front of terrain/ocean; inside a dense local cloud cell the frame fades
+  to white/grey cloud whiteout. Ground cameras skip this pass (zero cost), sky shader still draws
+  clouds above horizon.
+- Cloud color neutralized toward white/grey instead of lavender overcast; opacity tuned so above-
+  deck view reveals ocean/terrain through breaks at default cloud cover.
