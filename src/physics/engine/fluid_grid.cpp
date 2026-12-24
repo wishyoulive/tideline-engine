@@ -50,6 +50,127 @@ double FluidGrid2D::maxWaveSpeed() const {
     return m;
 }
 
+static inline double smooth01(double a, double b, double x) {
+    double t = std::clamp((x - a) / std::max(b - a, 1e-12), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+void FluidGrid2D::injectFoam(int i, int j, double airThicknessM, double subFraction) {
+    if(i < 0 || j < 0 || i >= nx || j >= ny || airThicknessM <= 0.0) return;
+    size_t k = (size_t)j * nx + i;
+    double sf = subFraction >= 0.0 ? std::clamp(subFraction, 0.0, 1.0) : foamSubFrac;
+    double dFt = (1.0 - sf) * airThicknessM, dGb = sf * airThicknessM;
+    Ft[k] = std::min(foamFTMax, Ft[k] + dFt);
+    Gb[k] = std::min(foamGBMax, Gb[k] + dGb);
+    const double fourPi3 = 4.18879020478639;
+    Ns[k] += dFt / (fourPi3 * std::pow(foamAInjSurf, 3.0));
+    Nb[k] += dGb / (fourPi3 * std::pow(foamAInjSub, 3.0));
+    Ns[k] = std::min(foamNSMax, Ns[k]); Nb[k] = std::min(foamNSMax, Nb[k]);
+}
+double FluidGrid2D::foamSurfaceVolumeM3() const {
+    double v = 0.0; for(size_t k = 0; k < Ft.size(); k++) v += (std::max(0.0, Ft[k]) + std::max(0.0, Fr[k])) * area(); return v;
+}
+double FluidGrid2D::foamSubmergedVolumeM3() const {
+    double v = 0.0; for(double d : Gb) v += std::max(0.0, d) * area(); return v;
+}
+double FluidGrid2D::foamAirVolumeM3() const { return foamSurfaceVolumeM3() + foamSubmergedVolumeM3(); }
+double FluidGrid2D::foamMeanRadiusSurface() const {
+    double gas = 0.0, num = 0.0;
+    for(size_t k = 0; k < Ft.size(); k++) { gas += std::max(0.0, Ft[k] + Fr[k]); num += std::max(0.0, Ns[k]); }
+    if(gas <= 1e-14 || num <= 1e-6) return 0.0;
+    return std::cbrt(3.0 * gas / (4.0 * 3.14159265358979 * num));
+}
+double FluidGrid2D::foamMeanRadiusSubmerged() const {
+    double gas = 0.0, num = 0.0;
+    for(size_t k = 0; k < Gb.size(); k++) { gas += std::max(0.0, Gb[k]); num += std::max(0.0, Nb[k]); }
+    if(gas <= 1e-14 || num <= 1e-6) return 0.0;
+    return std::cbrt(3.0 * gas / (4.0 * 3.14159265358979 * num));
+}
+void FluidGrid2D::stepFoam(double dt) {
+    if(Ft.empty() || dt <= 0.0) return;
+    size_t n = (size_t)nx * (size_t)ny;
+    auto advect = [&](std::vector<double>& f) {
+        std::vector<double> out = f;
+        std::vector<double> fx((size_t)std::max(0, nx - 1) * ny, 0.0), fz((size_t)std::max(0, ny - 1) * nx, 0.0);
+        for(int j = 0; j < ny; j++) for(int i = 0; i < nx - 1; i++) {
+            size_t a = (size_t)j * nx + i, b = a + 1;
+            double hL = h[a], hR = h[b];
+            double uL = hL > 1e-7 ? qx[a] / hL : 0.0, uR = hR > 1e-7 ? qx[b] / hR : 0.0;
+            double uf = 0.5 * (uL + uR);
+            fx[(size_t)j * (nx - 1) + i] = uf * (uf >= 0.0 ? f[a] : f[b]);
+        }
+        for(int j = 0; j < ny - 1; j++) for(int i = 0; i < nx; i++) {
+            size_t a = (size_t)j * nx + i, b = a + (size_t)nx;
+            double hL = h[a], hU = h[b];
+            double vL = hL > 1e-7 ? qy[a] / hL : 0.0, vU = hU > 1e-7 ? qy[b] / hU : 0.0;
+            double vf = 0.5 * (vL + vU);
+            fz[(size_t)j * nx + i] = vf * (vf >= 0.0 ? f[a] : f[b]);
+        }
+        double invDx = 1.0 / cell;
+        for(int j = 0; j < ny; j++) for(int i = 0; i < nx; i++) {
+            size_t k = (size_t)j * nx + i;
+            double div = 0.0;
+            if(i > 0) div -= fx[(size_t)j * (nx - 1) + (i - 1)];
+            if(i < nx - 1) div += fx[(size_t)j * (nx - 1) + i];
+            if(j > 0) div -= fz[(size_t)(j - 1) * nx + i];
+            if(j < ny - 1) div += fz[(size_t)j * nx + i];
+            out[k] = std::max(0.0, f[k] - dt * invDx * div);
+        }
+        f.swap(out);
+    };
+    advect(Ft); advect(Fr); advect(Gb); advect(Nb); advect(Ns);
+    const double fourPi3 = 4.18879020478639;
+    const double PI = 3.14159265358979;
+    for(size_t k = 0; k < n; k++) {
+        double hh = std::max(0.0, h[k]);
+        double speed = hh > 1e-7 ? std::sqrt(qx[k]*qx[k] + qy[k]*qy[k]) / hh : 0.0;
+        double fr = speed / std::sqrt(gravity * std::max(hh, 1e-4));
+        double brk = smooth01(0.55, 1.10, fr);
+        if(foamSources && hh > 0.01 && brk > 0.0) {
+            double S_air = foamCBrk * brk * speed * (0.5 + 0.5 * smooth01(0.01, 0.2, hh));
+            double dFt = (1.0 - foamSubFrac) * S_air * dt;
+            double dGb = foamSubFrac * S_air * dt;
+            Ft[k] += dFt; Gb[k] += dGb;
+            Ns[k] += dFt / (fourPi3 * std::pow(foamAInjSurf, 3.0));
+            Nb[k] += dGb / (fourPi3 * std::pow(foamAInjSub, 3.0));
+        }
+        if(Gb[k] > 1e-14 && Nb[k] > 1e-9) {
+            double aB = std::clamp(std::cbrt(3.0 * Gb[k] / (4.0 * PI * Nb[k])), 5e-6, foamAMax);
+            double ur = std::min(2.18e6 * aB * aB, 0.35 * std::sqrt(aB / 0.002));
+            double rise = std::min(Gb[k], Gb[k] * ur / std::max(hh, 0.05) * dt);
+            double frac = rise / std::max(Gb[k], 1e-15);
+            Gb[k] -= rise; Nb[k] = std::max(0.0, Nb[k] * (1.0 - frac));
+            Ft[k] += rise; Ns[k] += rise / (fourPi3 * std::pow(aB, 3.0));
+        }
+        if(Gb[k] > 1e-14 && Nb[k] > 1e-9) {
+            double aB = std::clamp(std::cbrt(3.0 * Gb[k] / (4.0 * PI * Nb[k])), 5e-6, foamAMax);
+            double a2 = aB * aB - foamKEp * dt;
+            if(a2 <= 0.0 || std::sqrt(std::max(a2, 0.0)) < foamAMin) { Gb[k] = 0.0; Nb[k] = 0.0; }
+            else { double ratio = a2 / (aB * aB); Gb[k] *= ratio * std::sqrt(ratio); }
+        }
+        if(Ft[k] > 1e-14) {
+            double aS = std::clamp(Ns[k] > 1e-6 ? std::cbrt(3.0 * std::max(0.0, Ft[k] + Fr[k]) / (4.0 * PI * Ns[k])) : foamAInjSurf, 1e-4, foamAMax);
+            double kt = foamKThick * std::pow(aS / 1.0e-3, 0.3);
+            double dF = Ft[k] * (1.0 - std::exp(-kt * dt));
+            Ft[k] -= dF; Fr[k] += foamRaftYield * dF;
+            double surf = std::max(Ft[k] + Fr[k], 1e-15);
+            Ns[k] = std::max(0.0, Ns[k] * (1.0 - 0.85 * dF / surf));
+        }
+        if(Fr[k] > 1e-14) {
+            double dF = Fr[k] * (1.0 - std::exp(-foamKRaft * dt));
+            double surf = std::max(Ft[k] + Fr[k], 1e-15);
+            Fr[k] -= dF; Ns[k] = std::max(0.0, Ns[k] * (1.0 - dF / surf));
+        }
+        foamAge[k] = std::min(600.0, foamAge[k] + dt);
+        Ft[k] = std::clamp(Ft[k], 0.0, foamFTMax);
+        Fr[k] = std::clamp(Fr[k], 0.0, foamFRMax);
+        Gb[k] = std::clamp(Gb[k], 0.0, foamGBMax);
+        Ns[k] = std::clamp(Ns[k], 0.0, foamNSMax);
+        Nb[k] = std::clamp(Nb[k], 0.0, foamNSMax);
+        if(Gb[k] <= 1e-14) { Gb[k] = 0.0; Nb[k] = 0.0; }
+        foam[k] = std::clamp((Ft[k] + 0.5 * Fr[k]) / 0.010, 0.0, 1.0);
+    }
+}
+
 double FluidGrid2D::step(double dt, const double windVel[3], double frameTime) {
     if(nx <= 0 || ny <= 0 || dt <= 0.0) return 0.0;
     double cfl = 0.42 * cell / std::max(maxWaveSpeed(), 1e-6);
@@ -150,6 +271,7 @@ double FluidGrid2D::step(double dt, const double windVel[3], double frameTime) {
             h2[k] = hn; qx2[k] = qxn; qy2[k] = qyn;
         }
         h.swap(h2); qx.swap(qx2); qy.swap(qy2);
+        if(!Ft.empty()) stepFoam(dtSub);
         simTime += dtSub;
     }
     return dt;

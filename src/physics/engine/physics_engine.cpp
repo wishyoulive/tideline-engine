@@ -86,6 +86,7 @@ int PhysicsEngine::addFluidGrid(int nx, int nz, double x0, double z0, double cel
     g.x0 = x0; g.z0 = z0; g.cell = std::max(1e-6, cell); g.gravity = gravity;
     size_t n = (size_t)g.nx * (size_t)g.ny;
     g.bed.assign(n, 0.0); g.h.assign(n, 0.0); g.qx.assign(n, 0.0); g.qy.assign(n, 0.0); g.foam.assign(n, 0.0);
+    g.Ft.assign(n, 0.0); g.Fr.assign(n, 0.0); g.Gb.assign(n, 0.0); g.Nb.assign(n, 0.0); g.Ns.assign(n, 0.0); g.foamAge.assign(n, 0.0);
     fluids_.push_back(std::move(g));
     return (int)fluids_.size() - 1;
 }

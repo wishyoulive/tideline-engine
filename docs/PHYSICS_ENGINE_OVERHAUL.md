@@ -66,3 +66,15 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
   addFluidGrid/fluidGrid accessors; snapshots/fields remain read-only consumer API.
 - fluid_grid_test.cpp: lake-at-rest exact (maxq/maxdh=0), dam-break volume drift -3.9e-10 &
   spread & boundedness, wind momentum input, floating cork buoyancy > weight & rises. 0 FAIL.
+
+## Foam / bubble population physics landed (engine-owned fluid state)
+- FluidGrid2D now stores physical foam/bubble population per cell: Ft (thick whitecap air),
+  Fr (floating raft air), Gb (submerged bubble-column air), Nb/Ns (bubble number densities),
+  foamAge; SI units, + injectFoam, foamAirVolumeM3/Surface/Submerged, mean bubble radii,
+  stepFoam().
+- stepFoam: conservative upwind advection with fluid velocity (closed domain drift 0 in test),
+  breaking-wave air entrainment from Froude number, buoyant bubble rise Gb->Ft, Epstein-Plesset
+  dissolution, thick->raft bursting, raft decay, caps; sources toggle for tests/calm.
+- foam_population_test.cpp: breaking entrainment produces bounded foam (a_s ~0.4mm, a_b ~0.1mm),
+  foam decays after sources off, bubbles rise Gb->Ft, conservative advection drift 0. 0 FAIL.
+- Renderer/audio not yet reading new foam state; live W3 foam remains legacy until integration.

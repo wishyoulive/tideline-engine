@@ -22,7 +22,34 @@ struct FluidGrid2D {
     std::vector<double> h;           // water depth [m]
     std::vector<double> qx;          // x-momentum per width [m^2/s]
     std::vector<double> qy;          // z(y-axis in grid)-momentum per width [m^2/s]
-    std::vector<double> foam;        // scalar foam/air fraction field (0..1) for coupling tests
+    std::vector<double> foam;        // legacy scalar foam/air fraction field (0..1) for coupling tests
+    // Physical foam / bubble population state (per cell, SI):
+    //   Ft thick whitecap air thickness [m], Fr floating raft air thickness [m],
+    //   Gb submerged bubble-column air thickness [m], Nb submerged bubble number [1/m^2],
+    //   Ns surface bubble number [1/m^2], age [s].
+    std::vector<double> Ft, Fr, Gb, Nb, Ns, foamAge;
+    double foamCBrk = 0.00035;    // air entrainment length scale from breaking (m)
+    double foamKThick = 0.65;     // 1/s fresh thick-whitecap burst decay
+    double foamKRaft = 0.08;      // 1/s raft decay
+    double foamRaftYield = 0.02;  // fraction of burst thick foam -> persistent raft
+    double foamSubFrac = 0.35;    // fraction of entrained air injected as submerged bubbles
+    double foamAInjSub = 1.5e-4;  // m
+    double foamAInjSurf = 5.0e-4; // m
+    double foamKEp = 2.0e-12;     // m^2/s Epstein-Plesset dissolution coefficient
+    double foamAMin = 5.0e-6;     // m
+    double foamAMax = 4.0e-3;     // m
+    double foamFTMax = 0.004;     // m
+    double foamFRMax = 0.0002;    // m
+    double foamGBMax = 0.0002;    // m
+    double foamNSMax = 1.0e12;    // 1/m^2
+    bool foamSources = true;      // entrainment/breaking source toggle
+    void injectFoam(int i, int j, double airThicknessM, double subFraction = -1.0);
+    double foamAirVolumeM3() const;
+    double foamSurfaceVolumeM3() const;
+    double foamSubmergedVolumeM3() const;
+    double foamMeanRadiusSurface() const;
+    double foamMeanRadiusSubmerged() const;
+    void stepFoam(double dt);
     double simTime = 0.0;
 
     double area() const { return cell * cell; }

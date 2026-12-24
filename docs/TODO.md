@@ -5,6 +5,8 @@
 - New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
   spawn, solar-system gravity sources, mutual gravity, drag/buoyancy, universal pair kernels,
   tracked force comparison, snapshots, fields) + engine_core_test PASS.
+- DONE: engine-owned foam/bubble population state in FluidGrid2D (Ft/Fr/Gb/Nb/Ns/age, advection,
+  Froude entrainment, buoyant rise, Epstein-Plesset dissolution, burst/raft decay, caps; tests PASS).
 - DONE: physics-engine-owned FluidGrid2D conserved shallow-water field (Rusanov, CFL, walls,
   wind stress, Manning friction) + body water drag/buoyancy coupling; fluid_grid_test 0 FAIL.
 - NEXT: migrate live renderer/swash/shore/foam/audio state & pipelines into physics engine ownership;
