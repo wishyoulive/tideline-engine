@@ -198,7 +198,13 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
     // is a directional sky-radiance blend), and partial sun through foam uses the legacy
     // shadow-softening lerp(0.55,1,sh) so a broken/zero shadow term cannot blacken whitewater.
     float sunVis = lerp(0.55, 1.0, saturate(sh));
-    float3 L_irr = sunRad * ndl * sunVis / PI + skyAmb * 2.0;
+    // Whitewater is a rough highly-scattering slab: low-angle sunlight still reaches tilted
+    // bubble facets (no flat-plate cosine extinction), and sky ambient is partially neutralized
+    // so foam reads white/grey instead of sky-blue paint.
+    float ndlFoam = saturate(ndl * 1.5 + 0.22);
+    float skyLum = dot(skyAmb, float3(0.2126, 0.7152, 0.0722));
+    float3 skyNeut = lerp(skyAmb, float3(skyLum), 0.80);
+    float3 L_irr = sunRad * ndlFoam * sunVis * 1.15 / PI + skyNeut * 1.5;
     float tau_t = (1.5 * 0.65 / a_t + 0.55) * d_t_eff;
     float tau_r = (1.5 * 0.75 / a_r + 0.55) * d_r_eff;
     float sss_t = 0.25 * saturate(dot(-V, L) * 0.5 + 0.5) * exp(-0.4 * tau_t);
@@ -229,16 +235,16 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
 float3 applyBubbleColumn(float3 underwater, float3 bedLit, float3 trans, float3 L_inf,
                          float depth, float viewY, float2 bubbles) {
     if (!(bubbles.x > 1e-12) || !(bubbles.y > 1e-6) || !(depth > 0.0)) return underwater;
-    float sigma_b = 3.0 * bubbles.x * 2.0 / (4.0 * max(bubbles.y, 1e-5)); // [1/m]
-    float tau_b = (1.0 - 0.85) * sigma_b / max(viewY, 0.25);
-    tau_b = clamp(tau_b, 0.0, 12.0);
+    float sigma_b = 3.0 * bubbles.x * 2.0 / (4.0 * max(bubbles.y, 5e-5)); // [1/m]
+    float tau_b = 0.010 * sigma_b / max(viewY, 0.25);
+    tau_b = clamp(tau_b, 0.0, 2.0);
     float3 tau_a = -log(clamp(trans, float3(1e-6, 1e-6, 1e-6), float3(1.0, 1.0, 1.0)));
     float3 kappa = sqrt(tau_a * (tau_a + 2.0 * tau_b));
     float3 Rwb = tau_b / max(tau_a + tau_b + kappa + 1e-6, 1e-6);
     float3 Tbed = exp(-(tau_a + tau_b));
     // water-column in-scatter term keeps the legacy asymptotic radiance and adds bubble
     // backscatter (blue-weighted because water absorbs red first)
-    return Tbed * bedLit + L_inf * (1.0 - Tbed) + Rwb * L_inf * 0.35;
+    return Tbed * bedLit + L_inf * (1.0 - Tbed) + Rwb * L_inf * 0.12;
 }
 
 // ---------------------------------------------------------------- stranded dry foam crust
@@ -275,7 +281,7 @@ float3 applyStrandedFoam(float3 col, float2 p, float strand, float dx, float dz,
 //   Fr_oc ~ raftYieldOcc * Ft_oc * (1 - exp(-age_w/tau_r))
 FoamSample oceanWhitecapSample(float2 p, float t, float swell, float foamParam,
                                float breakSignal, float windSpeed, float depthGate,
-                               out float whiteCapOut) {
+                               out float whiteCapOut, float pixFoot) {
     FoamSample f = zeroFoamSample();
     whiteCapOut = 0.0;
     float U10 = max(windSpeed, 0.0);
@@ -314,8 +320,12 @@ FoamSample oceanWhitecapSample(float2 p, float t, float swell, float foamParam,
     float cell = hash31(float3(floor(along / 0.8), 0.37, floor(across / 0.4)), 772u);
     float pw = min(0.01, min(patchFrac, 1.0 - patchFrac) * 0.25 + 1e-6);
     float patch = smoothstep(1.0 - patchFrac - pw, 1.0 - patchFrac + pw, cell);
+    // Sub-pixel hash cells alias into stipple/dots at distance: blend toward mean coverage.
+    float aaPatch = saturate(pixFoot / 0.55);
+    patch = lerp(patch, patchFrac, aaPatch);
     if (patch <= 1e-4) return f;
     float detail = 0.70 + 0.45 * foamNoise3D(Xg / 3.2, 773u);
+    detail = lerp(detail, 0.925, saturate(pixFoot / 0.8));
     float amp = 0.90 + 0.10 * saturate(breakSignal);
 
     float Ft = 0.015 * patch * amp * depthGate * fresh * detail;

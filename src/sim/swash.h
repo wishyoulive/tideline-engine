@@ -129,12 +129,12 @@ struct SwashParams {
     float shoreShieldsCrit = 0.04f; // canonical Exner mobilization threshold (independent of legacy solver)
     // ---- w3 foam population parameters (swash.foam.*) ----
     float foamPopulation = 1.0f;  // 1 = population solver (default), 0 = legacy scalar F
-    float foamKThick0 = 0.55f;
-    float foamKRaft = 0.06f;
-    float foamRaftYield = 0.06f;
+    float foamKThick0 = 0.8f;
+    float foamKRaft = 0.12f;
+    float foamRaftYield = 0.012f;
     float foamSubFrac = 0.35f;
-    float foamCBrk = 0.060f;
-    float foamCTke = 0.006f;
+    float foamCBrk = 0.0009f;
+    float foamCTke = 0.00015f;
     float foamAInjSub = 1.5e-4f;
     float foamAInjSurf = 5.0e-4f;
     float foamKEp = 2.0e-12f;
@@ -149,9 +149,9 @@ struct SwashParams {
     float foamKStrandMul = 0.5f;
     float foamStrandScale = 0.02f;
     float foamAgeMax = 600.0f;
-    float foamFtMax = 0.08f;
-    float foamFrMax = 0.03f;
-    float foamGbMax = 0.05f;
+    float foamFtMax = 0.003f;
+    float foamFrMax = 0.00012f;
+    float foamGbMax = 0.0002f;
     float foamNsMax = 1.0e12f;
     float foamCWind = 0.25f;
     float foamCRock = 0.0f;

@@ -248,7 +248,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         FoamSample foamFar = zeroFoamSample();
         if (simW < 0.999) {
             foamFar = oceanWhitecapSample(p, t, swell, foamParam, breakSignal,
-                                          u.p1.w, depthGate, whiteCapFar);
+                                          u.p1.w, depthGate, whiteCapFar, pixFoot);
             foamDerive(foamFar);
         }
         foamBlend = blendFoamSamples(foamFar, foamSim, simW);
