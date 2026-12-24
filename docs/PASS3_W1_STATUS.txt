@@ -1,0 +1,211 @@
+TIDELINE ENGINE — PASS 3 W1 (OPTICS + REFLECTIONS + WIND->WAVE) FINAL STATUS
+================================================================================
+Date: 2026-12-24
+Worktree: C:/Users/saket/OneDrive/Documents/AIAAAgame/Real Life Engine/c++_build
+Commit baseline: 46cce93 (all changes left uncommitted in main for orchestrator review)
+Scratch artifacts: shots/w1/** (shots/w1/final/** = final verification set, not deliverables)
+
+1. W1 FILES CHANGED
+-------------------
+- shaders/common.slang        (FrameUB 58 float4 slots + WaveUB, sample helpers, skyIrradiance,
+                               reflWorldToClip, waveDispersionShoal/oceanWaveField, two-stream
+                               water constants, waterBodyRadiance, shadeWaterSurface optics/
+                               Fresnel/projective reflection/GGX glint, underwater fog,
+                               swashDebugView unchanged interface)
+- shaders/ocean.slang         (WaveUB-driven FS waves with per-comp footprint AA and short-wave
+                               skip, wind-driven whitecaps continuous across swash boundary,
+                               skyIrradiance/1-pi Lambert bed/caustics, glint alpha, underwater
+                               Snell-window blue blend + desaturated sun disc, no lime clipping)
+- shaders/sky.slang           (sun disc 11x -> 6x, reduced tight/wide aureole; clouds unchanged)
+- shaders/sky_gen.slang       (10-band CIE-1931 CMF-integrated sRGB tables, physical Rayleigh/
+                               Mie/ozone, calibrated multiple scattering, SKY_S24 quadrature table,
+                               u^3.5 via u^3*sqrt, single 10-band loops, no lightColumns pow)
+- shaders/swash_sim.slang     (binding 8 WaveUB 368 B; ghost boundary + local dispersion/shoal
+                               rewritten to shared WaveUB math; solver/foam/sediment untouched)
+- src/render/renderer.cpp     (UboData 58 slots, WaveUB CPU JONSWAP field generator/writer,
+                               waveDispersionShoalCpu/evalWaveHeightCpu mirror, sunTransmittanceCpu
+                               10-band, reflection pass sky+terrain+rocks (particles dropped),
+                               submerged-geometry clip D=0.25, UBO/descriptor setup, swash refresh)
+- src/render/renderer.h       (UboData 58x4, WaveUboData 23x4, waveUbo buffer, waveField() accessor)
+- src/main.cpp                (wind.fetch default 15000 m range 50..200000; legacy swash.inflow.*
+                               descriptions marked ignored; sun.intensity default 4.0 -> 6.0)
+
+No temporary profiling hooks remain (verified grep for prof/timing/chrono/early-out in W1 files).
+NOT touched by W1: terrain/rock/particles/bloom/post shaders, src/audio/**, src/world/**,
+tests/**, build.py, docs/AUDIO.md, docs/SWASH_*.md. Note main worktree also contains uncommitted
+non-W1 changes (audio/acoustics/interactive/docs) that were left untouched; current build links
+cleanly with them.
+
+2. FINAL IMPLEMENTED LIST
+-------------------------
+2.1 Sky / radiometry
+- 10 spectral bands 400..760 nm (centres 415..732.5 nm), CIE-1931 2-deg CMF-integrated sRGB
+  weights per-channel energy-normalised (sum=1). Same tables in sky_gen.slang and
+  Renderer::sunTransmittanceCpu (4 m start altitude, RGB clamped >= 0).
+- Rayleigh beta550=1.355e-5*(550/lam)^4, aerosol beta550=2.12e-5*(550/lam)^1.3 (tau_M550=0.04 at
+  haze=0.55, 1.06 factor), ozone Chappuis tent layer 10..36 km peak 23 km.
+- Multiple scattering: horizon warm power-1 / overhead Rayleigh-blue power-2 blend; final
+  constants (1.65e-7/8.943e-7 Rayleigh, 0.0099/0.02475 Mie) calibrated to E_diff/E_dir(G)=0.171
+  at 45 deg (verified 0.1714 with exact 64x32 hemisphere integration).
+- 5-tap skyIrradiance(): zenith + 4 taps at 27.5 deg elevation ring rotated 15 deg off solar
+  azimuth, weights 1.1715 zenith + 0.4900*sum4. skyAmbientUp() = skyIrradiance()/PI.
+- Sun disc 6x transmitted sun radiance; tight/wide glare reduced; SKY_SCALE=1.0; sunLightRadiance
+  unmultiplied (ocean x2.95 removed).
+- sky_gen perf cleanup: quadrature fractions in SKY_S24[17] table (no pow per step), lightColumns
+  u^3.5 = u^3*sqrt(u), single 10-band loop per step, water-vapour accumulation removed.
+
+2.2 Water optics / shading (common.slang shadeWaterSurface)
+- Two-stream coastal water (clarity 0.35 defaults):
+  WATER_ABS=(0.3772306,0.104,0.0682777), WATER_BB=(0.0045474,0.0058,0.0076644),
+  WATER_OPT_C/SIGMA=(0.381778,0.1098,0.0759421), WATER_KD=(0.3931466,0.1243,0.095103),
+  WATER_RRS=(0.0013102,0.0058106,0.0111016), f/Q=0.11.
+- Exact dielectric Fresnel n=1.333; Snell-refracted bed path: trans=exp(-(Kd*depth+c*pathLen)),
+  pathLen=depth/max(-Vw.y,0.20); L_inf=Ed*WATER_RRS, Ed=sunRad*max(L.y,0)*sh + E_sky*0.92.
+- Underwater body radiance: same RRS with UW_READ_GAIN=12.0 (current code; earlier note said 8.0)
+  and 0.45+1.15*up^2 directional factor. Underwater Snell-window sky blended 55% toward pale blue
+  luminance, solar disc 1.8x with tight halo, caustic/rim glow uses blue-teal water radiance instead
+  of raw sunset sun tint (lime/yellow-green blobs removed; uw shot has 0% green dominance).
+- Glint: single GGX with alpha=clamp(sigmaUnresolved*clamp(roughness/0.09,0.3,4),0.02,0.65);
+  removed x5.5/pow(1800)/hash sparkle and old rough fudge. No clipped whites in final shots.
+- Reflection: projective wave-plane intersection q=wp+R*(seaLevel-wp.y)/max(R.y,0.02), projected
+  through reflected VP rows (FrameUB slots 31-34); 6-tap roughness disk with radius from
+  sigmaUnresolved/roughness/distance, uv=ndc*0.5+0.5, analytic sky fallback; planarStrength blend.
+- Foam block inside shadeWaterSurface intact (w3-owned), now fed calibrated sunRad and E_sky/PI.
+
+2.3 Reflections pass (renderer.cpp)
+- Reflection pass renders sky (per-pixel clouds) + terrain + rocks; particles omitted (960k vertex
+  invocations saved). debug.view==7 still sky-only.
+- Submerged mirrored geometry clip via clipRefl z shift clipD=0.25
+  (clipRefl[2][1]-=0.25; clipRefl[2][3]+=0.25*seaLevel), x/y/w rows exact for projective lookup.
+
+2.4 Wind->wave coupling & wash math
+- CPU WaveField (Renderer::refreshWaveField, cached by wind.speed/angle/fetch/swell/choppiness/
+  foam/gravity key) written to FrameUB slots 35..57 and waveUbo (swash binding 8, 368 B), refreshed
+  in initSwash, stepSwash, updateUboBuffers (interactive param edits covered).
+- JONSWAP wind-sea: alpha=0.076*x^-0.22, fp=3.5*(g/U)*x^-0.33 (clamp 0.03..2), gamma=3.3,
+  sigma=0.07/0.09, F_eff=50+fetch*max(cos(wind.angle),0)^2; 7 bins r={0.55..2.90}, integrated and
+  scaled to exact m0; spreads {-0.55,0.42,-0.28,0.50,-0.40,0.30,-0.16} rad + phases; 2 swell comps
+  L=132/84 m, A=0.13/0.08*swell. L>=6 m displaced+normal (flag 2); L<6 m normal-only (flag 4,
+  AA-filtered, no height/CPU/swash contribution).
+- Optimised local wave math (mirrored verbatim in common.slang waveDispersionShoal, swash_sim.slang
+  swWaveDispersionShoal, Renderer::waveDispersionShoalCpu):
+  deep-water fast path k0*h>=4.5 -> k=k0, Ks=1; single-tanh dispersion approximation
+  corr=1+t0*(1-t0)*(0.14227804+0.13773981*t0), kl=k0*corr/sqrt(t0); algebraic shoal factor via
+  sinh(2kh)=2t/(1-t^2): Ks=(1+kh*(1/t-t))^-0.5 * t^-0.25 clamped 0.45..4.0; breaker cap total
+  amplitude <=0.78*max(depth,0.05). Phase ph=omega*t-k*(dir.x*x+dir.y*(z+72))+phase, Z0=-72.
+  Verified numerically: max dispersion rel error 0.561% at L=11 m, h=2.72 m; shoal max rel error
+  0.0932% over L=0.3..300 m, h=0.02..6 m vs exact tanh/sinh form.
+- Ocean VS/FS, swash ghost forcing and CPU evalWaveHeightCpu read same WaveUB comps, fade, chop,
+  cap and boundary plane. CPU mirror Hs: U=4.5: 0.553 m, U=5: 0.576, U=10: 0.831, U=25: 1.677.
+- Cox-Munk mss=clamp(0.003+0.00512U,0.003..0.35), whitecap W=min(3.84e-6*U^3.41*ocean.foam,1),
+  uStar=sqrt(0.0012*C_D)*U, C_D=(0.8+0.065U)*1e-3. ocean.roughness -> glint/reflection blur,
+  ocean.choppiness -> crest sharpening, ocean.swell -> swell comps, ocean.foam -> whitecaps.
+- Whitecaps: noise/lace block skipped when windW<=0.003 (low wind); analytic wave slope + whitecap
+  computed across whole ocean including swash domain, foamCoverage=max(whiteCap, simFoamOpacity*simW),
+  far AA exp(-dist*0.020) and /(1+dist*0.012) (no cutoff at domain boundary). Foam still depth-faded.
+- Legacy swash.inflow.amp/period/amp2/period2/phase/angle parsed for UI compatibility but ignored
+  by ghost forcing (inflow.mean retained as boundary mean offset; boundary now wind/sea driven).
+
+3. VERIFICATION RESULTS (this finish session, 2026-12-24)
+--------------------------------------------------------
+3.1 Build
+- Clean rebuild `python build.py --clean`: all 20 shader entries compiled, all C++ units compiled,
+  linked build/tideline.exe 2.55 MB, exit 0, no warnings/errors.
+- Incremental `python build.py` before clean build also linked cleanly.
+- Post-clean smoke run (64x36 bowl) executed normally.
+
+3.2 Selftest (interactive real window, 1600x900)
+- `build/tideline.exe --selftest shots/selftest`: 31 PASS, 0 FAIL (OK).
+- 260 frames, 248 presented, 0 present errors, 0 out-of-date, avg 30.98 ms (32.3 fps), 4 shots,
+  wall 12.19 s, fatal=0. Report: shots/selftest/selftest_report.txt.
+- Covers swapchain/device/resize/minimize-restore/F1 settings tabs/walk+footprints/console
+  set/get/cam/FPS/quit/screenshots/mouse capture. Note avg includes startup/resizes/shots, not
+  steady-state benchmark.
+
+3.3 Final 1600x900 shots (shots/w1/final/)
+- p1.png   meanRGB (0.542,0.393,0.127), white(minRGB>0.99)=0.000%, lum p99=0.803 max=0.917
+- p3.png   meanRGB (0.439,0.303,0.090), white=0.000%, lum p99=0.774 max=0.900
+- p4.png   meanRGB (0.553,0.442,0.114), white=0.000%, lum p99=0.816 max=0.906
+- user.png (preset1, cam -37.6 9.9 -15.0 28.1 -26.7) meanRGB (0.171,0.160,0.106), p99=0.761
+- w5.png   (same cam, wind.speed 5) meanRGB (0.171,0.160,0.106), p99=0.761; diff vs default
+  user(4.5): mean_abs=0.0158, 22.7% px >0.01 (subtle amplitude/normal shift)
+- w25.png  (same cam, wind.speed 25) meanRGB (0.255,0.245,0.204), p99=0.759; w5-vs-w25:
+  mean_abs=0.1197, 48.0% px >0.03, 38.6% px >0.08 (strong wave/foam response)
+- uw.png   (cam 0 -1.5 -20 0 8) meanRGB (0.008,0.087,0.188), white=0.000%, p99=0.348 max=0.791,
+  green-dominant pixels 0.00% (Snell window blue/cyan, no lime/yellow clipping)
+- p1_refl.png (800x450 --dump-refl): meanRGB (0.532,0.392,0.124), stdRGB (0.121,0.098,0.079),
+  shows sky gradient, horizon clouds, above-water terrain and rocks (no mirrored seabed plane).
+- Reflection alignment: landmark.png / refl_dump.png show boulders with reflections directly
+  beneath them plus hills/clouds mirrored in water; p1/p3 water shows sky/cloud/rock reflection.
+- Whitecap continuity: w25_boundary.png / w25_high.png rendered by prior pass show foam field
+  continuous across swash domain edge (no cutoff band); density at U=25 is heavy/storm-like (see
+  known issues).
+
+3.4 Frame times (THERMALLY THROTTLED — relative only)
+- RTX 2050 observed 83-90 C throughout; idle 0% util still 84-90 C, nvidia-smi clocks 210-1155 MHz
+  vs max 2100 (P0 but thermally capped); no stray tideline/wt processes running.
+- Headless 1600x900 single-frame times (include one-time sky LUT gen + shadow pass, noisy):
+  p1 177.8 ms, p3 80.5 ms, p4 66.9 ms, user 72.9 ms, w5 154.8 ms, w25 93.9 ms, uw 59.6 ms.
+- 64x36 swash dump runs: 29.5-38.5 ms. Selftest interactive avg 31.0 ms (32 fps) at 1600x900.
+- Because of thermal state absolute times are not a valid regression baseline; re-measure on a cool
+  GPU before making perf calls. Previous 210 MHz/90 C contention condition persists.
+
+3.5 Swash conservation / determinism spot checks (64x36 shots, swash grid 1024x640, warmup 60)
+- open beach wind 5:  drift -0.25371%, foam 0.6741, stranded 0.0000, max_speed 0.430 m/s,
+  wet_cells 299244, hash f5236f07df442ea2 (init volume 61671.61510 m3, no blow-up)
+- open beach wind 25: drift +0.04841%, foam 7.6398, stranded 0.0000, max_speed 1.391 m/s,
+  wet_cells 299284, hash 99fd4becf3c789d9 (no blow-up)
+- repeat wind 5: identical stats/hash f5236f07df442ea2; byte-identical dump PNGs
+  (depth sha256 44fb5f55..., foam sha256 61d094fa...)
+- closed bowl (wind.speed 0, ocean.swell 0, infiltration/evap/drainage 0, warmup 300):
+  drift 0.00000%, foam 0.0000, max_speed 0.001 m/s, wet_cells 299241, hash 39b67b0b102a9aef
+- Seam: CPU/shader/swash helper formulas identical (verified source-level and numerically for
+  dispersion/shoal); boundary plane Z0=-72 cancels the z phase term in swash ghost. No separate
+  runtime cross-probe was added.
+
+3.6 Sky calibration numerical check (current shader constants, clear-sky Python port)
+- E_diff/E_dir(G) at 45 deg = 0.1714 (matches 0.171 target).
+- 5-tap estimator vs exact hemisphere integration over sun elevations 1.5..70 deg (RGB):
+  RMS 5.60%, max 12.44% (red at 60 deg); errors at 45 deg [-7.2,-4.3,+0.6]%. Slightly worse than
+  the 4.2%/comment ~4%-7% claim; acceptable estimator but note discrepancy (see known issues).
+
+4. KNOWN ISSUES
+---------------
+- Performance not verifiable in this session due to persistent ~90 C thermal throttling. Fixed
+  costs remain: sky_gen 10 bands x 16 steps x lightColumns(8) on sky dirty; single-frame headless
+  includes sky LUT generation. Re-benchmark on cooled GPU (800/1280/1600 sweep) before merge signoff.
+- Wind 25 whitecap field reads very dense (broad white foam patches covering ~40-50% of close water
+  view rather than sparse 22.5% streaks); visually storm-like but possibly over-covered. Continuous
+  at swash boundary (no seam line), but if reviewer wants sparser coverage tune ocean.slang wc
+  threshold/scale (not changed in this cleanup pass to preserve landed behavior).
+- 5-tap sky estimator measured 5.6% RMS / 12.4% max red at 60 deg vs comment "~4% RMS max ~7%" and
+  prior 4.2% report; comment may be updated during merge.
+- p4 dune/grass reads yellow-olive due to terrain.slang lighting (x3.10/old ambient gains outside
+  W1 ownership); horizon still golden/yellow under fixed post ACES + 1.20 saturation; surface L_inf
+  deep water dark at sunset (no auto-exposure).
+- Underwater column still dark (mean B 0.188) though Snell window/caustic tint are now cyan-blue
+  with no lime/yellow clipping. Ocean normals still somewhat regular/corrugated at grazing angles.
+- Glint not exhaustively validated at low sun toward camera; all final shots have 0% clipped white
+  and lum p99<=0.816/max<=0.917.
+- Reflection clip D=0.25 may still show very shallow (<~0.4 m) submerged terrain near shore (no
+  oblique projection implemented); p1_refl lower region shows mirrored above-water terrain.
+- Legacy swash.inflow.amp/period/amp2/period2/phase/angle are ignored by ghost forcing; console/UI
+  edits no longer change boundary amplitude (use wind.speed/wind.fetch/wind.angle/ocean.swell).
+- WaveField lives in renderer.h/.cpp (no src/render/wave_field.h/.cpp); `surfaceApproxCpu` removed,
+  replaced by `Renderer::evalWaveHeightCpu` and `Renderer::waveField()` accessor. Any audio/test
+  consumer needing the old separate header/symbol requires a thin wrapper.
+- tests/run_swash_tests.py is stale for W1: T0 asserts kernel bindings == [0..5] (swash now also
+  has binding 8 WaveUB) and T3 lake-at-rest exec uses swash.inflow.amp 0 (ignored; use
+  wind.speed 0/ocean.swell 0). docs/SWASH_SIM.md / SWASH_TESTS.md not updated by W1.
+
+5. MERGE NOTES
+--------------
+- Leave all changes uncommitted in main for orchestrator commit after merge/review; do not touch
+  ../wt_rocks, ../wt_foam, ../wt_world.
+- UBO/descriptor contract is in sync: FrameUB 58 float4 (27 original + p13..p16/reflection VP rows/
+  embedded WaveUB at slots 35..57), WaveUB 368 B duplicated in swash_sim binding 8, swashLayout
+  includes binding 8 uniform buffer, waveUbo created/destroyed/written on param refresh.
+- Other uncommitted main-worktree changes (audio/acoustics/interactive/docs) belong to other work;
+  W1 did not modify or revert them.
+- Update tests + SWASH docs for WaveUB/wind forcing; consider reconciling skyIrradiance comment;
+  scratch shots/w1/** can be deleted or kept for review evidence (final set under shots/w1/final).

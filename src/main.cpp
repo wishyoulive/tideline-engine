@@ -16,7 +16,7 @@ static void defineParams(){
     auto& P = Params::I();
     P.define("sun.elevation", 4.0, "deg", "Sun elevation above the horizon (0 = horizon)", -10.0, 90.0);
     P.define("sun.azimuth", -9.0, "deg", "Sun azimuth (0 = toward -Z ocean, positive toward +X)", -180.0, 180.0);
-    P.define("sun.intensity", 4.0, "1", "Top-of-atmosphere solar radiance scale; atmosphere extinction reddens it physically", 0.0, 100.0);
+    P.define("sun.intensity", 6.0, "1", "Top-of-atmosphere solar radiance scale; atmosphere extinction reddens it physically", 0.0, 100.0);
     P.define("sun.color.r", 1.0, "1", "Solar spectrum tint red (top of atmosphere; default white)", 0.0, 4.0);
     P.define("sun.color.g", 1.0, "1", "Solar spectrum tint green (top of atmosphere; default white)", 0.0, 4.0);
     P.define("sun.color.b", 1.0, "1", "Solar spectrum tint blue (top of atmosphere; default white)", 0.0, 4.0);
@@ -30,6 +30,7 @@ static void defineParams(){
     P.define("sand.wetness", 1.0, "1", "Wet-sand and swash film strength", 0.0, 2.0);
     P.define("sand.ripples", 1.0, "1", "Sand ripple strength (planned hook to shader)", 0.0, 2.0);
     P.define("wind.speed", 4.5, "m/s", "Wind speed driving waves, dust, spray and vegetation", 0.0, 80.0);
+    P.define("wind.fetch", 15000.0, "m", "Wind fetch for the JONSWAP wind-sea spectrum (onshore component scales it)", 50.0, 200000.0);
     P.define("post.exposure", 1.0, "1", "Manual exposure multiplier", 0.05, 10.0);
     P.define("post.bloom", 0.65, "1", "Bloom strength", 0.0, 3.0);
     P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);
@@ -58,12 +59,12 @@ static void defineParams(){
     P.define("swash.foamMinDepth", 0.02, "m", "Water depth below which foam strands onto the bed", 0.0, 1.0);
     P.define("swash.foamMax", 1.0, "1", "Maximum foam concentration cap", 0.0, 10.0);
     P.define("swash.inflow.mean", 0.0, "m", "Seaward boundary mean water-level offset", -5.0, 5.0);
-    P.define("swash.inflow.amp", 0.235, "m", "Primary swell boundary amplitude", 0.0, 5.0);
-    P.define("swash.inflow.period", 9.0, "s", "Primary swell period", 0.5, 60.0);
-    P.define("swash.inflow.amp2", 0.12, "m", "Secondary swell boundary amplitude", 0.0, 5.0);
-    P.define("swash.inflow.period2", 5.5, "s", "Secondary swell period", 0.5, 60.0);
-    P.define("swash.inflow.phase", 0.0, "rad", "Secondary swell phase offset", -100.0, 100.0);
-    P.define("swash.inflow.angle", 0.0, "rad", "Inflow wave/flow direction relative to +z (0 = shoreward)", -3.14159265, 3.14159265);
+    P.define("swash.inflow.amp", 0.235, "m", "Legacy swell amplitude (boundary forcing now driven by wind.speed/fetch/angle + ocean.swell)", 0.0, 5.0);
+    P.define("swash.inflow.period", 9.0, "s", "Legacy primary swell period (superseded by wind-sea JONSWAP spectrum)", 0.5, 60.0);
+    P.define("swash.inflow.amp2", 0.12, "m", "Legacy secondary swell amplitude (superseded by shared WaveUB spectrum)", 0.0, 5.0);
+    P.define("swash.inflow.period2", 5.5, "s", "Legacy secondary swell period (unused)", 0.5, 60.0);
+    P.define("swash.inflow.phase", 0.0, "rad", "Legacy secondary swell phase offset (unused)", -100.0, 100.0);
+    P.define("swash.inflow.angle", 0.0, "rad", "Legacy inflow angle (superseded by wind.angle)", -3.14159265, 3.14159265);
     P.define("swash.sediment.erode", 0.02, "1", "Sediment resuspension scale from bed shear", 0.0, 10.0);
     P.define("swash.sediment.deposit", 0.02, "1", "Sediment deposition/settling scale", 0.0, 10.0);
     P.define("swash.minDepth", 1e-4, "m", "Dry tolerance / minimum water depth [m]", 0.0, 0.1);

@@ -14,7 +14,8 @@ namespace tl {
 enum {
     U_CLIP0=0, U_CLIP1, U_CLIP2, U_CLIP3, U_CAMPOS, U_CAMRIGHT, U_CAMUP, U_CAMFWD,
     U_SUNDIR, U_SUNCOLOR, U_SUNVP0, U_SUNVP1, U_SUNVP2, U_SUNVP3,
-    U_P0, U_P1, U_P2, U_P3, U_P4, U_P5, U_P6, U_P7, U_P8, U_P9, U_P10, U_P11, U_P12
+    U_P0, U_P1, U_P2, U_P3, U_P4, U_P5, U_P6, U_P7, U_P8, U_P9, U_P10, U_P11, U_P12,
+    U_P13, U_P14, U_P15, U_P16, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE
 };
 static inline void set4(UboData& d, int idx, float x, float y, float z, float w){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=w; }
 static inline void setRows(UboData& d, int base, const float rows[4][4]){
@@ -210,7 +211,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
+        .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT).b);
 
     scenePipeLayout = g.createPipeLayout({sceneLayout});
     simPipeLayout = g.createPipeLayout({simLayout});
@@ -235,6 +237,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         if(swashUboStride < sizeof(SwashUB)) swashUboStride = (uint32_t)sizeof(SwashUB);
         uboSwash = g.createBuffer((VkDeviceSize)swashUboStride * (VkDeviceSize)SWASH_SUB_MAX, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
     }
+    waveUbo = g.createBuffer(sizeof(WaveUboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
 
     uploadHeightmap();
     generateMeshes();
@@ -298,7 +301,7 @@ void Renderer::shutdown(){
     for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
     for(auto s:{sampClamp,sampSky}) if(s) vkDestroySampler(gpu->device,s,nullptr);
-    for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash})
+    for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&waveUbo})
         gpu->destroyBuffer(*b);
     destroyImages();
     gpu = nullptr;
@@ -776,6 +779,7 @@ void Renderer::writeSwashDescriptors(){
         writeImg(g, ds, 4, swashTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
         writeImg(g, ds, 5, bedTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
         writeImg(g, ds, 6, swashElevTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeUbo(g, ds, 8, waveUbo, sizeof(WaveUboData));
     }
 }
 
@@ -853,6 +857,14 @@ void Renderer::buildClipMatrices(const CameraState& cam){
     M4 mirror = mirrorY(seaLevel);
     M4 clipR = proj * (view * mirror);
     matRows(clipR, clipRefl);
+    // Reflection pass clip: shift clip z by -D*(wp.y - seaLevel) so submerged terrain/rocks
+    // mirrored above the water plane fail the far clip (z>w) and do not occlude the reflection;
+    // x/y/w rows are unchanged so the projective water lookup stays exact.
+    {
+        const float clipD = 0.25f;
+        clipRefl[2][1] -= clipD;
+        clipRefl[2][3] += clipD * seaLevel;
+    }
 
     // sun / shadow camera
     double el = P.get("sun.elevation", 2.35), az = P.get("sun.azimuth", -9.0);
@@ -873,22 +885,26 @@ void Renderer::buildClipMatrices(const CameraState& cam){
     matRows(clipS, clipShadow);
 }
 
-// RGB atmospheric transmittance of direct sunlight: spectral 6-band (440..690 nm) integration
-// through the layered atmosphere (Rayleigh N2/O2, humid marine + free-troposphere + Junge
-// aerosol particles, ozone Chappuis layer), projected with CIE weights. Mirrors
-// shaders/sky_gen.slang; surfaced to shaders via U_P8.yzw.
+// RGB atmospheric transmittance of direct sunlight: 10-band CIE-1931 CMF-integrated spectral
+// integration through the layered atmosphere (Rayleigh N2/O2, humid marine + free-troposphere +
+// Junge aerosol, ozone Chappuis), with the SAME band tables/weights as shaders/sky_gen.slang.
+// Surfaced to shaders via U_P8.yzw.
 static void sunTransmittanceCpu(const V3& dir, double haze, float out[3]){
-    if(dir.y <= 0.0){ out[0]=out[1]=out[2]=0.0f; return; }
+    out[0]=out[1]=out[2]=0.0f;
+    if(dir.y <= 0.0) return;
     const double R = 6371000.0, TOP = 100000.0;
-    const double sr[6] = { 3.310e-5, 2.337e-5, 1.572e-5, 1.096e-5, 7.395e-6, 5.473e-6 };
-    const double sm[6] = { 4.421e-6, 4.240e-6, 4.062e-6, 3.929e-6, 3.783e-6, 3.660e-6 };
-    const double so[6] = { 0.020e-6, 0.100e-6, 0.900e-6, 1.881e-6, 0.650e-6, 0.060e-6 };
-    const double wr[6] = { 0.071378, 0.0, 0.0, 0.523882, 0.379741, 0.024999 };
-    const double wg[6] = { 0.0, 0.086361, 0.595227, 0.318412, 0.0, 0.0 };
-    const double wb[6] = { 0.689992, 0.310008, 0.0, 0.0, 0.0, 0.0 };
-    double rox = 0.0, roy = R + 2.0, roz = 0.0;
+    const double sr[10] = { 4.180206e-05, 3.161914e-05, 2.435654e-05, 1.906446e-05, 1.513474e-05,
+                            1.216736e-05, 9.728333e-06, 7.625971e-06, 5.799017e-06, 4.306848e-06 };
+    const double sm[10] = { 3.057348e-05, 2.792154e-05, 2.565108e-05, 2.368801e-05, 2.197594e-05,
+                            2.047125e-05, 1.903567e-05, 1.758739e-05, 1.608962e-05, 1.460688e-05 };
+    const double so[10] = { 1.0e-8, 2.5e-8, 9.0e-8, 3.5e-7, 9.5e-7, 1.6e-6, 1.8e-6, 5.5e-7, 9.0e-8, 1.5e-8 };
+    const double wr[10] = { 0.020181, 0.038361, -0.053305, -0.168314, -0.148329, 0.170405, 0.606253, 0.458763, 0.073457, 0.002528 };
+    const double wg[10] = { -0.022681, -0.054238, 0.037033, 0.234411, 0.426296, 0.338223, 0.090659, -0.039849, -0.009513, -0.000341 };
+    const double wb[10] = { 0.174862, 0.556901, 0.342244, 0.050127, -0.040782, -0.047968, -0.027760, -0.006905, -0.000697, -0.000022 };
+    const double roH = 4.0;
+    double roy = R + roH;
     double b = roy * (double)dir.y;
-    double c = (R + 2.0)*(R + 2.0) - (R + TOP)*(R + TOP);
+    double c = (R + roH)*(R + roH) - (R + TOP)*(R + TOP);
     double disc = b*b - c;
     double tmax = -b + std::sqrt(disc > 0.0 ? disc : 0.0);
     double tauR = 0.0, tauM = 0.0, tauO = 0.0;
@@ -898,7 +914,7 @@ static void sunTransmittanceCpu(const V3& dir, double haze, float out[3]){
         double s0 = tmax * std::pow(u0, 3.5), s1 = tmax * std::pow(u1, 3.5);
         double ds = s1 - s0;
         double t = 0.5 * (s0 + s1);
-        double px = rox + (double)dir.x * t, py = roy + (double)dir.y * t, pz = roz + (double)dir.z * t;
+        double px = (double)dir.x * t, py = roy + (double)dir.y * t, pz = (double)dir.z * t;
         double alt = std::sqrt(px*px + py*py + pz*pz) - R;
         if(alt < 0.0) alt = 0.0;
         tauR += std::exp(-alt / 8000.0) * ds;
@@ -913,39 +929,214 @@ static void sunTransmittanceCpu(const V3& dir, double haze, float out[3]){
     double fade = (double)dir.y <= -0.012 ? 0.0 : (double)dir.y >= 0.01 ? 1.0 : ((double)dir.y + 0.012) / 0.022;
     fade = fade*fade*(3.0-2.0*fade);
     double rgb[3] = {0,0,0};
-    for(int k=0;k<6;k++){
+    for(int k=0;k<10;k++){
         double tk = std::exp(-(sr[k]*tauR + sm[k]*haze*1.06*tauM + so[k]*tauO)) * fade;
         rgb[0] += wr[k]*tk; rgb[1] += wg[k]*tk; rgb[2] += wb[k]*tk;
     }
-    for(int k=0;k<3;k++) out[k] = (float)rgb[k];
+    for(int k=0;k<3;k++) out[k] = (float)std::max(0.0, rgb[k]);
 }
 
-static float surfaceApproxCpu(const World* w, float x, float z, float t, float tide, float swell, float grav){
-    // CPU mirror of the analytic spectral wave surface (used ONLY for the camera-underwater
-    // boolean; shaders never re-evaluate the whole wave sum per pixel to test camera state).
-    float bed = w ? w->heightAt(x, z) : -5.0f;
-    float depth = tide - bed;
-    float shoal = std::min(std::max(std::sqrt(2.1f / (std::max(depth, 0.03f) + 0.50f)), 0.55f), 2.0f);
-    auto ss = [](float a, float b, float v){ float u = std::min(std::max((v - a) / (b - a), 0.0f), 1.0f); return u * u * (3.0f - 2.0f * u); };
-    float fade = ss(0.0f, 0.55f, depth) * ss(-0.02f, 0.22f, depth);
-    float scale = swell * shoal * fade;
-    static const float L[6] = {27.0f,17.5f,11.0f,7.3f,4.8f,3.1f};
-    static const float DX[6] = {0.1800f,-0.3600f,0.5000f,-0.6200f,0.7200f,-0.8200f};
-    static const float DY[6] = {0.9837f,0.9330f,0.8660f,0.7846f,0.6940f,0.5724f};
-    static const float PH[6] = {0.0f,1.4f,3.0f,4.6f,2.2f,5.1f};
-    static const float A[6]  = {0.235f,0.135f,0.085f,0.050f,0.032f,0.020f};
-    float h = 0.0f;
-    for(int j=0;j<6;j++){
-        float k = 6.28318530718f / L[j];
-        float w = std::sqrt(std::max(grav, 0.0f) * k);
-        float ph = w * t - k * (DX[j] * x + DY[j] * (z + 72.0f)) + PH[j];
-        float s = std::sin(ph), c = std::cos(ph);
-        float amp = A[j] * scale;
-        if(j < 2){ float sharp = 1.0f + 0.32f * c; h += amp * s * sharp; }
-        else h += amp * s;
-    }
-    return tide + h;
+// ---- shared wave field CPU mirror (must match shaders/common.slang waveDispersionShoal / eval
+// and shaders/swash_sim.slang swWaveDispersionShoal). Deep-water fast path (k0*h>=4.5),
+// single-tanh dispersion approximation, algebraic shoal Ks via sinh(2kh)=2t/(1-t^2).
+static inline float waveDispersionShoalCpu(float k0, float depth, float& ks){
+    float h = std::max(depth, 0.02f);
+    float y = k0 * h;
+    if(y >= 4.5f){ ks = 1.0f; return k0; }
+    float t0 = std::tanh(std::max(y, 1e-4f));
+    float corr = 1.0f + t0 * (1.0f - t0) * (0.14227804f + 0.13773981f * t0);
+    float kl = k0 * corr / std::sqrt(std::max(t0, 1e-5f));
+    float kh = kl * h;
+    if(kh >= 4.5f){ ks = 1.0f; return kl; }
+    float tk = std::max(std::tanh(kh), 1e-4f);
+    float base = std::max(1.0f + kh * (1.0f / tk - tk), 0.01f);
+    ks = std::min(std::max((1.0f / std::sqrt(base)) * (1.0f / std::sqrt(std::sqrt(tk))), 0.45f), 4.0f);
+    return kl;
 }
+static inline float ss01(float a, float b, float v){
+    float u = std::min(std::max((v - a) / (b - a), 0.0f), 1.0f);
+    return u * u * (3.0f - 2.0f * u);
+}
+
+void Renderer::refreshWaveField(){
+    auto& P = Params::I();
+    float U = (float)P.get("wind.speed", 4.5);
+    float windAngle = (float)P.get("wind.angle", 0.0);
+    float fetch = (float)P.get("wind.fetch", 15000.0);
+    float swell = (float)P.get("ocean.swell", 1.0);
+    float chop = (float)P.get("ocean.choppiness", 0.6);
+    float foamParam = (float)P.get("ocean.foam", 0.85);
+    float grav = (float)P.get("core.gravity", 9.81);
+    if(!(grav > 0.1f) || grav > 1e5f) grav = 9.81f;
+    float key[8] = {U, windAngle, fetch, swell, chop, foamParam, grav, 0.0f};
+    bool same = true;
+    for(int i=0;i<8;i++) if(key[i] != waveKey[i]){ same = false; break; }
+    if(same) return;
+    for(int i=0;i<8;i++) waveKey[i] = key[i];
+    memset(&waveData, 0, sizeof(waveData));
+
+    const float PI2 = 6.28318530717959f;
+    float Uc = std::max(U, 0.0f);
+    float cosShore = std::cos(windAngle);
+    float shoreAlign = std::min(std::max(cosShore, 0.0f), 1.0f);
+    float F_eff = 50.0f + std::max(fetch, 0.0f) * shoreAlign * shoreAlign;
+
+    // ---- JONSWAP wind-sea spectrum (Hasselmann 1973 / ITTC)
+    const int NBINS = 7;
+    static const float RR[NBINS] = {0.55f, 0.75f, 1.00f, 1.32f, 1.72f, 2.22f, 2.90f};
+    static const float REDGE[NBINS+1] = {0.42f, 0.642f, 0.866f, 1.149f, 1.506f, 1.954f, 2.537f, 3.60f};
+    static const float SPREAD[NBINS] = {-0.55f, 0.42f, -0.28f, 0.50f, -0.40f, 0.30f, -0.16f};
+    static const float WPHASE[NBINS] = {0.35f, 1.75f, 3.05f, 4.65f, 2.25f, 5.15f, 0.95f};
+    float m0wind = 0.0f;
+    float amps[NBINS] = {0,0,0,0,0,0,0};
+    float freqs[NBINS] = {0,0,0,0,0,0,0};
+    if(Uc > 0.5f){
+        double x = (double)grav * (double)F_eff / ((double)Uc * (double)Uc);
+        if(x < 1.0) x = 1.0;
+        double alpha = 0.076 * std::pow(x, -0.22);
+        double fp = 3.5 * ((double)grav / (double)Uc) * std::pow(x, -0.33);
+        if(fp < 0.03) fp = 0.03;
+        if(fp > 2.0) fp = 2.0;
+        auto jS = [&](double f)->double{
+            if(f <= 1e-4) return 0.0;
+            double sig = (f <= fp) ? 0.07 : 0.09;
+            double q = (f / fp - 1.0) / sig;
+            double r = std::exp(-0.5 * q * q);
+            double g2 = (double)grav * (double)grav;
+            double denom = std::pow(2.0 * 3.141592653589793, 4.0);
+            return alpha * g2 / denom * std::pow(f, -5.0)
+                 * std::exp(-1.25 * std::pow(fp / f, 4.0)) * std::pow(3.3, r);
+        };
+        {
+            double fmin = std::max(0.01, 0.30 * fp), fmax = std::min(5.0, 6.0 * fp);
+            const int NS = 512;
+            double sum = 0.0;
+            for(int k=0;k<NS;k++){
+                double u0 = (double)k / NS, u1 = (double)(k + 1) / NS;
+                double f0 = fmin * std::pow(fmax / fmin, u0);
+                double f1 = fmin * std::pow(fmax / fmin, u1);
+                double fm = std::sqrt(f0 * f1);
+                sum += jS(fm) * (f1 - f0);
+            }
+            m0wind = (float)sum;
+        }
+        float binVar[NBINS] = {0,0,0,0,0,0,0};
+        float binSum = 0.0f;
+        for(int b=0;b<NBINS;b++){
+            double f0 = REDGE[b] * fp, f1 = REDGE[b+1] * fp;
+            const int NS = 12;
+            double sum = 0.0;
+            for(int k=0;k<NS;k++){
+                double fm = f0 + (f1 - f0) * ((double)k + 0.5) / NS;
+                sum += jS(fm) * (f1 - f0) / NS;
+            }
+            binVar[b] = (float)sum;
+            binSum += binVar[b];
+            freqs[b] = (float)(RR[b] * fp);
+        }
+        float scale = (binSum > 1e-9f) ? std::sqrt(m0wind / binSum) : 0.0f;
+        for(int b=0;b<NBINS;b++) amps[b] = std::sqrt(std::max(2.0f * binVar[b], 0.0f)) * scale;
+    }
+
+    int idx = 0;
+    auto putComp = [&](float dx, float dz, float k0, float amp, float omega, float phase, float L, float flags){
+        if(idx >= 10) return;
+        float dl = std::sqrt(dx*dx + dz*dz);
+        if(dl > 1e-5f){ dx /= dl; dz /= dl; }
+        waveData.f[3 + idx][0] = dx;
+        waveData.f[3 + idx][1] = dz;
+        waveData.f[3 + idx][2] = k0;
+        waveData.f[3 + idx][3] = amp;
+        waveData.f[13 + idx][0] = omega;
+        waveData.f[13 + idx][1] = phase;
+        waveData.f[13 + idx][2] = L;
+        waveData.f[13 + idx][3] = flags;
+        idx++;
+    };
+    {
+        float k0 = PI2 / 132.0f, om = std::sqrt(grav * k0);
+        putComp(0.1800f, 0.9837f, k0, 0.13f * swell, om, 0.0f, 132.0f, 1.0f);
+    }
+    {
+        float k0 = PI2 / 84.0f, om = std::sqrt(grav * k0);
+        putComp(-0.3600f, 0.9330f, k0, 0.08f * swell, om, 1.4f, 84.0f, 1.0f);
+    }
+    for(int b=0;b<NBINS;b++){
+        if(amps[b] <= 1e-4f || freqs[b] <= 1e-4f) continue;
+        float f = freqs[b];
+        float k0 = (PI2 * f) * (PI2 * f) / grav;
+        float L = PI2 / std::max(k0, 1e-6f);
+        // L >= 6 m: geometric displacement + fragment normal (flag 2).
+        // L < 6 m: fragment-normal-only slope (flag 4), AA-filtered; no vertex/height/cpu/swash
+        // contribution so the boundary seam and camera test stay exact.
+        float flag = (L >= 6.0f) ? 2.0f : 4.0f;
+        float ang = windAngle + SPREAD[b];
+        float dx = std::sin(ang), dz = std::cos(ang);
+        putComp(dx, dz, k0, amps[b], PI2 * f, WPHASE[b], L, flag);
+    }
+    int nComps = idx;
+    float sumA = 0.0f;
+    float mssResolved = 0.0f;
+    for(int i=0;i<nComps;i++){
+        float A = waveData.f[3+i][3];
+        float k0 = waveData.f[3+i][2];
+        sumA += A;
+        mssResolved += 0.5f * A * A * k0 * k0;
+    }
+    float mssTotal = 0.003f + 0.00512f * Uc;
+    mssTotal = std::min(std::max(mssTotal, 0.003f), 0.35f);
+    float sigmaTotal = std::sqrt(mssTotal);
+    float sigmaUnres = std::sqrt(std::max(mssTotal - mssResolved, 0.0004f));
+    float whitecap = 3.84e-6f * std::pow(std::max(Uc, 0.0f), 3.41f) * std::max(foamParam, 0.0f);
+    float cd = (0.8f + 0.065f * Uc) * 1e-3f;
+    float uStar = std::sqrt(0.0012f * std::max(cd, 0.0f)) * Uc;
+    float swellVar = 0.5f * (0.13f * swell * 0.13f * swell + 0.08f * swell * 0.08f * swell);
+    float Hs = 4.0f * std::sqrt(std::max(m0wind + swellVar, 0.0f));
+    waveData.f[0][0] = (float)idx;
+    waveData.f[0][1] = Uc;
+    waveData.f[0][2] = sigmaTotal;
+    waveData.f[0][3] = std::min(whitecap, 1.0f);
+    waveData.f[1][0] = uStar;
+    waveData.f[1][1] = F_eff;
+    waveData.f[1][2] = Hs;
+    waveData.f[1][3] = sigmaUnres;
+    waveData.f[2][0] = std::sin(windAngle);
+    waveData.f[2][1] = std::cos(windAngle);
+    waveData.f[2][2] = sumA;
+    waveData.f[2][3] = std::min(std::max(chop, 0.0f), 2.0f);
+}
+
+void Renderer::writeWaveUbo(){
+    if(!gpu || !waveUbo.handle) return;
+    refreshWaveField();
+    gpu->writeBuffer(waveUbo, &waveData, sizeof(waveData));
+}
+
+float Renderer::evalWaveHeightCpu(float x, float z, float t, float depth) const {
+    int n = (int)(waveData.f[0][0] + 0.5f);
+    if(n <= 0) return 0.0f;
+    float chopA = 0.55f * std::min(std::max(waveData.f[2][3], 0.0f), 2.0f);
+    float fade = ss01(0.0f, 0.55f, std::max(depth, 0.0f)) * ss01(-0.02f, 0.22f, depth);
+    float h = 0.0f, sumA = 0.0f;
+    for(int i=0;i<n;i++){
+        float amp = waveData.f[3+i][3];
+        if(amp <= 1e-4f) continue;
+        if(waveData.f[13+i][3] >= 3.5f) continue; // normal-only short wave (not displaced)
+        float dx = waveData.f[3+i][0], dz = waveData.f[3+i][1];
+        float k0 = waveData.f[3+i][2];
+        float omega = waveData.f[13+i][0], phase = waveData.f[13+i][1];
+        float ks;
+        float kl = waveDispersionShoalCpu(k0, depth, ks);
+        float aEff = amp * ks * fade;
+        sumA += aEff;
+        float ph = omega * t - kl * (dx * x + dz * (z + 72.0f)) + phase;
+        h += aEff * std::sin(ph) * (1.0f + chopA * std::cos(ph));
+    }
+    float lim = 0.78f * std::max(depth, 0.05f);
+    float cap = (sumA > lim) ? lim / std::max(sumA, 1e-4f) : 1.0f;
+    return h * cap;
+}
+
 void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float dt, int passMode, int pw, int ph, V3 camPosOverride){
     memset(&d, 0, sizeof(d));
     auto& P = Params::I();
@@ -968,18 +1159,16 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     set4(d, U_P4, (float)P.get("post.exposure", 1.0), (float)P.get("post.bloom", 0.65), (float)P.get("post.grain", 0.0), (float)P.get("post.vignette", 1.0));
     set4(d, U_P5, (float)passMode, (float)time, 0.0f, (float)P.get("shadow.strength", 1.0));
     float camUnderFlag = 0.0f;
+    float tideNow = (float)P.get("ocean.tide", 0.0);
+    float camBed = world ? world->heightAt(cam.pos.x, cam.pos.z) : -5.0f;
+    float camWaveH = evalWaveHeightCpu(cam.pos.x, cam.pos.z, (float)time, tideNow - camBed);
+    float camSurf = tideNow + camWaveH;
     if(passMode == 0){
-        float tide = (float)P.get("ocean.tide", 0.0);
-        float surf = surfaceApproxCpu(world, cam.pos.x, cam.pos.z, (float)time, tide,
-                                      (float)P.get("ocean.swell", 1.0), (float)P.get("core.gravity", 9.81));
-        if(cam.pos.y < surf - 0.003f) camUnderFlag = 1.0f;
+        if(cam.pos.y < camSurf - 0.003f) camUnderFlag = 1.0f;
     }
     if(passMode == 0){
         lastCamUnder = camUnderFlag > 0.5f;
-        float tide = (float)P.get("ocean.tide", 0.0);
-        float surf = surfaceApproxCpu(world, cam.pos.x, cam.pos.z, (float)time, tide,
-                                      (float)P.get("ocean.swell", 1.0), (float)P.get("core.gravity", 9.81));
-        lastCamDepth = std::max(0.0f, surf - cam.pos.y);
+        lastCamDepth = std::max(0.0f, camSurf - cam.pos.y);
     }
     set4(d, U_P6, 0.1f, 22000.0f, (float)P.get("debug.view", 0.0), camUnderFlag);
     set4(d, U_P7, (float)P.get("shadow.bias", 0.0012), 1.0f/(float)SH, 0.0045f, 0.0f);
@@ -995,10 +1184,21 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     set4(d, U_P10, playerFeet.x, playerFeet.y, playerFeet.z, playerSpeed);
     set4(d, U_P11, playerVel.x, playerVel.y, playerVel.z, playerFootImpulse);
     set4(d, U_P12, std::sin(wa), std::cos(wa), 0.0f, (float)P.get("core.gravity", 9.81));
+    // water optics parameters (clarity/visibility defaults; physical constants live in common.slang)
+    set4(d, U_P13, 0.35f, 0.0f, 0.0f, 0.0f);
+    set4(d, U_P14, 0.0f, 0.0f, 0.0f, 0.0f);
+    set4(d, U_P15, 0.0f, 0.0f, 0.0f, 0.0f);
+    set4(d, U_P16, 0.0f, 0.0f, 0.0f, 0.0f);
+    // reflection camera VP rows (mirrored view-projection) for wave-plane projective lookup
+    setRows(d, U_REFLVP0, clipRefl);
+    // shared WaveUB (23 float4 = 368 B) embedded in FrameUB tail slots 35..57
+    for(int i=0;i<23;i++) for(int c=0;c<4;c++) d.f[U_WAVE+i][c] = waveData.f[i][c];
 }
 
 void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     auto& g = *gpu;
+    refreshWaveField();
+    writeWaveUbo();
     UboData d;
     // main
     setCommon(d, cam, time, dt, 0, W, H, V3{});
@@ -1285,7 +1485,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         shadowImg.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         shadowDirty = false;
     }
-    // ---- reflection pass (planar mirror): sky + rocks with mirrored clip matrix
+    // ---- reflection pass (planar mirror): sky + terrain + rocks with mirrored clip matrix
     {
         VkClearValue cv[2]{};
         cv[0].color = {{0.05f,0.04f,0.05f,1.0f}}; cv[1].depthStencil = {1.0f, 0};
@@ -1298,10 +1498,20 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSky);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         if((int)Params::I().get("debug.view", 0.0) != 7){
+            VkDeviceSize off=0;
+            // terrain (sheet/water overlay is guarded off for passMode>0.5 in terrain.slang)
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTerrain);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &terrainVB.handle, &off);
+            vkCmdBindIndexBuffer(cmd, terrainIB.handle, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, terrainIndexCount, 1, 0, 0, 0);
+            // rocks
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeRock);
-            VkDeviceSize off=0; vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, rockIndexCount, 1, 0, 0, 0);
+            // Particles (spray/sand) are omitted from the half-res planar reflection pass: they
+            // are sub-pixel at reflection resolution and cost 960k vertex invocations per frame;
+            // sky, clouds, terrain and rocks still reflect.
         }
         vkCmdEndRenderPass(cmd);
         reflImg.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1441,6 +1651,8 @@ void Renderer::uploadSwashTextures(const std::vector<float>& state, const std::v
 
 void Renderer::initSwash(const std::string& mode, float seaLevel){
     if(!gpu || !world) return;
+    refreshWaveField();
+    writeWaveUbo();
     SwashInitMode m = SwashInitMode::Beach;
     bool ok = parseSwashInitMode(mode, m);
     if(!ok){
@@ -1588,6 +1800,8 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
 
 void Renderer::stepSwash(double time, float dt){
     if(!gpu || !world) return;
+    refreshWaveField();
+    writeWaveUbo();
     int nsub = swashSubstepsFor(dt);
     if(nsub <= 0) return;
     auto& g = *gpu;

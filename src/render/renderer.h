@@ -8,8 +8,11 @@
 
 namespace tl {
 
-// UBO layout: 27 float4 slots, must match shaders/common.slang FrameUB exactly.
-struct UboData { float f[27][4]; };
+// UBO layout: 58 float4 slots, must match shaders/common.slang FrameUB exactly.
+// 0..26 = legacy slots, 27..30 = water optics p13..p16, 31..34 = reflection VP rows,
+// 35..57 = shared WaveUB (hdr[3], compA[10], compB[10], 368 B).
+struct UboData { float f[58][4]; };
+struct WaveUboData { float f[23][4]; };
 
 struct CameraState {
     V3 pos{0,2,15};
@@ -70,6 +73,7 @@ public:
     bool swashReady() const { return swashInited; }
     double swashInitialVolume() const { return simInitVolume; }
     const SwashAudioStats& swashAudioStats() const { return swAudio; }
+    const WaveUboData& waveField() const { return waveData; }
     bool cameraUnderwater() const { return lastCamUnder; }
     float cameraUnderDepth() const { return lastCamDepth; }
     bool renderFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels = nullptr);
@@ -102,6 +106,9 @@ private:
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;
     Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash;
+    Buf waveUbo;                     // 368 B shared WaveUB for swash boundary (binding 8)
+    WaveUboData waveData{};          // CPU mirror of the shared wind-sea/swell field
+    float waveKey[8] = {-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f};
     uint32_t swashUboStride = 256;   // aligned dynamic-Ubo slot stride for batched swash substeps
     VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE;
     // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
@@ -209,6 +216,9 @@ private:
     void uploadHeightmap();
     void initParticles();
     void updateUboBuffers(const CameraState& cam, double time, float dt);
+    void refreshWaveField();
+    void writeWaveUbo();
+    float evalWaveHeightCpu(float x, float z, float t, float depth) const;
     void cmdSwashReadback(VkCommandBuffer cmd);
     void consumeSwashReadback();
     void cmdGenerateSky(VkCommandBuffer cmd);

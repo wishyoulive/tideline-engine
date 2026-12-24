@@ -17,14 +17,26 @@ static const float R_PLANET = 6371000.0;
 static const float H_ATMO = 100000.0;
 static const float SKY_SCALE = 1.0;
 
-// 6 spectral bands: 440, 480, 530, 580, 640, 690 nm
-static const float LAM_NM[6] = { 440.0, 480.0, 530.0, 580.0, 640.0, 690.0 };
-static const float SR_B[6] = { 3.310e-5, 2.337e-5, 1.572e-5, 1.096e-5, 7.395e-6, 5.473e-6 };
-static const float SM_B[6] = { 4.421e-6, 4.240e-6, 4.062e-6, 3.929e-6, 3.783e-6, 3.660e-6 };
-static const float SO3_B[6] = { 0.020e-6, 0.100e-6, 0.900e-6, 1.881e-6, 0.650e-6, 0.060e-6 };
-static const float WR_B[6] = { 0.071378, 0.0, 0.0, 0.523882, 0.379741, 0.024999 };
-static const float WG_B[6] = { 0.0, 0.086361, 0.595227, 0.318412, 0.0, 0.0 };
-static const float WB_B[6] = { 0.689992, 0.310008, 0.0, 0.0, 0.0, 0.0 };
+// 10 spectral bands (400..760 nm) integrated from CIE 1931 2-deg CMFs into linear sRGB,
+// energy-normalised per channel (constant spectrum -> white). Wavelengths [nm] at band centres.
+static const float LAM_NM[10] = { 415.0, 445.0, 475.0, 505.0, 535.0, 565.0, 597.5, 635.0, 680.0, 732.5 };
+// Rayleigh beta_R = beta550*(550/lambda)^4, beta550 = 1.355e-5 1/m
+static const float SR_B[10] = { 4.180206e-5, 3.161914e-5, 2.435654e-5, 1.906446e-5, 1.513474e-5,
+                                1.216736e-5, 9.728333e-6, 7.625971e-6, 5.799017e-6, 4.306848e-6 };
+// Aerosol/marine Mie beta_M = betaM550*(550/lambda)^1.3; tau_M550 = 0.04 at sky.haze = 0.55
+static const float SM_B[10] = { 3.057348e-5, 2.792154e-5, 2.565108e-5, 2.368801e-5, 2.197594e-5,
+                                2.047125e-5, 1.903567e-5, 1.758739e-5, 1.608962e-5, 1.460688e-5 };
+// Ozone Chappuis absorption (tent profile 10..36 km, peak 23 km)
+static const float SO3_B[10] = { 1.0e-8, 2.5e-8, 9.0e-8, 3.5e-7, 9.5e-7, 1.6e-6, 1.8e-6, 5.5e-7, 9.0e-8, 1.5e-8 };
+// sRGB colour-matching weights (CIE-1931 CMF integrated per band, channel sums = 1)
+static const float WR_B[10] = { 0.020181, 0.038361, -0.053305, -0.168314, -0.148329, 0.170405, 0.606253, 0.458763, 0.073457, 0.002528 };
+static const float WG_B[10] = { -0.022681, -0.054238, 0.037033, 0.234411, 0.426296, 0.338223, 0.090659, -0.039849, -0.009513, -0.000341 };
+static const float WB_B[10] = { 0.174862, 0.556901, 0.342244, 0.050127, -0.040782, -0.047968, -0.027760, -0.006905, -0.000697, -0.000022 };
+
+// (i/16)^2.4 height-quadrature fractions for the 16-step view ray (constant table avoids pow).
+static const float SKY_S24[17] = { 0.0000000, 0.0012886, 0.0068012, 0.0179971, 0.0358968,
+    0.0613254, 0.0949894, 0.1375141, 0.1894646, 0.2513588, 0.3236772, 0.4068689,
+    0.5013569, 0.6075417, 0.7258039, 0.8565073, 1.0000000 };
 
 float phaseRayleigh(float c) { return (3.0 / (16.0 * PI)) * (1.0 + c * c); }
 float phaseMie(float c, float g) {
@@ -46,29 +58,28 @@ float aerosolDensity(float h) {
 }
 
 // Geometry-only optical depth integrals along a ray through the layered atmosphere:
-// x = Rayleigh column (kg-normalised), y = aerosol column, z = ozone column, w = water-vapour
-// boundary-layer column.
+// x = Rayleigh column, y = aerosol column, z = ozone column (water-vapour column unused).
 float4 lightColumns(float3 pos, float3 sd) {
     float b = dot(pos, sd);
     float c = dot(pos, pos) - (R_PLANET + H_ATMO) * (R_PLANET + H_ATMO);
     float disc = b * b - c;
     float tmax = max(-b + sqrt(max(disc, 0.0)), 0.0);
-    float4 acc = float4(0, 0, 0, 0);
+    float3 acc = float3(0, 0, 0);
     const int N = 8;
+    float s0 = 0.0;
     for (int i = 0; i < N; i++) {
-        float u0 = float(i) / float(N);
         float u1 = float(i + 1) / float(N);
-        float s0 = tmax * pow(u0, 3.5);
-        float s1 = tmax * pow(u1, 3.5);
+        // u^3.5 = u^3 * sqrt(u) (avoids 128 pow() per pixel)
+        float s1 = tmax * (u1 * u1 * u1 * sqrt(u1));
         float ds = s1 - s0;
         float3 q = pos + sd * (0.5 * (s0 + s1));
         float h = max(length(q) - R_PLANET, 0.0);
         acc.x += exp(-h / 8000.0) * ds;
         acc.y += aerosolDensity(h) * ds;
         acc.z += ozoneDensity(h) * ds;
-        acc.w += exp(-h / 2500.0) * ds;
+        s0 = s1;
     }
-    return acc;
+    return float4(acc, 0.0);
 }
 
 // Smooth 2D-projected volumetric cloud density field (feature scale ~1 unit = 1800 m).
@@ -83,10 +94,9 @@ float cloudField2D(float2 q, float cover) {
     return smoothstep(thresh, thresh + 0.115, bill);
 }
 
-float3 spectralToRgb(float l0, float l1, float l2, float l3, float l4, float l5) {
-    float l[6] = { l0, l1, l2, l3, l4, l5 };
-    float3 rgb = float3(0, 0, 0);
-    for (int b = 0; b < 6; b++) {
+float3 spectralToRgb10(float l[10]) {
+    float3 rgb = float3(0.0, 0.0, 0.0);
+    for (int b = 0; b < 10; b++) {
         rgb.x += l[b] * WR_B[b];
         rgb.y += l[b] * WG_B[b];
         rgb.z += l[b] * WB_B[b];
@@ -110,8 +120,8 @@ float4 atmosphere(float3 dirIn, float3 sunDir, float3 sunColorTop, float sunI, f
     if (discA > 0.0) tmax = min(tmax, -b + sqrt(discA));
 
     const int STEPS = 16;
-    float sumR[6]; float sumM[6]; float sumIso[6]; float trans[6];
-    for (int b6 = 0; b6 < 6; b6++) { sumR[b6] = 0.0; sumM[b6] = 0.0; sumIso[b6] = 0.0; trans[b6] = 1.0; }
+    float sumR[10]; float sumM[10]; float sumIso[10]; float trans[10];
+    for (int b6 = 0; b6 < 10; b6++) { sumR[b6] = 0.0; sumM[b6] = 0.0; sumIso[b6] = 0.0; trans[b6] = 1.0; }
 
     float cosS = dot(dir, sd);
     float pR = phaseRayleigh(cosS);
@@ -119,11 +129,9 @@ float4 atmosphere(float3 dirIn, float3 sunDir, float3 sunColorTop, float sunI, f
     float pM = 0.68 * phaseMie(cosS, 0.76) + 0.32 * phaseMie(cosS, 0.28);
     float haze = hazeMul;
 
+    float s0 = 0.0;
     for (int i = 0; i < STEPS; i++) {
-        float v0 = float(i) / float(STEPS);
-        float v1 = float(i + 1) / float(STEPS);
-        float s0 = tmax * pow(v0, 2.4);
-        float s1 = tmax * pow(v1, 2.4);
+        float s1 = tmax * SKY_S24[i + 1];
         float ds = s1 - s0;
         float3 p = roc + dir * (0.5 * (s0 + s1));
         float h = max(length(p) - R_PLANET, 0.0);
@@ -134,7 +142,7 @@ float4 atmosphere(float3 dirIn, float3 sunDir, float3 sunColorTop, float sunI, f
         float iR = col.x, iM = col.y * haze, iO = col.z;
         // second-order (diffuse) source uses softened optical depths
         float iR2 = col.x * 0.62, iM2 = col.y * haze * 0.72, iO2 = col.z * 0.75;
-        for (int b6 = 0; b6 < 6; b6++) {
+        for (int b6 = 0; b6 < 10; b6++) {
             float tl = exp(-(SR_B[b6] * iR + SM_B[b6] * iM * 1.06 + SO3_B[b6] * iO));
             float tl2 = exp(-(SR_B[b6] * iR2 + SM_B[b6] * iM2 * 1.06 + SO3_B[b6] * iO2));
             sumR[b6] += trans[b6] * tl * dR * ds;
@@ -143,19 +151,26 @@ float4 atmosphere(float3 dirIn, float3 sunDir, float3 sunColorTop, float sunI, f
             float ext = SR_B[b6] * dR + SM_B[b6] * haze * 1.06 * dM + SO3_B[b6] * dO;
             trans[b6] *= exp(-ext * ds);
         }
+        s0 = s1;
     }
 
     // Spectral radiance per band: single scattering (Rayleigh + Mie aerosol particles) plus
-    // multiple scattering (second-order Rayleigh-weighted diffuse skylight).
-    float Lb[6];
-    for (int b6 = 0; b6 < 6; b6++) {
+    // multiple scattering calibrated to E_diff/E_dir(G) ~ 0.16 at 45 deg sun.
+    float Lb[10];
+    for (int b6 = 0; b6 < 10; b6++) {
         float single = sumR[b6] * SR_B[b6] * pR + sumM[b6] * SM_B[b6] * haze * pM;
-        float msK = SR_B[b6] * SR_B[b6] / 13.558e-6 * 0.024 + SM_B[b6] * haze * 0.009;
+        float rB = SR_B[b6] / 1.355e-5;
+        // Multiple scattering: warm at horizon (power 1, avoids green-yellow sunset band) and
+        // Rayleigh-blue overhead (power 2), calibrated against hemisphere integration to
+        // E_diff/E_dir(G) = 0.17 at 45 deg solar elevation (scale 0.33 of the original trial).
+        float fH = smoothstep(0.03, 0.28, up);
+        float msK = lerp(rB * 1.65e-7, rB * rB * 8.943e-7, fH)
+                  + SM_B[b6] * haze * lerp(0.0099, 0.02475, fH);
         float ms = sumIso[b6] * msK;
         Lb[b6] = sunI * SKY_SCALE * (single + ms);
     }
-    float3 rgb = spectralToRgb(Lb[0], Lb[1], Lb[2], Lb[3], Lb[4], Lb[5]);
-    float3 col = rgb * sunColorTop;
+    float3 rgb = spectralToRgb10(Lb);
+    float3 col = max(rgb * sunColorTop, float3(0.0, 0.0, 0.0));
 
     if (belowHorizon) {
         col *= 0.82;

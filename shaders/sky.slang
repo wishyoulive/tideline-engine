@@ -140,15 +140,14 @@ float4 sky_fs_main(SkyVSOut i) : SV_Target {
     // Reflection pass captures the sky/environment only; the direct sun is NOT mirrored as a
     // raw HDR disc (its reflection is synthesized by roughness-aware specular glitter in water).
     if (u.camFwd.w < 0.5) {
-        col += sunRad * (disc * 11.0 * cloudT);
-        // Physically layered glare: tight aureole + forward-scatter Mie veil + broad warm halo.
-        // Sunlight is reddened by extinction already; outer halo gets a slightly warmer tint.
-        float tight = pow(saturate(cosA), 4200.0) * 2.4 + pow(saturate(cosA), 620.0) * 0.55;
-        float wide = pow(saturate(cosA), 110.0) * 0.14 + pow(saturate(cosA), 22.0) * 0.038 + pow(saturate(cosA), 6.0) * 0.010;
+        col += sunRad * (disc * 6.0 * cloudT);
+        // Physical aureole: tight limb halo + reduced forward-scatter Mie veil; no blown sheet.
+        float tight = pow(saturate(cosA), 4200.0) * 1.10 + pow(saturate(cosA), 620.0) * 0.22;
+        float wide = pow(saturate(cosA), 110.0) * 0.040 + pow(saturate(cosA), 22.0) * 0.010 + pow(saturate(cosA), 6.0) * 0.0025;
         col += sunRad * tight * cloudT;
         col += sunRad * float3(1.0, 0.80, 0.58) * wide * cloudT;
     } else {
-        float haloR = pow(saturate(cosA), 36.0) * 0.020 + pow(saturate(cosA), 8.0) * 0.008;
+        float haloR = pow(saturate(cosA), 36.0) * 0.008 + pow(saturate(cosA), 8.0) * 0.003;
         col += sunRad * haloR * cloudT * 0.35;
     }
     return float4(col, 1.0);

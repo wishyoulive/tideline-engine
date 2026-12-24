@@ -41,6 +41,15 @@ struct SwashUB {
 [[vk::binding(4, 0)]] RWTexture2D<float4> stateOut;
 [[vk::binding(5, 0)]] RWTexture2D<float4> bedOut;
 [[vk::binding(6, 0)]] Texture2D<float> elevTex;
+// Shared wave field from Renderer (368 B; identical to FrameUB slots 35..57 / common.slang WaveUB).
+// MUST MATCH shaders/common.slang waveLocalK / waveShoalKs / oceanWaveField.
+struct WaveUB {
+    float4 hdr[3];     // 0:(nComps,U10,sigmaTotal,whitecap) 1:(uStar,fetch,Hs,sigmaUnres)
+                       // 2:(windDirX,windDirZ,sumA,chop)
+    float4 compA[10];  // (dirX, dirZ, k_deep, amp_deep)
+    float4 compB[10];  // (omega, phase, wavelengthDeep, flags)
+};
+[[vk::binding(8, 0)]] ConstantBuffer<WaveUB> wv;
 
 static const float SW_PI = 3.14159265358979;
 static const float SW_TWO_PI = 6.28318530717959;
@@ -109,6 +118,24 @@ float terrainHeight(float2 xz) {
     return lerp(lerp(h00, h10, t.x), lerp(h01, h11, t.x), t.y);
 }
 
+// MUST MATCH shaders/common.slang waveDispersionShoal() and Renderer::waveDispersionShoalCpu().
+// Deep-water fast path (k0*h >= 4.5 => k=k0, Ks=1), single-tanh dispersion approximation,
+// algebraic shoaling Ks via sinh(2kh)=2t/(1-t^2).
+float swWaveDispersionShoal(float k0, float depth, out float ks) {
+    float h = max(depth, 0.02);
+    float y = k0 * h;
+    if (y >= 4.5) { ks = 1.0; return k0; }
+    float t0 = tanh(max(y, 1e-4));
+    float corr = 1.0 + t0 * (1.0 - t0) * (0.14227804 + 0.13773981 * t0);
+    float kl = k0 * corr / sqrt(max(t0, 1e-5));
+    float kh = kl * h;
+    if (kh >= 4.5) { ks = 1.0; return kl; }
+    float tk = max(tanh(kh), 1e-4);
+    float base = max(1.0 + kh * (1.0 / tk - tk), 0.01);
+    ks = clamp((1.0 / sqrt(base)) * (1.0 / sqrt(sqrt(tk))), 0.45, 4.0);
+    return kl;
+}
+
 // Loads a cell with boundary ghost conditions applied. Out-of-range indices are clamped for
 // the read and then transformed (mirror walls laterally/landward; elevation-forced swell ghost
 // on the seaward boundary j < 0).
@@ -138,11 +165,10 @@ Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, floa
         c.v = -c.v;
     }
     if (j < 0) {
-        // Seaward boundary ghost (Flather characteristic open boundary): prescribed free-surface
-        // elevation eta_b from two linear swell components; incoming Riemann invariant from the
-        // boundary elevation, outgoing invariant taken from the interior cell. This lets the
-        // mean water level set up / return flow adjust instead of pumping net mass into a
-        // closed domain.
+        // Seaward boundary ghost (Flather characteristic open boundary): free-surface elevation
+        // prescribed by the SAME shared WaveUB spectral field as ocean.slang/common.slang, so
+        // simulated and analytic surfaces join continuously at z = Z0 = -72 (no swell rotation
+        // mismatch; shoaling/breaking cap evaluated identically).
         float uInt = c.u;
         float vInt = c.v;
         float hInt = c.h;
@@ -150,61 +176,42 @@ Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, floa
         float xg = x0 + (float(ii) + 0.5) * cell;
         // ghost bed equals the boundary cell bed so a calm sea is an exact lake-at-rest state
         float zb = c.z;
-        float hRest = max(0.05, seaLevel + inflowMean - zb);
-        float cRest = sqrt(max(gravity * hRest, 1e-4));
-        // Spectral boundary forcing matching the rendered ocean components in
-        // shaders/common.slang oceanWaveHeight() (MUST MATCH L, A, dx, dy, phi and phase
-        // convention). The swash domain's seaward edge sits at z0=-72 (WAVE_Z0), where the
-        // analytic ocean field reduces to this exact alongshore sum, so simulated and
-        // far-field surfaces join continuously.
-        float shoalB = clamp(sqrt(2.1 / (max(hRest, 0.03) + 0.50)), 0.55, 2.0);
-        float ampScale = (inflowAmp / 0.235) * shoalB;
-        float ca = cos(inflowAngle), sa = sin(inflowAngle);
-        float spec = 0.0;
-        {
-            float L = 27.0; float A = 0.235; float dx0 = 0.1800; float dy0 = 0.9837; float phi = 0.0;
-            float dx = dx0 * ca - dy0 * sa;
-            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
-            float ph = w * time - k * dx * xg + phi; float s = sin(ph); float c = cos(ph);
-            spec += A * s * (1.0 + 0.32 * c);
+        float depthW = seaLevel + inflowMean - zb;
+        float depthEff = max(depthW, 0.02);
+        float fade = sstep(0.0, 0.55, max(depthW, 0.0)) * sstep(-0.02, 0.22, depthW);
+        float chopA = 0.55 * min(max(wv.hdr[2].w, 0.0), 2.0);
+        int nComp = int(wv.hdr[0].x + 0.5);
+        float etaW = 0.0;
+        float sumA = 0.0;
+        float2 domDir = float2(0.0, 1.0);
+        for (int ci = 0; ci < 10; ci++) {
+            if (ci >= nComp) break;
+            float4 A = wv.compA[ci];
+            float amp = A.w;
+            if (amp <= 1e-4) continue;
+            float4 B = wv.compB[ci];
+            if (B.w >= 3.5) continue; // normal-only short wave: not part of boundary elevation
+            float ks;
+            float kl = swWaveDispersionShoal(A.z, depthEff, ks);
+            float aEff = amp * ks * fade;
+            sumA += aEff;
+            // boundary plane z = WAVE_Z0 = -72 => (p.y - Z0) = 0
+            float ph = B.x * time - kl * (A.x * xg) + B.y;
+            float s = sin(ph), cs = cos(ph);
+            etaW += aEff * s * (1.0 + chopA * cs);
+            domDir += float2(A.x, A.y) * amp;
         }
-        {
-            float L = 17.5; float A = 0.135; float dx0 = -0.3600; float dy0 = 0.9330; float phi = 1.4;
-            float dx = dx0 * ca - dy0 * sa;
-            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
-            float ph = w * time - k * dx * xg + phi; float s = sin(ph); float c = cos(ph);
-            spec += A * s * (1.0 + 0.32 * c);
-        }
-        {
-            float L = 11.0; float A = 0.085; float dx0 = 0.5000; float dy0 = 0.8660; float phi = 3.0;
-            float dx = dx0 * ca - dy0 * sa;
-            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
-            spec += A * sin(w * time - k * dx * xg + phi);
-        }
-        {
-            float L = 7.3; float A = 0.050; float dx0 = -0.6200; float dy0 = 0.7846; float phi = 4.6;
-            float dx = dx0 * ca - dy0 * sa;
-            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
-            spec += A * sin(w * time - k * dx * xg + phi);
-        }
-        {
-            float L = 4.8; float A = 0.032; float dx0 = 0.7200; float dy0 = 0.6940; float phi = 2.2;
-            float dx = dx0 * ca - dy0 * sa;
-            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
-            spec += A * sin(w * time - k * dx * xg + phi);
-        }
-        {
-            float L = 3.1; float A = 0.020; float dx0 = -0.8200; float dy0 = 0.5724; float phi = 5.1;
-            float dx = dx0 * ca - dy0 * sa;
-            float k = SW_TWO_PI / L; float w = sqrt(gravity * k);
-            spec += A * sin(w * time - k * dx * xg + phi);
-        }
-        float st = 0.1800 * ca - 0.9837 * sa;
-        float ct = 0.1800 * sa + 0.9837 * ca;
-        float eta = seaLevel + inflowMean + ampScale * spec;
+        float lim = 0.78 * max(depthW, 0.05);
+        float cap = (sumA > lim) ? lim / max(sumA, 1e-4) : 1.0;
+        etaW *= cap;
+        float dl = length(domDir);
+        if (dl > 1e-4) domDir /= dl; else domDir = float2(0.0, 1.0);
+        float st = domDir.x;
+        float ct = domDir.y;
+        float eta = seaLevel + inflowMean + etaW;
         float hg = max(0.0, eta - zb);
         float cg = sqrt(max(gravity * hg, 0.0));
-        // decompose interior velocity along wave normal d=(st,ct) and tangent
+        // decompose interior velocity along dominant wave normal d=(st,ct) and tangent
         float unInt = uInt * st + vInt * ct;
         float utInt = uInt * ct - vInt * st;
         float unB = unInt + 2.0 * (cg - cInt);
