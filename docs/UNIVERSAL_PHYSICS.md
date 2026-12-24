@@ -88,3 +88,23 @@ from atomic/nuclear data so all higher layers agree.
   Fe/U semi-empirical binding, weak hook, kB T, Stefan-Boltzmann).
 - Not yet wired into renderer/swash/audio; next is canonical state + GPU float parity + replacing
   per-pillar approximations, then full 4-force/spatial-field kernels.
+
+## v1 advanced kernels landed (src/physics/advanced.{h,cpp})
+- Relativity: Lorentz boost/invariant interval/proper time/Doppler/E=mc² relativistic energy;
+  Schwarzschild radius/gravitational time dilation/ISCO/photon sphere/circular orbit energy,
+  weak-field light deflection, RK4 Schwarzschild radial geodesic integrator (black hole/orbit baseline).
+  No FTL/time-travel equations are implemented as established physics (closed timelike curves / quantum
+  gravity are unsolved; engine will reject acausal states).
+- Quantum/statistical: Planck units (length/time/mass/temp/energy), Planck blackbody spectrum &
+  Stefan-Boltzmann/Wien, hydrogen levels & Lyman-alpha, particle-in-box, quantum harmonic oscillator,
+  de Broglie, uncertainty, Fermi-Dirac/Bose-Einstein, Maxwell-Boltzmann, WKB tunneling, fine structure.
+- Thermodynamics/transport: ideal gas pressure + Sackur-Tetrode entropy, Carnot, Arrhenius, Stokes-Einstein,
+  capillary length, Reynolds, Stokes drag, Wiedemann-Franz, chemical potential.
+- Electromagnetism: Lorentz force, Poynting flux/radiation pressure, Larmor & dipole radiation,
+  cyclotron/plasma frequency, exact vacuum wave speed.
+- Astrophysics/cosmology: Kepler/vis-viva/escape/Hohmann/Roche/Jeans, Hubble parameter/law, Friedmann H²,
+  CMB T(z), Hawking temperature, black hole evaporation time, Schwarzschild entropy.
+- Standard Model effective table (17 quarks/leptons/gauge/Higgs with masses/charges/spin/coupling masks),
+  key nuclide atomic masses, reaction Q-value engine (D-T fusion 17.6 MeV, U-235 fission ~173 MeV for
+  Ba141+Kr92+3n), fundamental coupling constants (alpha_EM, alpha_s, alpha_W, dimensionless gravity).
+- advanced_physics_test.cpp: 49 checks pass (all formulas validated against known physical values).
