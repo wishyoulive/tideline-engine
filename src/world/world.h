@@ -1,5 +1,6 @@
 #pragma once
 #include "core/math.h"
+#include "world/shore_state.h"
 #include <vector>
 #include <string>
 
@@ -32,6 +33,10 @@ struct World {
     std::vector<float> heights; // HM*HM
     std::vector<Boulder> boulders;
     std::vector<CameraPreset> presets;
+    // Canonical shore/material/rock state (see world/shore_state.h + world/rock_gen.cpp).
+    std::vector<MaterialRec> materials;   // 32 entries
+    std::vector<RockRec> rocks;           // up to 64 boulders
+    std::vector<uint8_t> matTex;          // 1024x640 RGBA8 (SWASH grid): matId, flags, d50 class, manning mul
     uint32_t seed = 1337;
 
     void generate(uint32_t s);
@@ -40,6 +45,10 @@ struct World {
     float shoreZ(float x) const;
     V3 normalAt(float x, float z) const;
     float slope(float x, float z) const;
+    // Canonical queries for audio/footsteps/rendering.
+    int materialIndexAt(float x, float z) const;
+    const MaterialRec& materialRec(int idx) const;
+    float rockTopAt(float x, float z) const;  // max solid boulder top above terrain (or -1e30)
 
     // sunlight direction pointing toward the sun, from degrees above horizon / azimuth (0 = -Z, positive = +X)
     static V3 sunDirection(double elDeg, double azDeg);

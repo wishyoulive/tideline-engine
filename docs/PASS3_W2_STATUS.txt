@@ -1,0 +1,410 @@
+FINAL ORCHESTRATOR WRAP-UP (after W2 session timeout)
+=====================================================
+- W2 session timed out mid-finalization; its working tree was preserved and completed by orchestrator.
+- Root cause of Exner dz/sediment reading as zero: shoreTex was RGBA16F; tiny per-substep Exner dz
+  values underflowed/flushed in half-float. Switched shoreTex to RGBA32F (R32G32B32A32_SFLOAT),
+  matching swashTex/bedTex. Conservative Exner now persists: preset1 warmup60 dump showed
+  dz_min=-0.00008 m, sediment=15.3994, morph_budget_kg=0.410; warmup20: dz_min=-0.00006,
+  sediment=2.0377, morph_budget=0.071, hash=120aa4ad3a3abe3f, no NaN/blowout.
+- Persistent wetness/drying addendum: added shore.dryTau param (default 90 s, range 0.1..3600)
+  wired main.cpp -> SwashParams -> ShoreUB u[7][0] -> shore_state.slang. Wetness now retains a
+  receding-water film: wet = max(wetSolver, wetPrev*exp(-dt/dryTau), capillary equilibrium, footprint),
+  so rocks/sand stay dark/wet after submersion and dry gradually instead of flipping instantly dry.
+- Verified: clean build (2.53 MB), selftest 31 PASS / 0 FAIL, headless preset1 dump-sim stable,
+  temporary debug/probe edits removed. Updated tests/run_swash_tests.py included in commit.
+- Remaining deferred: full tests/run_swash_tests.py + docs baselines, preset1/3/4 closeup/underwater
+  visual pass, legacy shore.canonical=0 hash comparison, rock wake/breakage/audio hooks, W3/W1 merge
+  of foam/WaveUB into W2 swash layout, final joint/strata shading art tuning.
+
+PASS3 W2 STATUS REPORT — UNIVERSAL SHORE STATE + ROCK MULTI-PHASE AGGREGATE MODEL
+Worktree: C:/Users/saket/OneDrive/Documents/AIAAAgame/Real Life Engine/wt_rocks
+Branch: wave-rocks (base 46cce93)
+Commit: NONE — all work is currently uncommitted in the working tree.
+Date: 2026-12-24 (stopped on request; no final build/commit was performed)
+
+================================================================================
+1. WHAT WAS IMPLEMENTED (HIGH-LEVEL)
+================================================================================
+
+This session landed a compiling/running vertical slice of the w2 plan:
+
+A. Canonical foundation state
+- New CPU POD layout (src/world/shore_state.h, mirrored in shaders/surface.slang):
+  * MaterialRec[32] (128 B each): rho_bulk, E, nu, porosity, permeability, d50,
+    Manning n, cohesion, albedo/wet-darkening, mineral mix, cement/matrix/sigmaPhi/
+    grain density, flags/erodibility/roughness/flow resistivity, strata defaults.
+    8 active lithologies: beach sand, gravel lag, dune sand, sandstone, granite,
+    basalt, gneiss, cliff bedrock (remaining 24 slots fill with cliff).
+  * RockRec[64] (512 B each): center/radii/rot, seed, material id, subdiv, SDF
+    volume/mass/rho_bulk/porosity, strata tilt/freq/phase + two strata colour sets,
+    two internal cavities (center/radius in normalized local q-space), mineral mix,
+    clast d50/sigma_phi/matrix/cement, 5 joint planes (n.xyz, d), pad[16].
+  * worldData SSBO (36,864 B) uploaded once to scene bindings and available to
+    future audio/acoustics.
+  * matTex static 1024x640 RGBA8 over the swash grid: r=material id, g=flags
+    (MF_ROCK/ERODIBLE/GRAVEL/COHESIVE/OBSTACLE/CLIFF), b=log2 d50 class,
+    a=Manning multiplier encoded over 0..2.5. Generated deterministically from
+    World terrain + canonical rock solid columns + slope/sediment classification.
+  * shoreTex[2] ping-pong RGBA16F 1024x640: r=canonical wetness, g=Exner bed delta
+    dz [m], b=compaction, a=armouring. Initialized in Renderer::initSwash from
+    hydrostatic bed wetness and material baseline (rock=1, gravel=0.35, sand=0).
+  * New compute shader shaders/shore_state.slang (entry shore_step_main) and
+    Renderer pipeline/descriptor/dynamic-UBO wiring (shoreLayout, dsetShore[2],
+    pipeShore, uboShore packed per substep with swashUboStride). It reads solver
+    state/bed, swashElevTex, matTex, footprintTex and previous shore state, and is
+    intended to output new wetness/dz/compaction/armouring and update bed.g in
+    place with conservative Exner sediment exchange (finite mobile inventory
+    mobileDepth + dz, rho_bulk, Shields erosion, settling deposition, sediment cap,
+    wind/Bagnold saltation armouring with moisture threshold, footprint compaction,
+    canonical capillary wetness).
+  * Canonical elevation wiring:
+    - swashElevTex now bakes canonical rock obstacle top from the same SDF as the
+      mesh (no more separate ellipsoid dome; old top formula removed).
+    - swash_sim.slang loadCell reads canonical bed = elevTex + shoreTex.g +
+      footprint depression when canonical flag is on; solver reads matTex for
+      per-cell Manning multiplier and infiltration scale (rock 0.12, gravel 0.55,
+      sand 1.0).
+    - terrain vertex shader adds shoreTex.g + footprint depression to terrain
+      height; ocean swashBedAt adds shoreTex.g + footprint depression.
+    - FrameUB p12.z carries shore.canonical flag (0=legacy branch, 1=canonical).
+  * SwashUB u[7].w carries canonical flag (documented; legacy solver path still
+    contains original sediment erosion/deposition formula for hash comparison).
+
+B. Rock multi-phase aggregate generator (src/world/rock_gen.cpp)
+- Deterministic per-boulder RockSpec from Boulder seed: lithology selection,
+  joint plane set (same deterministic generation as former mesh code), strata
+  tilt/frequency/phase, per-lithology strata colours, mineral mix jitter,
+  log-normal clast d50/sigma_phi/matrix/cement, two internal cavities, and
+  deterministic 20^3 volume/mass integration of the solid SDF.
+- Single solid representation rockSurfaceRadius/rockSolidLocal/rockTopAtWorld:
+  fracture-clipped radial SDF + cavity subtraction. Used by:
+  * mesh generator generateRockMeshData (moved out of renderer.cpp), same ico
+    topology and fracture faceting, now writing 48 B vertices:
+    pos(3), nrm(3), localQ(3) normalized boulder frame, ao, rockId, fresh-flag.
+    AO baked from radial protrusion probes, joint plane proximity, cavity proximity.
+  * swash init obstacle elevation via column top of same solid.
+  * matTex rock mask / lithology.
+  * mass/volume/density/porosity/materials for future acoustic BVH/audio.
+- World now owns materials[32], rocks[17], matTex (1024*640*4) and exposes
+  materialIndexAt(x,z), materialRec(idx), rockTopAt(x,z) for audio/footsteps.
+
+C. Rock shading upgrade (shaders/rock.slang rewritten)
+- Reads worldData (StructuredBuffer binding 16), matTex (14), shoreTex (15),
+  footprint (11). 48 B vertex inputs.
+- Lithology-specific base + strata layering (bedding plane from RockRec, warped
+  layer id/colour, laminae with pixel-footprint AA).
+- Mineral table (quartz/feldspar/mica/mafic) blended fine grains with footprint
+  AA, 3D Voronoi log-normal pebble/crystal clasts, matrix/cement brightening and
+  porosity pits/vesicles.
+- Joint planes read from RockRec and evaluated on exact localQ used by mesh
+  generator, giving geometry-consistent dark crevices / calcite-quartz veins and
+  normal perturbation; baked AO + cavity proximity AO + joint AO.
+- Canonical wetness from shoreTex.r (plus run-up-aware capillary band above
+  instantaneous water surface); legacy wetness branch retained when flag=0.
+  Algae/barnacle band now derived from wet transition; wet darkening from material.
+- Underwater: spectral depth transmittance exp(-WATER_SIGMA*(...)) + caustic on
+  sun only, ambient from water body, removed cyan albedo tint; wet reflection
+  attenuated by depth transmittance.
+- Debug views in rock shader: 22 AO/cavity/porosity, 23 layerRand/layerCoord/
+  lithology, 24 underwater absorption*caustic. Terrain shader debug 20 canonical
+  shore (wet, 0.5+dz*50, armour), 21 material map, 24 depth/caustic.
+
+D. Terrain / ocean / common integration
+- common.slang includes surface.slang and adds manual-bilinear shoreSample and
+  footprintSample helpers.
+- terrain.slang: bindings 14/15; canonical wetness (shoreTex.r blended across
+  domain with shared capillary equilibrium fallback) replaces competing heuristics
+  when flag=1; legacy branch retained.
+- ocean.slang: binds footprintTex/shoreTex and adds canonical bed delta + footprint
+  in swashBedAt.
+- build.py: registers shore_step compute shader.
+- main.cpp: new tunable params with descriptions:
+  shore.canonical=1, shore.capillary=0.20 m, shore.exner.erode=4e-4 m/s,
+  shore.exner.deposit=1.0, shore.rhoBulk=1643 kg/m3, shore.mobileDepth=0.06 m,
+  shore.armour.rate=0.5 1/s, shore.compact.rate=0.02 1/s, shore.maxDz=0.25 m.
+  debug.view description extended for 20–24.
+- renderer.cpp dumpSim now reads back shoreTex[cur] RGBA16F, writes
+  `<prefix>shore.png` (r=wet, g=0.5+dz*50, b=comp, a=armour), and prints:
+  `[sim] shore wet=... dz_mean=... dz_min=... dz_max=... comp=... armour=... morph_budget_kg=...`
+  Existing `[sim] volume_m3 ...` line format preserved.
+
+================================================================================
+2. FILES CHANGED / ADDED
+================================================================================
+
+NEW files:
+- src/world/shore_state.h            canonical PODs (MaterialRec/RockRec/WorldData/ShoreUB/enums/API)
+- src/world/rock_gen.cpp             rock SDF/spec/mesh/material table/matTex generator
+- shaders/surface.slang              shared MaterialRec/RockRec/WorldData + material decode + wetness formula
+- shaders/shore_state.slang          shore_step_main compute pass (NOTE: currently contains temporary debug output, see bugs)
+- docs/PASS3_W2_STATUS.txt           this status report
+- shots/w2_rocks/base/*, shots/w2_rocks/new/*   generated verification PNGs/dumps (untracked test artifacts)
+
+MODIFIED files:
+- build.py                            added shore_step shader entry
+- src/world/world.h                   materials/rocks/matTex fields + materialIndexAt/materialRec/rockTopAt
+- src/world/world.cpp                 builds material table/rock specs/matTex in generate(); query methods; TEMP debug distribution print still present
+- src/sim/swash.h                     SwashParams canonical/Exner/shore fields
+- src/sim/swash.cpp                   reads new shore.* params; packs canonical flag into SwashUB u[7][3]
+- src/main.cpp                        defines shore.* params; debug.view doc updated
+- src/render/renderer.h               matTex, shoreTex[2], worldDataBuf, uboShore, shoreLayout/PipeLayout/dsetShore[2]/pipeShore, writeShoreDescriptors
+- src/render/renderer.cpp             scene bindings 14/15/16 (+11 VERTEX stage), swash bindings 7/14/15, shore layout/sets/pipeline, matTex/worldData/shoreTex creation+init, rock vertex stride 48, generateRockMeshData call site, recordSwashCompute canonical shore dispatch/transitions, initSwash SDF rock top + shore init, setCommon p12.z canonical, dumpSim shore readback/stats/shore.png; TEMP matTex GPU probe print still present
+- shaders/common.slang                includes surface.slang; shoreSample/footprintSample helpers
+- shaders/swash_sim.slang             canonical bindings 7/14/15; canonicalBedElev (elev+dz+footprint); per-cell matTex Manning/infiltration; canonical skips legacy sediment source/sink; dry-flat sed decay branch split
+- shaders/shore_state.slang           new pass (NOT finished; temp debug write active)
+- shaders/rock.slang                  full rewrite for aggregate shading/state/debug
+- shaders/terrain.slang               bindings 14/15; canonical VS elevation, canonical wetness, debug 20/21/24
+- shaders/ocean.slang                 bindings 11/15; canonical swashBedAt elevation
+
+Pre-existing untracked file docs/rsi_plan_pass3.md was read only, not modified by this work.
+
+================================================================================
+3. VERIFICATION / TEST RESULTS (ACTUAL NUMBERS)
+================================================================================
+
+Build:
+- `python build.py` succeeded with all 21 shader entries (including new shore_step)
+  and C++ units compiled/linked (build/tideline.exe ~2.52 MB) after fixing one
+  RWTexture2D.Load(int3) -> index syntax error in shore_state.slang.
+- NOTE: last few tool calls edited debug output only; final tree has NOT been
+  rebuilt after the very last temporary shader output change? (It was rebuilt and
+  run successfully: shore debug output showed mat.r/mat.g/mat.b mapping.)
+
+Baseline before edits (same machine, RTX 2050):
+- preset 1, 1280x720, warmup 30, beach:
+  init volume 61671.61510 m3, drift 0.05342%, foam 0.2703, max_speed 0.523,
+  wet_cells 299242, hash 4fbfd1739b5fdecd, sediment 0.0398.
+- bowl warmup 30: same geometry init, hash 8cb183002d72b1bc, max_speed 0.523.
+
+After implementing rock SDF obstacle + canonical wiring (with current known bug):
+- preset 1, 1280x720, warmup 10, beach:
+  init volume 61665.00046 m3 (changed because rock obstacles are now exact SDF tops
+  instead of analytic domes), min_bed -7.512, max_bed 26.992, wet_cells 299151,
+  drift 0.01705%, foam 0.0683, max_speed 0.376, sediment 0.0000,
+  shore wet=0.4677 dz_mean=0.000000 dz_min=0.00000 dz_max=0.00000 comp=0.0005
+  armour=0.5000, morph_budget_kg=0.000, hash fe631cd4e66f3bab,
+  frame time 13.85 ms (72.2 fps).
+- preset 1, 320x180, warmup 100, beach:
+  drift -0.01024%, foam 1.3594, max_speed 0.389, sediment 0.0000,
+  shore wet=0.4677 dz_mean=0.000000 comp=0.0035 armour=0.5452 morph_budget 0.000,
+  hash 259ae164f596c8be, frame time 44.17 ms (likely includes first-use/shader
+  compilation or debug; not a clean perf measurement).
+- CPU matTex distribution over 655,360 cells:
+  sand 179,329; gravel 195,498; dune 27,073; sandstone 469; granite 453;
+  basalt 21; gneiss 51; cliff 252,466.
+  flags: sand/dune flags10 206,402; gravel flags6 195,498; cliff flags33 252,466;
+  rock obstacle cells ~994 (sum of rock lithologies).
+- GPU readback probe of matTex (center cell 512,320 and cell 512,320 etc.):
+  center=(0,10,54,94), p0=(0,10,54,94) -> proves the uploaded RGBA8 texture bytes
+  are correct (sand material id 0, flags 10, d50 class 54, manning byte 94).
+- Debug shot dbg21 (material map view) and p1.png rendered; no crash, no NaN,
+  rocks visibly show new strata/joint-plane shading (joint lines currently too
+  thick/dark — see bugs).
+- Visual shots generated: shots/w2_rocks/new/{p1.png,p1w100.png,dbg20.png,dbg21.png,
+  dbg.png, dbg_shore.png, sim_p1_* / w100_* / dbg_*}.
+- NOT RUN after changes: presets 3/4, closeup shots, underwater shot, bowl/lake
+  rest, channel/dry, `tests/run_swash_tests.py`, legacy `shore.canonical=0` hash
+  reproduction, Vulkan validation layer run.
+
+================================================================================
+4. CURRENT KNOWN BUGS / UNFINISHED ITEMS (IMPORTANT — READ BEFORE CONTINUING)
+================================================================================
+
+1) TEMPORARY DEBUG EDITS ARE STILL IN THE WORKING TREE. Must be reverted first:
+   - shaders/shore_state.slang final write is currently:
+       shoreOut[ip] = float4(mat.r, mat.g, mat.b, 1.0);
+     It MUST be restored to:
+       shoreOut[ip] = float4(wet, dzNew, compNew, armourNew);
+     As-is, canonical shoreTex output (wetness/dz/comp/armour) is NOT being written.
+   - src/world/world.cpp World::generate has a temporary `[w2] mat ...` censored
+     distribution fprintf block that should be removed.
+   - src/render/renderer.cpp dumpSim has a temporary `[sim] matTex gpu probe ...`
+     readback of matTex to stMat with fprintf; remove (or replace with clean opt-in
+     debug if desired).
+2) CANONICAL EXNER / SHORESTEP DOES NOT YET PRODUCE EROSION (dz=0, sediment=0):
+   Before the temporary debug write, shore_step ran (wetness followed solver,
+   compaction grew to 0.0035 over 100 warmup steps), but dz stayed exactly 0 and
+   sediment stayed 0.0000. Debug output showed material flags/values in the shader
+   were not being interpreted as expected: temporary `float(flags)/255.0` output
+   read back as green=255 everywhere, while direct GPU copy of matTex bytes is
+   correct (0,10,54,94). Later temp `mat.r/mat.g/mat.b` debug showed center pixel
+   [0,255,54] — blue normalized as expected (~54/255), green saturated/odd. Root
+   cause not yet isolated (suspect shader decode / temp debug interaction, channel
+   scale/swizzle, or descriptor binding/layout issue in shore_state; verify with
+   validation layers and a clean readback of matTex.load components). Until fixed,
+   matFlagsFromTex returns wrong bits (often 255 => rock), so erodible=false and
+   Exner exchange never runs. Must verify: nonzero dz_min/dz_max, nonzero sediment,
+   mass conservation (morph_budget + advective flux), lake-at-rest with zero
+   forcing, no NaNs, stable CFL.
+3) shore_state.slang has not been validated for conservative exchange:
+   - Writes bedRW.g in place while also bound as storage image in shore layout;
+     needs Vulkan validation check for hazards/layouts and verification that next
+     substep's swash input sees updated sed and bank/surface layouts are consistent.
+   - Erosion/deposition magnitudes/parameter defaults are untested; mobile inventory
+     and rho_bulk conversion may need calibration for visible but stable change.
+   - Legacy path `shore.canonical=0` has not been compared against base hash; note
+     shore_step is skipped in legacy mode but swashLayout now has extra bindings and
+     rock obstacle init differs (elevTex uses SDF instead of ellipsoid), so exact old
+     hash cannot match unless rock obstacle legacy path is also retained/flagged.
+4) Rock shading:
+   - Joint plane crevice width/darkness is too large/heavy in p1 (black polygonal
+     vein-like lines); tune crackW/vein threshold/contrast and ensure joint plane
+     AA/softening. Strata layers/clasts/cement/pores need visual closeup review.
+   - 3D Voronoi 27-tap + multiple fbm/vnoise calls may be expensive; measure GPU
+     frame time and consider texture-based detail (per plan) or lower taps / AA.
+   - Geometry-consistent joint check: localQ passed from mesh is exact inverse
+     normalized frame; verify visually at closeups that dark seams sit exactly on
+     facets; currently looks aligned but exaggerated.
+   - Cavities are internal SDF spheres only; mesh does not carve holes; rockTopAt
+     uses cavity subtraction so if cavities ever touch surface obstacle could differ
+     slightly from visual mesh (currently centers intended interior; verify bbox).
+   - No breakage/fresh-fracture physics, no cavity gas/bubble release hook yet
+     (fresh vertex flag only visual tint).
+5) Canonical wetness / terrain / ocean:
+   - Not yet verified for run-up continuity across swash domain boundary; shore.r
+     is mostly bed.r + capillary sea fringe + footprint wet; rock capillary band
+     adds run-up-aware band from waterSurfaceElevation; check seam mismatch and
+     legacy flag=0 branch.
+   - Terrain VS height now adds dz+footprint only when canonical; mesh/render
+     possible mismatch with rock top (terrain doesn't know rockTop; intended for
+     terrain mesh only) — verify no terrain poke-through at boulders.
+   - Ocean swashBedAt binds footprintTex/shoreTex; check depth/papering/first-frame
+     layout and that ocean VS still handles dry rock vertices.
+6) Solver/terrain material coupling:
+   - Only per-cell Manning multiplier and infiltration scaling are wired into
+     swash_sim; erodibility/d50/armour live in shore_step (currently broken by
+     bug #2). Per-cell matTex d50 in swash_sim's legacy theta path not used when
+     canonical skips erosion block.
+   - Rock wake/TKE/foam source mask from boulders not implemented; no cavity gas
+     release; no saltation particles coupling; wind armouring formula implemented
+     in shore_state but untested.
+   - Exner does not yet have a separate bed-sediment inventory texture beyond
+     mobileDepth+dz approximation; verify finite depletion (dz floor = -mobileDepth).
+7) Audio/acoustic consistency:
+   - RockRec mass/volume/rho_bulk/porosity/E/nu/permeability/d50 + World material
+     queries exist and worldData SSBO is bound in scene, but interactive.cpp still
+     builds old ellipsoid acoustic obstacles (w4-owned; intentionally untouched).
+   - No CPU triangle export helper yet beyond generateRockMeshData (callable);
+     no breakage event hook.
+8) Debug views 20-24 only partially implemented (terrain 20/21/24, rock 22/23/24;
+   ocean lacks 20-21); verify debug outputs under tone mapping and clean naming.
+9) Dump/test compatibility:
+   - `[sim] shore ...` extra line and `_shore.png` extra dump file added; existing
+     test regex still matches volume_m3 line, but T0 static checks in
+     tests/run_swash_tests.py are stale (expect bindings [0..5], SwashUB 160 B,
+     shader count etc.) and will fail; update tests/docs in merge or follow w5.
+   - Build artifacts in shots/w2_rocks/ are untracked; clean or keep intentionally.
+10) Code hygiene:
+   - Old IcoCache/getIco implementation remains unused in renderer.cpp after
+     moving mesh gen to rock_gen.cpp (remove or leave, no functional issue).
+   - rock_gen.cpp has unused flagSet() warning; renderer/world debug prints noted.
+   - rock_gen.cpp volume integration 20^3 deterministic (~few % mass accuracy);
+     cavities not carved in mesh.
+   - `shaders/shore_state.slang` has minor unused locals (minDepthFlag, minDepth).
+   - rock.slang includes matTex binding declared but not used (okay, layout binds
+     it; may trigger unused warning).
+   - Commit has NOT been made; branch has no new commit hash. docs/rsi_plan_pass3.md
+     was already untracked at start.
+
+================================================================================
+5. PRIORITIZED TODO LIST (TO FINISH AND MERGE INTO MAIN)
+================================================================================
+
+P0 — Immediate cleanup + fix canonical state correctness
+1. Revert the three temporary debug edits:
+   - shore_state.slang restore shoreOut = (wet, dzNew, compNew, armourNew).
+   - remove world.cpp mat distribution fprintf.
+   - remove renderer.cpp dumpSim matTex probe/stMat buffer/fprintf.
+2. Isolate and fix matTex decode in shore_state (bug #2). Suggested checks:
+   - Run with --validate (Vulkan validation) to catch descriptor/layout/hazard errors.
+   - Verify descriptor bindings for shore set (all 8 bindings, dynamic UBO range/offset)
+     and confirm `matTex.Load(int3(i,j,0))` yields normalized 0..1 in Slang; try
+     `[[vk::image_format("rgba8")]]` / sampler path / ByteAddressBuffer if necessary.
+   - Add a temporary clean debug output (or readback) to prove flags/d50/Manning
+     decode matches CPU matTex at known cells, then remove.
+3. Rebuild and verify canonical Exner:
+   - dump-sim on beach warmup 30/300: dz nonzero bounded within maxDz/mobileDepth,
+     sediment nonzero and <=0.20, morph_budget plausible; no NaN; max_speed sane;
+     volume drift comparable to baseline (< ~0.1% closed cases).
+   - Lake-at-rest/bowl closed: drift <0.005%, max_speed <0.01, foam 0.
+   - Verify footprint coupling: stampFootprint in interactive or synthetic test
+     shifts solver/canonical bed and terrain/ocean visual.
+4. Verify legacy flag `shore.canonical=0` compiles/runs and ideally reproduces old
+   solver hash. If rock obstacle SDF must be gated too, add a legacy obstacle path
+   or document intentional baseline change.
+
+P1 — Vertical slice completeness / visual verification
+5. Run and inspect required headless shots: presets 1/3/4, rock closeups,
+   underwater camera, debug views 20–24; compare no regressions/crashes, check
+   wet band/capillary/strata/joints/clasts/cement/pores/underwater no cyan wash.
+6. Tune rock.slang: reduce joint crack/vein thickness and darkness, tune strata
+   contrast, clast visibility and pore/cement; improve AA; check performance on
+   RTX 2050 (target ~60fps) and consider texture detail/LOD if too slow.
+7. Verify geometry consistency by comparing mesh silhouette vs rockTopAt at
+   swash cells / closeup; ensure cavity representation doesn't cause top mismatch.
+8. Fix any shore_state/terrain/ocean seam artifacts; confirm wetness single source
+   across terrain+rock (no remaining competing sea/waterline heuristics when
+   canonical flag is on).
+
+P2 — Coupling / features from w2 plan still deferred
+9. Rock wake/TKE/foam source mask in neighbor cells around rock obstacles; optional
+   cavity gas release into future w3 foam population.
+10. Couple per-cell matTex material table more completely into solver (friction
+    validated, explicit erodibility used consistently; saltation/particle coupling).
+11. Expose `worldData`/material queries + CPU rock triangles for w4 audio BVH and
+    replace old acoustic ellipsoids in interactive.cpp when merging w4 (do not
+    conflict with w4 claim).
+12. Add clean CPU test/dump utilities: material table/matTex report, rock
+    volume/mass/obstacle consistency test, shore state conservation check integrated
+    into tests/run_swash_tests.py (update stale T0 expectations for bindings/shader
+    count/SwashUB size; add T13 shore/rock checks).
+13. Update docs (SWASH_SIM.md / README or new W2 docs) describing canonical state,
+    matTex channels, shoreTex channels, ShoreUB layout, parameters, debug views,
+    legacy flag and merge notes for w1/w3/w4/w5 (bindings 14/15/16 scene; swash
+    7/14/15; future w1 binding 8 WaveUB and w3 9–13 foam remain untouched; shoreTex
+    separate from bedTex).
+
+P3 — Merge / integration into main
+14. Rebase onto main after other workers; resolve shared-file edits:
+    - renderer.cpp descriptor/pipeline/record ranges (additive; preserve w1 WaveUB
+      binding 8 in swash, w3 foam textures/descriptors, w4 audio readback, w5
+      terrain/cloud/detail bindings 17–24; our scene 14/15/16 and swash 7/14/15).
+    - shaders/common.slang (we only added include surface + shore/footprint helpers;
+      preserve w1 FrameUB/optics and w3 foam block).
+    - shaders/terrain.slang (we edited bindings/VS/wetness/debug; preserve w1/w5
+      lighting/reflection ranges and w5 detail bindings).
+    - shaders/rock.slang (our rewrite + w5 detail/noise texture optimization).
+    - shaders/swash_sim.slang (w1 ghost lines, w3 foam block; our 36-44/112-130/
+      660-715-equivalent edits moved sediment exchange to shore_step).
+15. Re-run `python build.py`, full test suite/shots, performance checks after merge;
+    commit branch with clear message listing features/risks.
+16. Clean test artifacts/build outputs; ensure no temp probes remain.
+
+================================================================================
+6. QUICK REFERENCE OF KEY LAYOUTS / BINDINGS ADDED
+================================================================================
+Scene set (set 0) additions:
+  11 footprintTex stage expanded to VERTEX|FRAGMENT (needed by terrain VS helper)
+  14 matTex (SAMPLED_IMAGE, VERTEX|FRAGMENT)
+  15 shoreTex[swashCur] (SAMPLED_IMAGE, VERTEX|FRAGMENT; updated each frame in
+     writeSceneSwashDescriptors)
+  16 worldData (STORAGE_BUFFER, MaterialRec[32]+RockRec[64], VERTEX|FRAGMENT)
+Swash compute layout additions:
+  7 matTex, 14 shoreTex[p], 15 footprintTex (all SAMPLED_IMAGE compute)
+  binding 8 intentionally left free for w1 WaveUB; 9–13 free for w3 foam.
+New shore compute layout:
+  0 UBO dynamic ShoreUB (128 B) 1 stateRW(storage) 2 bedRW(storage)
+  3 swashElevTex(sampled) 4 matTex(sampled) 5 footprint(sampled)
+  6 shoreIn(sampled) 7 shoreOut(storage)
+Descriptor pool enlarged: 48 sets; UB 48, UB_DYNAMIC 8, sampler 32, sampled 128,
+storage image 32, storage buffer 16.
+Rock vertex: 48 B attributes loc0 pos, loc1 nrm, loc2 localQ, loc3 (rockId, ao,
+fresh flags).
+matTex encoding: r=matId byte, g=flags byte, b=round(log2(d50/5e-5)/11*255),
+a=round(clamp(manning/0.025,0,2.5)/2.5*255).
+ShoreUB: u0=(nx,nz,substep,canonical), u1=(x0,z0,cell,dt),
+u2=(time,seaLevel,g,friction), u3=(capillary,exnerErode,exnerDeposit,rhoBulk),
+u4=(mobileDepth,armourRate,compactRate,maxDz),
+u5=(windSpeed,windAngle,windDrag,1), u6=(sedimentErode,sedimentDeposit,
+shieldsCrit,settling), u7=pad.
+matTex/shoreTex grid matches SWASH grid: 1024x640, x0=-128,z0=-72,cell=0.25.

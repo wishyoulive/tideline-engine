@@ -13,6 +13,8 @@
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;   // r=h, g=qx, b=qy, a=foam F
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;     // r=wetness, g=suspended sediment, b=stranded foam, a=TKE
 [[vk::binding(12, 0)]] Texture2D<float> swashElevTex; // solver bed incl. rock obstacles (grid-centre R32F)
+[[vk::binding(11, 0)]] Texture2D<float4> footprintTex; // canonical footprint deformation (RGBA8)
+[[vk::binding(15, 0)]] Texture2D<float4> shoreTex;     // canonical shore state (RGBA32F)
 
 struct VSIn { [[vk::location(0)]] float2 xz : POSITION; };
 struct VSOut {
@@ -37,7 +39,15 @@ float swashBedAt(float2 p) {
     float v10 = swashElevTex.Load(int3(b, 0));
     float v01 = swashElevTex.Load(int3(c, 0));
     float v11 = swashElevTex.Load(int3(d, 0));
-    return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+    float e = lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+    if (u.p12.z > 0.5) {
+        int2 ci = clamp(int2(floor(g + 0.5)), int2(0, 0), int2(1023, 639));
+        float4 sh = shoreTex.Load(int3(ci, 0));
+        e += sh.g;
+        float inFp; float4 fp = footprintSample(footprintTex, p, inFp);
+        if (inFp > 0.5) e += -0.026 * fp.r + 0.007 * fp.a;
+    }
+    return e;
 }
 
 // Vertex-stage wave height with per-component band limiting: each spectral component is

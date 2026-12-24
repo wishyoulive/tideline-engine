@@ -1,0 +1,469 @@
+// Deterministic multi-phase rock aggregate generator + canonical material table/texture.
+// Single solid representation (radial fracture-clipped SDF + internal cavities) drives:
+//   - the visual ico mesh (48 B vertex: pos, nrm, localQ, AO, rockId, flags)
+//   - the swash obstacle elevation (vertical column top of the same solid)
+//   - mass / bulk density / porosity / acoustic material records
+//   - matTex per-cell lithology + flags used by solver/shore_step/terrain/audio
+#include "world/world.h"
+#include <cmath>
+#include <algorithm>
+#include <cstring>
+#include <map>
+
+namespace tl {
+namespace {
+
+inline uint32_t fullHash(uint32_t h){
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return h;
+}
+float hashF(uint32_t seed, uint32_t k){
+    uint32_t h = seed * 747796405u + k * 2891336453u + 12345u;
+    return (float)(fullHash(h) & 0xFFFFFFu) / 16777216.0f;
+}
+
+struct IcoCache { std::vector<V3> verts; std::vector<uint32_t> faces; };
+std::map<int, IcoCache> gIco;
+const IcoCache& getIco(int subdiv){
+    auto it = gIco.find(subdiv); if(it != gIco.end()) return it->second;
+    IcoCache c;
+    const float t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+    V3 v[12] = {
+        normalize(V3{-1,t,0}), normalize(V3{1,t,0}), normalize(V3{-1,-t,0}), normalize(V3{1,-t,0}),
+        normalize(V3{0,-1,t}), normalize(V3{0,1,t}), normalize(V3{0,-1,-t}), normalize(V3{0,1,-t}),
+        normalize(V3{t,0,-1}), normalize(V3{t,0,1}), normalize(V3{-t,0,-1}), normalize(V3{-t,0,1})
+    };
+    for(auto& p : v) c.verts.push_back(p);
+    uint32_t f[20][3] = {
+        {0,11,5},{0,5,1},{0,1,7},{0,7,10},{0,10,11},{1,5,9},{5,11,4},{11,10,2},{10,7,6},{7,1,8},
+        {3,9,4},{3,4,2},{3,2,6},{3,6,8},{3,8,9},{4,9,5},{2,4,11},{6,2,10},{8,6,7},{9,8,1}
+    };
+    for(auto& t3 : f){ c.faces.push_back(t3[0]); c.faces.push_back(t3[1]); c.faces.push_back(t3[2]); }
+    for(int s = 0; s < subdiv; s++){
+        std::map<uint64_t,uint32_t> mid;
+        auto midpoint = [&](uint32_t a, uint32_t b)->uint32_t{
+            uint64_t key = a < b ? ((uint64_t)a << 32) | b : ((uint64_t)b << 32) | a;
+            auto it2 = mid.find(key); if(it2 != mid.end()) return it2->second;
+            V3 m = normalize((c.verts[a] + c.verts[b]) * 0.5f);
+            uint32_t idx = (uint32_t)c.verts.size(); c.verts.push_back(m); mid[key] = idx; return idx;
+        };
+        std::vector<uint32_t> nf; nf.reserve(c.faces.size() * 4);
+        for(size_t i = 0; i < c.faces.size(); i += 3){
+            uint32_t a = c.faces[i], b = c.faces[i+1], d = c.faces[i+2];
+            uint32_t ab = midpoint(a,b), bc = midpoint(b,d), ca = midpoint(d,a);
+            nf.insert(nf.end(), {a,ab,ca, b,bc,ab, d,ca,bc, ab,bc,ca});
+        }
+        c.faces.swap(nf);
+    }
+    return gIco.emplace(subdiv, std::move(c)).first->second;
+}
+
+uint32_t matFlags(const MaterialRec& m){ return (uint32_t)std::lround(m.p[5].x); }
+
+float encodeD50Class(float d50){
+    d50 = clampf(d50, 5e-5f, 0.1024f);
+    float t = std::log2(d50 / 5e-5f) / 11.0f;
+    return clampf(t, 0.0f, 1.0f) * 255.0f;
+}
+
+void setMaterial(MaterialRec& m, float rho, float E, float nu, float poro,
+                 float perm, float d50, float mann, float coh,
+                 V3 albedo, float wetDark, V3 minerals,
+                 float cement, float matrix, float sigmaPhi, float grainRho,
+                 uint32_t flags, float erod, float rough, float flowRes,
+                 float strataFreq, float strataContrast, float albedoVar){
+    m.p[0] = mk4(rho, E, nu, poro);
+    m.p[1] = mk4(perm, d50, mann, coh);
+    m.p[2] = mk4(albedo.x, albedo.y, albedo.z, wetDark);
+    m.p[3] = mk4(minerals.x, minerals.y, minerals.z,
+                 clampf(1.0f - minerals.x - minerals.y - minerals.z, 0.0f, 1.0f));
+    m.p[4] = mk4(cement, matrix, sigmaPhi, grainRho);
+    m.p[5] = mk4((float)flags, erod, rough, flowRes);
+    m.p[6] = mk4(strataFreq, strataContrast, albedoVar, 0.0f);
+    m.p[7] = mk4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+} // namespace
+
+void buildMaterialTable(std::vector<MaterialRec>& mats){
+    mats.assign(32, MaterialRec{});
+    // 0 quartz beach sand
+    setMaterial(mats[MAT_SAND], 1643.0f, 0.03e9f, 0.30f, 0.40f,
+                1.0e-10f, 2.5e-4f, 0.023f, 0.0f,
+                V3{0.60f, 0.50f, 0.385f}, 0.45f, V3{0.82f, 0.10f, 0.05f},
+                0.0f, 0.0f, 0.55f, 2650.0f,
+                MF_ERODIBLE | MF_COHESIVE, 1.0f, 0.80f, 8000.0f, 0.0f, 0.0f, 0.35f);
+    // 1 gravel / cobble lag
+    setMaterial(mats[MAT_GRAVEL], 1800.0f, 0.06e9f, 0.28f, 0.32f,
+                1.0e-8f, 0.018f, 0.030f, 0.0f,
+                V3{0.45f, 0.42f, 0.38f}, 0.35f, V3{0.55f, 0.15f, 0.10f},
+                0.05f, 0.15f, 1.20f, 2650.0f,
+                MF_ERODIBLE | MF_GRAVEL, 0.65f, 0.90f, 1200.0f, 0.0f, 0.0f, 0.55f);
+    // 2 dune / inland fine sand
+    setMaterial(mats[MAT_DUNE_SAND], 1700.0f, 0.025e9f, 0.30f, 0.42f,
+                2.0e-10f, 1.8e-4f, 0.024f, 0.0f,
+                V3{0.68f, 0.58f, 0.45f}, 0.40f, V3{0.86f, 0.08f, 0.04f},
+                0.0f, 0.0f, 0.50f, 2650.0f,
+                MF_ERODIBLE | MF_COHESIVE, 0.90f, 0.78f, 9000.0f, 0.0f, 0.0f, 0.30f);
+    // 3 sandstone (bedded clastic)
+    setMaterial(mats[MAT_SANDSTONE], 2173.0f, 25.0e9f, 0.25f, 0.18f,
+                5.0e-13f, 3.5e-4f, 0.035f, 4.0e6f,
+                V3{0.55f, 0.42f, 0.30f}, 0.30f, V3{0.62f, 0.18f, 0.07f},
+                0.30f, 0.28f, 0.90f, 2650.0f,
+                MF_ROCK, 0.05f, 0.86f, 250000.0f, 8.0f, 0.55f, 0.55f);
+    // 4 granite (crystalline)
+    setMaterial(mats[MAT_GRANITE], 2640.0f, 50.0e9f, 0.27f, 0.015f,
+                1.0e-15f, 0.0025f, 0.040f, 12.0e6f,
+                V3{0.42f, 0.40f, 0.37f}, 0.22f, V3{0.30f, 0.45f, 0.15f},
+                0.03f, 0.02f, 0.70f, 2670.0f,
+                MF_ROCK, 0.01f, 0.74f, 1200000.0f, 3.1f, 0.16f, 0.40f);
+    // 5 basalt (mafic, vesicular)
+    setMaterial(mats[MAT_BASALT], 2668.0f, 60.0e9f, 0.29f, 0.08f,
+                1.0e-14f, 6.0e-4f, 0.042f, 15.0e6f,
+                V3{0.18f, 0.18f, 0.20f}, 0.18f, V3{0.05f, 0.15f, 0.10f},
+                0.08f, 0.62f, 1.00f, 2900.0f,
+                MF_ROCK, 0.02f, 0.80f, 700000.0f, 2.2f, 0.30f, 0.35f);
+    // 6 gneiss (foliated metamorphic)
+    setMaterial(mats[MAT_GNEISS], 2695.0f, 45.0e9f, 0.28f, 0.02f,
+                1.0e-15f, 0.0014f, 0.040f, 10.0e6f,
+                V3{0.36f, 0.36f, 0.35f}, 0.24f, V3{0.25f, 0.35f, 0.28f},
+                0.03f, 0.08f, 1.10f, 2750.0f,
+                MF_ROCK, 0.02f, 0.78f, 900000.0f, 6.0f, 0.70f, 0.45f);
+    // 7 cliff / headland weathered bedrock
+    setMaterial(mats[MAT_CLIFF], 2500.0f, 30.0e9f, 0.27f, 0.05f,
+                1.0e-13f, 0.0020f, 0.045f, 8.0e6f,
+                V3{0.33f, 0.31f, 0.28f}, 0.25f, V3{0.35f, 0.30f, 0.15f},
+                0.05f, 0.20f, 1.00f, 2650.0f,
+                MF_ROCK | MF_CLIFF, 0.02f, 0.85f, 350000.0f, 4.0f, 0.45f, 0.50f);
+    for(int i = MAT_ACTIVE_COUNT; i < 32; i++) mats[i] = mats[MAT_CLIFF];
+}
+
+void buildRockSpecs(World& w){
+    w.rocks.clear();
+    if(w.materials.empty()) buildMaterialTable(w.materials);
+    for(size_t bi = 0; bi < w.boulders.size() && w.rocks.size() < 64; bi++){
+        const Boulder& b = w.boulders[bi];
+        RockRec r{};
+        uint32_t seed = b.seed;
+        float base = w.heightAt(b.x, b.z);
+        V3 center{ b.x, base + b.ry * 0.26f, b.z };
+        r.centerRad = mk4(center.x, center.y, center.z, 0.0f);
+        r.radiiRot = mk4(b.rx, b.ry, b.rz, b.rot);
+        float lithSel = hashF(seed, 901u);
+        int matId = MAT_GRANITE;
+        if(lithSel < 0.24f) matId = MAT_SANDSTONE;
+        else if(lithSel < 0.42f) matId = MAT_BASALT;
+        else if(lithSel < 0.58f) matId = MAT_GNEISS;
+        else matId = MAT_GRANITE;
+        const MaterialRec& M = w.materials[matId];
+        float poro = M.p[0].w * (0.75f + 0.5f * hashF(seed, 902u));
+        float grainRho = M.p[4].w;
+        float rhoBulk = grainRho * (1.0f - poro);
+        r.ident = mk4((float)seed, (float)matId, 0.0f, (float)b.subdiv);
+        r.mass = mk4(0.0f, 0.0f, rhoBulk, poro);
+        // joint / fracture planes (same deterministic set as the sculpted mesh)
+        for(int k = 0; k < 5; k++){
+            float az = hashF(seed, 100u + (uint32_t)k * 17u) * 6.2831853f;
+            float el = (hashF(seed, 200u + (uint32_t)k * 19u) - 0.30f) * 1.5f;
+            float ce = std::cos(el);
+            V3 n{ ce * std::cos(az), std::sin(el), ce * std::sin(az) };
+            float nl = std::max(1e-4f, std::sqrt(n.x*n.x + n.y*n.y + n.z*n.z));
+            float pd = 0.78f + 0.20f * hashF(seed, 300u + (uint32_t)k * 23u);
+            r.joints[k] = mk4(n.x/nl, n.y/nl, n.z/nl, pd);
+        }
+        // strata bedding
+        float tiltX = 0.10f * (hashF(seed, 401u) - 0.5f);
+        float tiltZ = 0.10f * (hashF(seed, 402u) - 0.5f);
+        float freq = M.p[6].x; if(freq < 1.0f) freq = 3.1f;
+        freq *= 0.85f + 0.30f * hashF(seed, 403u);
+        float phase = hashF(seed, 404u) * 6.2831853f;
+        r.strata = mk4(tiltX, tiltZ, freq, phase);
+        V3 colA{0.42f,0.40f,0.37f}, colB{0.52f,0.48f,0.44f};
+        float contrast = M.p[6].y;
+        float lamina = 8.0f;
+        if(matId == MAT_SANDSTONE){
+            float warm = hashF(seed, 405u);
+            colA = V3{0.52f + 0.06f*warm, 0.38f + 0.04f*warm, 0.24f};
+            colB = V3{0.70f, 0.57f, 0.40f - 0.05f*warm};
+            contrast = 0.45f + 0.22f*hashF(seed, 406u);
+            lamina = 10.0f + 5.0f * hashF(seed, 407u);
+        } else if(matId == MAT_BASALT){
+            colA = V3{0.12f, 0.125f, 0.145f};
+            colB = V3{0.23f, 0.22f, 0.23f};
+            contrast = 0.25f + 0.15f * hashF(seed, 406u);
+            lamina = 3.0f + 2.0f * hashF(seed, 407u);
+        } else if(matId == MAT_GNEISS){
+            colA = V3{0.17f, 0.17f, 0.20f};
+            colB = V3{0.52f, 0.50f, 0.46f};
+            contrast = 0.55f + 0.22f * hashF(seed, 406u);
+            lamina = 7.0f + 3.0f * hashF(seed, 407u);
+        } else {
+            float warm = hashF(seed, 405u);
+            colA = V3{0.36f + 0.06f*warm, 0.345f + 0.05f*warm, 0.32f};
+            colB = V3{0.53f, 0.49f, 0.44f};
+            contrast = 0.12f + 0.10f * hashF(seed, 406u);
+            lamina = 2.0f + 1.5f * hashF(seed, 407u);
+        }
+        r.strataColA = mk4(colA.x, colA.y, colA.z, contrast);
+        r.strataColB = mk4(colB.x, colB.y, colB.z, lamina);
+        V3 mix{ M.p[3].x, M.p[3].y, M.p[3].z };
+        float jitter = 0.12f;
+        mix.x = clampf(mix.x + jitter * (hashF(seed, 410u) - 0.5f) * 0.5f, 0.02f, 0.9f);
+        mix.y = clampf(mix.y + jitter * (hashF(seed, 411u) - 0.5f) * 0.5f, 0.02f, 0.9f);
+        mix.z = clampf(mix.z + jitter * (hashF(seed, 412u) - 0.5f) * 0.4f, 0.01f, 0.7f);
+        r.mineralMix = mk4(mix.x, mix.y, mix.z, std::max(0.0f, 1.0f - mix.x - mix.y - mix.z));
+        float d50 = M.p[1].y * (0.75f + 0.5f * hashF(seed, 420u));
+        float sigmaPhi = M.p[4].z * (0.85f + 0.30f * hashF(seed, 421u));
+        float matrixFrac = M.p[4].y * (0.8f + 0.4f * hashF(seed, 422u));
+        float cementFrac = M.p[4].x * (0.8f + 0.4f * hashF(seed, 423u));
+        r.clast = mk4(d50, sigmaPhi, clampf(matrixFrac, 0.0f, 0.85f), clampf(cementFrac, 0.0f, 0.7f));
+        auto cavityFor = [&](uint32_t k)->F4{
+            float az = hashF(seed, 600u + k) * 6.2831853f;
+            float el = (hashF(seed, 620u + k) - 0.5f) * 1.8f;
+            float radCenter = 0.12f + 0.20f * hashF(seed, 640u + k);
+            float cr = 0.10f + 0.14f * hashF(seed, 660u + k);
+            float ce = std::cos(el);
+            return mk4(ce * std::cos(az) * radCenter, std::sin(el) * radCenter * 0.8f,
+                       ce * std::sin(az) * radCenter, cr);
+        };
+        r.cavity = cavityFor(0u);
+        r.cavity2 = cavityFor(1u);
+        if(hashF(seed, 680u) < 0.35f) r.cavity2.w = 0.0f;
+        {
+            const int N = 20;
+            int solidCount = 0;
+            for(int kz = 0; kz < N; kz++) for(int ky = 0; ky < N; ky++) for(int kx = 0; kx < N; kx++){
+                V3 q{ -1.5f + 3.0f * ((float)kx + 0.5f) / N,
+                      -1.5f + 3.0f * ((float)ky + 0.5f) / N,
+                      -1.5f + 3.0f * ((float)kz + 0.5f) / N };
+                if(rockSolidLocal(r, q)) solidCount++;
+            }
+            float frac = (float)solidCount / (float)(N * N * N);
+            float vol = frac * (3.0f * b.rx) * (3.0f * b.ry) * (3.0f * b.rz);
+            r.mass.x = vol;
+            r.mass.y = vol * rhoBulk;
+        }
+        r.pad[0] = mk4(base, center.y + b.ry, 0.0f, 0.0f);
+        w.rocks.push_back(r);
+    }
+}
+
+float rockSurfaceRadius(const RockRec& r, V3 d){
+    uint32_t seed = (uint32_t)std::lround(r.ident.x);
+    V3 off{ seed * 0.137f, seed * 0.271f, seed * 0.071f };
+    float n1 = fbm3(d.x*1.45f + off.x, d.y*1.45f + off.y, d.z*1.45f + off.z, 4, seed);
+    float n2 = fbm3(d.x*3.7f - off.x, d.y*3.7f - off.y, d.z*3.7f - off.z, 3, seed + 7);
+    float n3 = fbm3(d.x*9.0f + off.z, d.y*9.0f + off.x, d.z*9.0f + off.y, 2, seed + 13);
+    float rr = 1.0f + 0.40f * (n1 - 0.5f) + 0.15f * (n2 - 0.5f);
+    float ridge = 1.0f - std::fabs(2.0f * n2 - 1.0f);
+    rr += 0.095f * (ridge - 0.30f);
+    float freq = std::max(r.strata.z, 1.0f);
+    float sy2 = d.y * freq + 0.38f * (n1 - 0.5f) + 0.18f * (d.x * r.strata.x + d.z * r.strata.y);
+    float terr = sy2 - std::floor(sy2);
+    rr += 0.060f * (terr - 0.5f) + 0.035f * (std::floor(sy2) / freq - d.y);
+    for(int k = 0; k < 5; k++){
+        V3 n{ r.joints[k].x, r.joints[k].y, r.joints[k].z };
+        float dn = d.x*n.x + d.y*n.y + d.z*n.z;
+        if(dn > 0.08f) rr = std::min(rr, r.joints[k].w / dn);
+    }
+    rr += 0.022f * (n3 - 0.5f);
+    if(d.y < -0.42f) rr *= 1.0f - 0.42f * (-d.y - 0.42f);
+    return rr;
+}
+
+bool rockSolidLocal(const RockRec& r, V3 q){
+    float len = std::sqrt(q.x*q.x + q.y*q.y + q.z*q.z);
+    if(len < 1e-5f) return true;
+    V3 d{ q.x / len, q.y / len, q.z / len };
+    if(len > rockSurfaceRadius(r, d)) return false;
+    auto insideCavity = [&](const F4& c)->bool{
+        if(c.w <= 0.001f) return false;
+        float dx = q.x - c.x, dy = q.y - c.y, dz = q.z - c.z;
+        return (dx*dx + dy*dy + dz*dz) < c.w * c.w;
+    };
+    if(insideCavity(r.cavity)) return false;
+    if(insideCavity(r.cavity2)) return false;
+    return true;
+}
+
+float rockTopAtWorld(const RockRec& r, float wx, float wz){
+    float cx = r.centerRad.x, cy = r.centerRad.y, cz = r.centerRad.z;
+    float rx = r.radiiRot.x, ry = r.radiiRot.y, rz = r.radiiRot.z, rot = r.radiiRot.w;
+    float dx = wx - cx, dz = wz - cz;
+    float cyaw = std::cos(rot), syaw = std::sin(rot);
+    float lx = dx * cyaw - dz * syaw;
+    float lz = dx * syaw + dz * cyaw;
+    float qx = lx / rx, qz = lz / rz;
+    if(std::fabs(qx) > 1.55f || std::fabs(qz) > 1.55f) return -1.0e30f;
+    const float qyTop = 1.50f, qyBottom = -0.90f;
+    const int N = 56;
+    auto solidAt = [&](float qy)->bool{
+        return rockSolidLocal(r, V3{ qx, qy, qz });
+    };
+    float prevQ = qyTop;
+    bool prevSolid = solidAt(prevQ);
+    float foundSolid = prevSolid ? qyTop : 1e9f;
+    float foundAir = qyTop;
+    if(!prevSolid){
+        for(int k = 1; k <= N; k++){
+            float q = qyTop + (qyBottom - qyTop) * ((float)k / (float)N);
+            bool s = solidAt(q);
+            if(s){
+                foundSolid = q;
+                foundAir = prevQ;
+                break;
+            }
+            prevQ = q;
+        }
+    }
+    if(foundSolid > 1e8f) return -1.0e30f;
+    float lo = foundSolid, hi = foundAir;
+    for(int it = 0; it < 8; it++){
+        float mid = 0.5f * (lo + hi);
+        if(solidAt(mid)) lo = mid; else hi = mid;
+    }
+    return cy + hi * ry;
+}
+
+void generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uint32_t>& idx){
+    v.clear(); idx.clear();
+    for(size_t ri = 0; ri < w.boulders.size() && ri < w.rocks.size(); ri++){
+        const Boulder& b = w.boulders[ri];
+        const RockRec& R = w.rocks[ri];
+        const IcoCache& ico = getIco(b.subdiv);
+        V3 center{ R.centerRad.x, R.centerRad.y, R.centerRad.z };
+        std::vector<V3> pos(ico.verts.size());
+        std::vector<V3> lq(ico.verts.size());
+        for(size_t i = 0; i < ico.verts.size(); i++){
+            V3 d = ico.verts[i];
+            float rr = rockSurfaceRadius(R, d);
+            V3 q{ d.x * rr, d.y * rr, d.z * rr };
+            lq[i] = q;
+            V3 lp{ q.x * b.rx, q.y * b.ry, q.z * b.rz };
+            float cy = std::cos(b.rot), sy = std::sin(b.rot);
+            V3 rp{ lp.x * cy + lp.z * sy, lp.y, -lp.x * sy + lp.z * cy };
+            pos[i] = center + rp;
+        }
+        std::vector<V3> nrm(pos.size(), V3{0,0,0});
+        for(size_t i = 0; i < ico.faces.size(); i += 3){
+            uint32_t a = ico.faces[i], c = ico.faces[i+1], d = ico.faces[i+2];
+            V3 fn = cross(pos[c] - pos[a], pos[d] - pos[a]);
+            nrm[a] += fn; nrm[c] += fn; nrm[d] += fn;
+        }
+        for(size_t i = 0; i < pos.size(); i++) nrm[i] = normalize(nrm[i]);
+
+        std::vector<float> ao(pos.size(), 1.0f);
+        std::vector<float> flags(pos.size(), 0.0f);
+        for(size_t i = 0; i < pos.size(); i++){
+            V3 q = lq[i];
+            float len = std::max(1e-5f, length(q));
+            V3 qd = q / len;
+            float occ = 0.0f;
+            const float ds[3] = { 0.025f, 0.060f, 0.110f };
+            const float wt[3] = { 0.45f, 0.32f, 0.20f };
+            for(int k = 0; k < 3; k++){
+                V3 p = q + qd * ds[k];
+                if(rockSolidLocal(R, p)) occ += wt[k];
+            }
+            float planeMin = 10.0f;
+            float fresh = 0.0f;
+            for(int k = 0; k < 5; k++){
+                float sd = q.x*R.joints[k].x + q.y*R.joints[k].y + q.z*R.joints[k].z - R.joints[k].w;
+                float a = std::fabs(sd);
+                planeMin = std::min(planeMin, a);
+                if(a < 0.018f) fresh = 1.0f;
+            }
+            auto cavDist = [&](const F4& c){
+                if(c.w <= 0.001f) return 10.0f;
+                float dx = q.x - c.x, dy = q.y - c.y, dz = q.z - c.z;
+                return std::fabs(std::sqrt(dx*dx + dy*dy + dz*dz) - c.w);
+            };
+            float cavMin = std::min(cavDist(R.cavity), cavDist(R.cavity2));
+            float aoV = 1.0f - 0.55f * std::min(occ, 1.0f);
+            aoV *= 0.72f + 0.28f * clampf(planeMin / 0.08f, 0.0f, 1.0f);
+            aoV *= 0.58f + 0.42f * clampf(cavMin / 0.22f, 0.0f, 1.0f);
+            ao[i] = clampf(aoV, 0.25f, 1.0f);
+            flags[i] = fresh;
+        }
+
+        uint32_t base = (uint32_t)(v.size() / 12);
+        for(size_t i = 0; i < ico.faces.size(); i += 3){
+            uint32_t tri[3] = { ico.faces[i], ico.faces[i+1], ico.faces[i+2] };
+            V3 fn = normalize(cross(pos[tri[1]] - pos[tri[0]], pos[tri[2]] - pos[tri[0]]));
+            for(int t = 0; t < 3; t++){
+                uint32_t vi = tri[t];
+                V3 nn = normalize(fn * 0.72f + nrm[vi] * 0.28f);
+                v.push_back(pos[vi].x); v.push_back(pos[vi].y); v.push_back(pos[vi].z);
+                v.push_back(nn.x); v.push_back(nn.y); v.push_back(nn.z);
+                v.push_back(lq[vi].x); v.push_back(lq[vi].y); v.push_back(lq[vi].z);
+                v.push_back(ao[vi]);
+                v.push_back((float)ri);
+                v.push_back(flags[vi]);
+                idx.push_back(base + (uint32_t)t);
+            }
+            base += 3;
+        }
+    }
+}
+
+void buildMaterialTexture(const World& w, std::vector<uint8_t>& out){
+    out.assign((size_t)SHORE_NX * SHORE_NZ * 4, 0);
+    auto encodeMat = [&](int matId, uint32_t flagsExtra, uint8_t* px){
+        const MaterialRec& M = w.materialRec(matId);
+        float d50 = M.p[1].y;
+        float mann = M.p[1].z;
+        uint32_t flags = matFlags(M) | flagsExtra;
+        float nMul = clampf(mann / 0.025f, 0.0f, 2.5f);
+        px[0] = (uint8_t)std::min(255, std::max(0, matId));
+        px[1] = (uint8_t)std::min(255, std::max(0, (int)flags));
+        px[2] = (uint8_t)std::lround(encodeD50Class(d50));
+        px[3] = (uint8_t)std::lround(nMul / 2.5f * 255.0f);
+    };
+    for(int j = 0; j < SHORE_NZ; j++){
+        float z = -72.0f + ((float)j + 0.5f) * 0.25f;
+        for(int i = 0; i < SHORE_NX; i++){
+            float x = -128.0f + ((float)i + 0.5f) * 0.25f;
+            uint8_t* px = &out[((size_t)j * SHORE_NX + i) * 4];
+            float h = w.heightAt(x, z);
+            int rockIdx = -1;
+            float rockTop = -1.0e30f;
+            float nearRock = 1.0e9f;
+            for(size_t ri = 0; ri < w.rocks.size(); ri++){
+                const RockRec& r = w.rocks[ri];
+                float dx = x - r.centerRad.x, dz = z - r.centerRad.z;
+                float rx = r.radiiRot.x, rz = r.radiiRot.z;
+                float bx = std::fabs(dx) / (rx * 1.6f), bz = std::fabs(dz) / (rz * 1.6f);
+                if(bx > 1.0f || bz > 1.0f) continue;
+                float dNorm = std::sqrt(dx*dx/(rx*rx) + dz*dz/(rz*rz));
+                nearRock = std::min(nearRock, dNorm);
+                float top = rockTopAtWorld(r, x, z);
+                if(top > rockTop){ rockTop = top; rockIdx = (int)ri; }
+            }
+            if(rockIdx >= 0 && rockTop > h + 0.003f){
+                const RockRec& r = w.rocks[(size_t)rockIdx];
+                int matId = (int)std::lround(r.ident.y);
+                encodeMat(matId, MF_ROCK | MF_OBSTACLE, px);
+                continue;
+            }
+            float slope = w.slope(x, z);
+            float s = z - w.shoreZ(x);
+            int matId = MAT_SAND;
+            uint32_t extra = 0;
+            // Coarse lag (cobbles/gravel) fringes boulders and the steeper submerged shelf;
+            // the open seabed and beach face stay mobile sand so Exner transport is active.
+            float lagPatch = 0.5f + 0.5f * std::sin(x * 0.071f + z * 0.053f + 1.7f) * std::sin(x * 0.113f - z * 0.087f);
+            if(nearRock < 1.32f || (h < -0.4f && h > -4.5f && slope > 0.17f && lagPatch > 0.35f)){
+                matId = MAT_GRAVEL;
+            } else if((slope > 0.26f && h > 0.6f) || (slope > 0.17f && h > 3.5f) ||
+                      (h > 1.4f && s > 16.0f && slope > 0.12f && (x < -34.0f || x > 42.0f))){
+                matId = MAT_CLIFF;
+                extra = MF_CLIFF;
+            } else if(h > 1.2f && s > 20.0f){
+                matId = MAT_DUNE_SAND;
+            }
+            encodeMat(matId, extra, px);
+        }
+    }
+}
+
+} // namespace tl

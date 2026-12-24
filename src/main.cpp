@@ -57,7 +57,7 @@ static void defineParams(){
     P.define("shadow.size", 2048.0, "px", "Shadow map size (power of two; up to 32768 virtual/tiled; huge maps need VRAM)", 512.0, 32768.0);
     P.define("particles.dustDensity", 1.0, "1", "Ambient dust/salt mote density multiplier (applied at world start)", 0.0, 3.0);
     P.define("render.fov", 56.0, "deg", "Vertical field of view", 20.0, 110.0);
-    P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation", 0.0, 24.0);
+    P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation, 20 canonical shore state (wet,dz,comp,armour), 21 material map, 22 rock cavity/AO, 23 rock strata/lithology, 24 underwater absorption/caustics", 0.0, 24.0);
     // General simulation parameters (exposed for the console/mod experiments; consumed by kernels as they land)
     P.define("player.muscle.punchForce", 850.0, "N", "Peak actuator force of a punch (body mechanics + tissue limits still apply)", 0.0, 1e30);
     P.define("player.tissue.bone.tensileStrength", 130e6, "Pa", "Cortical bone ultimate tensile stress", 0.0, 1e30);
@@ -93,6 +93,17 @@ static void defineParams(){
     P.define("swash.sediment.settling", 0.01, "m/s", "Sediment settling velocity", 0.0, 1.0);
     P.define("swash.wind.drag", 0.0012, "1", "Surface wind shear drag coefficient", 0.0, 0.1);
     P.define("wind.angle", 0.0, "rad", "Wind direction relative to +z (0 = blowing toward +z)", -3.14159265, 3.14159265);
+    P.define("shore.canonical", 1.0, "1", "Canonical shore/material/rock state path (1 = matTex+shoreTex+material coupling, 0 = legacy solver hash path)", 0.0, 1.0);
+    P.define("shore.capillary", 0.20, "m", "Capillary fringe thickness for canonical wetness equilibrium", 0.0, 2.0);
+    P.define("shore.exner.erode", 1e-4, "m/s", "Exner mobile-bed erosion thickness rate scale (finite mobile inventory)", 0.0, 0.1);
+    P.define("shore.exner.deposit", 120.0, "1", "Exner settling deposition multiplier (shallow-swash capture efficiency)", 0.0, 500.0);
+    P.define("shore.shieldsCrit", 0.04, "1", "Canonical shore Exner critical Shields parameter for sediment mobilization", 0.005, 0.2);
+    P.define("shore.rhoBulk", 1643.0, "kg/m3", "Bulk density of deposited/mobile sediment for Exner dz conversion", 500.0, 4000.0);
+    P.define("shore.mobileDepth", 0.06, "m", "Finite mobile sediment inventory thickness (erodible sand)", 0.0, 2.0);
+    P.define("shore.armour.rate", 0.5, "1/s", "Armouring growth/decay rate (erosion lag + Bagnold saltation)", 0.0, 20.0);
+    P.define("shore.compact.rate", 0.02, "1/s", "Swash consolidation compaction rate", 0.0, 10.0);
+    P.define("shore.maxDz", 0.25, "m", "Clamp on canonical morphodynamic bed delta dz", 0.0, 5.0);
+    P.define("shore.dryTau", 90.0, "s", "Persistent wetness evaporation e-folding time for receding water on sand/rock", 0.1, 3600.0);
     P.define("audio.enabled", 1.0, "1", "Procedural audio output (0 = muted; synthesized live from sim state)", 0.0, 1.0);
     P.define("audio.master", 0.8, "1", "Master audio volume (soft-limited headroom)", 0.0, 1.0);
 

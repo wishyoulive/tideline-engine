@@ -11,8 +11,8 @@
 [[vk::binding(7, 0)]] SamplerState sampSky;
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;   // 512^2 weather/cirrus noise
-[[vk::binding(14, 0)]] Texture3D<float4> cloudShapeTex;   // 64^3 tileable shape/billow/detail volume
-[[vk::binding(15, 0)]] SamplerState sampNoise;            // repeat/linear 3D sampler
+[[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;   // 64^3 tileable shape/billow/detail volume
+[[vk::binding(18, 0)]] SamplerState sampNoise;            // repeat/linear 3D sampler
 
 struct SkyVSOut {
     float4 pos : SV_Position;

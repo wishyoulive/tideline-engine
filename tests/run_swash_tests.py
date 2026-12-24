@@ -288,6 +288,14 @@ def parse_log(log):
             "stranded": float(m.group(4)), "max_speed": float(m.group(5)), "wet_cells": int(m.group(6)),
             "hash": m.group(7).lower(), "now": float(m.group(8)), "sediment": float(m.group(9)),
         }
+    r["shore"] = None
+    m = re.search(r"\[sim\] shore wet=([-+0-9.eE]+) dz_mean=([-+0-9.eE]+) dz_min=([-+0-9.eE]+) dz_max=([-+0-9.eE]+) comp=([-+0-9.eE]+) armour=([-+0-9.eE]+) morph_budget_kg=([-+0-9.eE]+)", log)
+    if m:
+        r["shore"] = {
+            "wet": float(m.group(1)), "dz_mean": float(m.group(2)), "dz_min": float(m.group(3)),
+            "dz_max": float(m.group(4)), "comp": float(m.group(5)), "armour": float(m.group(6)),
+            "morph_budget_kg": float(m.group(7)),
+        }
     r["wrote"] = {}
     for m in re.finditer(r"\[sim\] wrote (.+?) \((\d+)x(\d+)\) ok=(\d+)", log):
         r["wrote"][os.path.basename(m.group(1))] = {
@@ -452,6 +460,7 @@ def test_build(do_build):
     n_expected = len(re.findall(r'^\s*\("[a-z0-9_]+",', bm.group(1), re.M)) if bm else 20
     SUITE.check(tid, "all %d shader entries compiled" % n_expected, n_compiled == n_expected, "compiled=%d expected=%d" % (n_compiled, n_expected))
     SUITE.check(tid, "swash_sim shader entry compiled", "compiled swash_sim (swash_step_main/compute)" in log, "")
+    SUITE.check(tid, "shore_step shader entry compiled", "compiled shore_step (shore_step_main/compute)" in log, "")
     spv = os.path.join(ROOT, "build", "spv", "swash_sim.spv")
     sz = os.path.getsize(spv) if os.path.isfile(spv) else 0
     SUITE.check(tid, "swash_sim.spv is the real kernel (not stub)", sz > 50000, "size=%d bytes" % sz)
