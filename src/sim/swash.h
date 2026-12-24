@@ -91,6 +91,17 @@ struct SwashParams {
     float windSpeed    = 4.5f;
     float windAngle    = 0.0f;
     float capillary    = 0.2f;    // capillary fringe thickness used by CPU init [m]
+    // Canonical shore/material state coupling (w2).
+    float canonical    = 1.0f;    // 1 = canonical matTex/shoreTex path, 0 = legacy solver hash
+    float exnerErode   = 4e-4f;   // max erosion thickness rate [m/s]
+    float exnerDeposit = 1.0f;    // settling deposition multiplier
+    float rhoBulk      = 1643.0f; // deposited bed bulk density [kg/m3]
+    float mobileDepth  = 0.06f;   // finite mobile sediment inventory thickness [m]
+    float armourRate   = 0.5f;    // armouring rate [1/s]
+    float compactRate  = 0.02f;   // swash consolidation compaction rate
+    float maxDz        = 0.25f;   // bed delta clamp [m]
+    float dryTau       = 90.0f;   // persistent wetness drying e-folding time [s]
+    float shoreShieldsCrit = 0.04f; // canonical Exner mobilization threshold (independent of legacy solver)
 };
 
 // Reads all swash.* / core.gravity / ocean.tide / wind.* params fresh from the registry.

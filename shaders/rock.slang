@@ -1,5 +1,7 @@
-// Procedural granite boulders: world-space sculpted meshes with mineral speckle, veins,
-// wet/algae waterline, contact darkening, sun shadows, planar wet reflections, depth-only pass.
+// Multi-phase rock aggregate shading: per-boulder lithology / strata / log-normal clasts /
+// mineral table / matrix-cement-pores / geometry-consistent joint planes / cavity AO /
+// canonical capillary wet band (shoreTex.r) / underwater spectral absorption + caustics.
+// Vertex layout 48 B: pos, nrm, localQ (normalized boulder frame), ao, rockId, fresh flags.
 #include "common.slang"
 
 [[vk::binding(1, 0)]] SamplerState sampClamp;
@@ -10,15 +12,24 @@
 [[vk::binding(7, 0)]] SamplerState sampSky;
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;
+[[vk::binding(11, 0)]] Texture2D<float4> footprintTex;
+[[vk::binding(14, 0)]] Texture2D<float4> matTex;
+[[vk::binding(15, 0)]] Texture2D<float4> shoreTex;
+[[vk::binding(12, 0)]] Texture2D<float> swashElevTex;
+[[vk::binding(16, 0)]] StructuredBuffer<WorldData> worldData;
 
 struct VSIn {
     [[vk::location(0)]] float3 pos : POSITION;
     [[vk::location(1)]] float3 nrm : NORMAL;
+    [[vk::location(2)]] float3 localQ : TEXCOORD0;
+    [[vk::location(3)]] float3 info : TEXCOORD1;
 };
 struct VSOut {
     float4 pos : SV_Position;
     [[vk::location(0)]] float3 wp : TEXCOORD0;
     [[vk::location(1)]] float3 wn : TEXCOORD1;
+    [[vk::location(2)]] float3 localQ : TEXCOORD2;
+    [[vk::location(3)]] float3 info : TEXCOORD3;
 };
 
 [shader("vertex")]
@@ -26,6 +37,8 @@ VSOut rock_vs_main(VSIn i) {
     VSOut o;
     o.wp = i.pos;
     o.wn = i.nrm;
+    o.localQ = i.localQ;
+    o.info = i.info;
     o.pos = worldToClip(i.pos);
     return o;
 }
@@ -40,6 +53,36 @@ float4 depth_fs_main() : SV_Target {
     return float4(0.0, 0.0, 0.0, 1.0);
 }
 
+float3 mineralColor(float u, float v, float4 mix) {
+    float3 quartz = float3(0.58, 0.57, 0.53);
+    float3 feldspar = float3(0.72, 0.62, 0.52);
+    float3 mica = float3(0.055, 0.055, 0.065);
+    float3 mafic = float3(0.115, 0.135, 0.115);
+    float t = u;
+    if (t < mix.x) return quartz * (0.85 + 0.30 * v);
+    t -= mix.x;
+    if (t < mix.y) return feldspar * (0.85 + 0.30 * v);
+    t -= mix.y;
+    if (t < mix.z) return mica * (0.80 + 0.45 * v);
+    return mafic * (0.80 + 0.45 * v);
+}
+
+void voronoi3(float3 p, uint seed, out float f1, out float f2, out float cid) {
+    float3 ip = floor(p);
+    float3 fp = p - ip;
+    f1 = 8.0; f2 = 8.0; cid = 0.0;
+    for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        float3 g = float3(float(x), float(y), float(z));
+        float3 cell = ip + g;
+        float3 jit = float3(hash31(cell, seed), hash31(cell, seed + 711u), hash31(cell, seed + 1423u));
+        float3 r = g + jit - fp;
+        float d2 = dot(r, r);
+        if (d2 < f1) { f2 = f1; f1 = d2; cid = hash31(cell, seed + 2711u); }
+        else if (d2 < f2) { f2 = d2; }
+    }
+    f1 = sqrt(f1); f2 = sqrt(f2);
+}
+
 [shader("fragment")]
 float4 rock_fs_main(VSOut i) : SV_Target {
     float3 wp = i.wp;
@@ -50,94 +93,177 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float2 p = wp.xz;
     float t = u.p1.x;
     float3 N = normalize(i.wn);
-    // ---------- procedural granite structure (3D world space)
-    float3 q = wp;
-    float macro = fbm3(q * 0.55, 4, 701u);
-    float med = fbm3(q * 1.9 + float3(3.1, 0.4, -1.2), 4, 702u);
-    float fine = fbm3(q * 7.5, 3, 703u);
-    // mineral grains: pale feldspar, grey quartz, dark mica/amphibole
-    float grain1 = vnoise3(q * 19.0, 711u);
-    float grain2 = hash31(q * 46.0, 712u);
-    float3 colGrey = float3(0.34, 0.32, 0.295);
-    float3 feldspar = float3(0.55, 0.51, 0.45);
-    float3 quartz = float3(0.42, 0.41, 0.385);
-    float3 mica = float3(0.075, 0.075, 0.085);
-    float fMask = smoothstep(0.56, 0.72, grain1 * 0.65 + med * 0.55);
-    float qMask = smoothstep(0.48, 0.62, vnoise3(q * 11.0 + 5.0, 713u)) * 0.5;
-    float mMask = smoothstep(0.83, 0.95, grain1) * 0.65 + smoothstep(0.90, 0.985, grain2) * 0.55;
-    float3 alb = colGrey;
-    alb = lerp(alb, feldspar, saturate(fMask * 0.65));
-    alb = lerp(alb, quartz, saturate(qMask * 0.55));
-    alb = lerp(alb, mica, saturate(mMask * 0.7));
-    // large scale weathering colour banding (warm lichen / iron staining)
-    alb *= 0.82 + 0.38 * macro;
-    alb = lerp(alb, alb * float3(1.10, 1.01, 0.86), smoothstep(0.55, 0.85, med) * 0.35);
-    // fine mineral grains (anti-aliased against the pixel footprint; resolves at 4K close-ups)
-    {
-        float pixR = max(0.5 * (length(ddx(q)) + length(ddy(q))), 1e-5);
-        float crumb1 = hash31(q * 170.0, 716u);
-        float crumb2 = hash31(q * 360.0, 717u);
-        float aaR1 = exp(-pixR * pixR * 170.0 * 170.0 * 2.2);
-        float aaR2 = exp(-pixR * pixR * 360.0 * 360.0 * 2.2);
-        alb *= 1.0 + (crumb1 - 0.5) * 0.32 * aaR1 + (crumb2 - 0.5) * 0.26 * aaR2;
-        alb = lerp(alb, alb * float3(0.52, 0.52, 0.56), smoothstep(0.86, 0.98, crumb1) * aaR1 * 0.55);
-        alb = lerp(alb, alb * float3(1.24, 1.22, 1.17), smoothstep(0.88, 0.98, crumb2) * aaR2 * 0.45);
+    float dbg = u.p6.z;
+
+    int rid = clamp(int(i.info.x + 0.5), 0, 63);
+    RockRec R = worldData[0].rock[rid];
+    int matId = clamp(int(R.ident.y + 0.5), 0, 31);
+    MaterialRec M = worldData[0].mat[matId];
+    uint seed = uint(max(R.ident.x, 1.0) + 0.5);
+    float3 lq = i.localQ;
+    float pixQ = max(0.5 * (length(ddx(lq)) + length(ddy(lq))), 1e-5);
+
+    // ---------------- lithology / strata layers (geometry-consistent with mesh terracing) ----------------
+    float3 baseAlb = float3(M.p[2].x, M.p[2].y, M.p[2].z);
+    float wetDark = M.p[2].w;
+    float porosity = M.p[0].w;
+    float cement = R.clast.w;
+    float matrixFrac = R.clast.z;
+    float sigmaPhi = R.clast.y;
+    float4 mineralMix = R.mineralMix;
+
+    float3 bedN = normalize(float3(R.strata.x, 1.0, R.strata.y));
+    float lc = dot(lq, bedN) * R.strata.z + R.strata.w;
+    float warp = (fbm3(lq * 2.1 + float3(1.7, -0.8, 3.1), 2, seed + 31u) - 0.5) * 0.55;
+    float lcw = lc + warp;
+    float layerId = floor(lcw);
+    float layerRand = hash11(layerId, seed + 77u);
+    float contrast = saturate(R.strataColA.w);
+    float3 colA = float3(R.strataColA.x, R.strataColA.y, R.strataColA.z);
+    float3 colB = float3(R.strataColB.x, R.strataColB.y, R.strataColB.z);
+    float3 layerCol = lerp(colA, colB, layerRand);
+    // fine laminae inside beds; AA against the pixel footprint
+    float lamFreq = max(R.strataColB.w, 1.0);
+    float lamPhase = lcw * lamFreq + layerRand * 6.28318;
+    float lamAA = saturate(1.0 - pixQ * lamFreq * 1.3);
+    float lamina = 0.5 + 0.5 * sin(lamPhase);
+    float3 alb = lerp(baseAlb, layerCol, saturate(contrast * 0.72 + 0.18));
+    alb *= 1.0 + contrast * 0.22 * (lamina - 0.5) * lamAA;
+
+    // ---------------- clast / grain size distribution (log-normal) + mineral table ----------------
+    // Fine mineral grains (quartz/feldspar/mica/mafic) with pixel-footprint AA.
+    float aaFine = exp(-pixQ * pixQ * 130.0 * 130.0 * 2.2);
+    float aaMicro = exp(-pixQ * pixQ * 300.0 * 300.0 * 2.2);
+    float g1 = hash31(floor(lq * 130.0), seed + 911u);
+    float g2 = hash31(floor(lq * 130.0 + 7.3), seed + 913u);
+    float3 fineCol = mineralColor(g1, g2, mineralMix);
+    alb = lerp(alb, fineCol * (0.86 + 0.28 * g2), saturate(0.55 * aaFine));
+    float micro = hash31(floor(lq * 310.0 + 3.7), seed + 919u);
+    alb *= 1.0 + (micro - 0.5) * 0.28 * aaMicro;
+
+    // Pebble / cobble / crystal clasts: 3D Voronoi cells with log-normal size factor.
+    float f1, f2, cid;
+    float clastScale = (matId == MAT_SANDSTONE) ? 5.5 : ((matId == MAT_BASALT) ? 9.0 : 7.0);
+    voronoi3(lq * clastScale + float3(0.37, 1.71, 0.93), seed + 1801u, f1, f2, cid);
+    float lognSize = exp(clamp((cid * 2.0 - 1.0) * sigmaPhi, -2.0, 2.0));
+    float cellRad = clamp(0.30 * lognSize, 0.12, 0.95);
+    float clastMask = (1.0 - smoothstep(cellRad * 0.72, cellRad * 1.02, f1));
+    // high matrix/cement fraction suppresses clast exposure; crystalline rocks are all clasts
+    float clastVis = saturate(1.0 - matrixFrac * 0.95 + cement * 0.18);
+    float clastEdge = smoothstep(0.0, 0.045, f2 - f1);
+    clastMask *= clastVis * clastEdge;
+    float cid2 = hash11(cid * 37.0, seed + 1807u);
+    float3 clastCol = mineralColor(cid2, hash11(cid * 19.0, seed + 1811u), mineralMix);
+    clastCol = lerp(clastCol, baseAlb * (0.85 + 0.35 * cid2), 0.25);
+    alb = lerp(alb, clastCol, saturate(clastMask * 0.78));
+    // matrix / cement / pores
+    float matrixMask = saturate(1.0 - clastMask) * saturate(matrixFrac + 0.15);
+    alb = lerp(alb, baseAlb * (0.78 + 0.20 * (1.0 - layerRand)), matrixMask * 0.45);
+    alb = lerp(alb, alb * 1.10 + float3(0.025, 0.023, 0.020), saturate(cement) * 0.32);
+    // porosity: pits / vesicles (basalt vesicles, sandstone pores) at grain scale
+    float poreCell = hash31(floor(lq * 230.0 + cid * 3.1), seed + 1901u);
+    float poreMask = smoothstep(0.80 - porosity * 0.55, 0.98, poreCell) * saturate(porosity * 3.2) * aaMicro;
+    alb *= 1.0 - 0.62 * poreMask;
+
+    // ---------------- geometry-consistent joint planes from RockRec ----------------
+    float crack = 0.0;
+    float vein = 0.0;
+    float planeMin = 10.0;
+    float3 jointPerturb = float3(0.0, 0.0, 0.0);
+    for (int k = 0; k < 5; k++) {
+        float3 nk = float3(R.joints[k].x, R.joints[k].y, R.joints[k].z);
+        float sd = dot(lq, nk) - R.joints[k].w;
+        float ad = abs(sd);
+        planeMin = min(planeMin, ad);
+        float crackW = max(0.0042, pixQ * 1.25);
+        float c = 1.0 - smoothstep(0.0, crackW * 1.7, ad);
+        // weathering breaks the joint trace into segments instead of a uniform black polygon
+        float trace = fbm2(lq.xy * 6.5 + lq.z * 4.3 + float(k) * 3.1, 2, seed + 61u);
+        float crackMask = 0.35 + 0.65 * smoothstep(0.20, 0.62, trace);
+        c *= crackMask;
+        float vW = max(0.0018, pixQ * 0.55);
+        float v = 1.0 - smoothstep(0.0, vW * 1.8, ad);
+        float veinPlane = step(0.64, hash11(float(k) + 0.5, seed + 57u));
+        crack = max(crack, c);
+        vein = max(vein, v * veinPlane * (0.45 + 0.55 * crackMask));
+        float perturbAmt = exp(-ad * ad / max(crackW * crackW * 3.0, 1e-7)) * crackMask;
+        float side = (hash31(floor(lq * 70.0), seed + 61u + uint(k)) - 0.5);
+        jointPerturb += nk * side * perturbAmt * 0.45;
     }
-    // lichen crusts (upper faces only) and iron-stained runoff streaks
-    float lichenN = fbm3(q * 0.85 + float3(2.2, 0.3, 5.1), 3, 705u);
-    float lichen = smoothstep(0.53, 0.72, lichenN) * smoothstep(0.10, 0.65, N.y);
-    float3 lichenCol = lerp(float3(0.30, 0.34, 0.20), float3(0.52, 0.47, 0.28), fbm3(q * 3.1, 2, 706u));
-    alb = lerp(alb, lichenCol, lichen * 0.42);
-    float stain = smoothstep(0.55, 0.85, fbm3(q * float3(0.9, 0.35, 0.9) + 4.0, 3, 707u));
-    alb = lerp(alb, alb * float3(1.16, 0.95, 0.72), stain * 0.30);
-    // fracture veins & crevices (dark lines, also perturb normal)
-    float veinN = fbm3(q * float3(0.65, 1.4, 0.65) + float3(0.0, 1.7, 0.0), 4, 721u);
-    float vein = pow(saturate(1.0 - abs(veinN * 2.0 - 1.0)), 7.0);
-    float crack2 = pow(saturate(1.0 - abs(fbm3(q * 2.3 + 7.0, 3, 722u) * 2.0 - 1.0)), 10.0);
-    float crack = saturate(vein * 0.8 + crack2 * 0.55);
-    alb = lerp(alb, float3(0.045, 0.042, 0.040), crack * 0.72);
+    // dark crevice or calcite/quartz-mineral vein fill along the same clip planes as the mesh
+    alb = lerp(alb, float3(0.060, 0.055, 0.050), saturate(crack * (1.0 - vein) * 0.62));
+    float3 veinCol = lerp(float3(0.72, 0.70, 0.64), float3(0.56, 0.54, 0.51), hash11(layerId + 3.7, seed + 67u));
+    alb = lerp(alb, veinCol, saturate(vein * 0.68));
+    // weathering colour variation and iron staining
+    float macro = fbm3(lq * 1.6 + float3(2.3, 0.7, -1.1), 3, seed + 71u);
+    alb *= 0.86 + 0.26 * macro;
+    alb = lerp(alb, alb * float3(1.14, 0.96, 0.78), smoothstep(0.58, 0.86, macro) * 0.28);
 
-    // ---------- normal perturbation (crystals, cracks, pits) using triplanar-ish gradients
-    float e = 0.035;
-    float hC = fine * 0.5 + crack * 1.2;
-    float hX = fbm3((q + float3(e,0,0)) * 7.5, 2, 703u) * 0.5;
-    float hY = fbm3((q + float3(0,e,0)) * 7.5, 2, 703u) * 0.5;
-    float hZ = fbm3((q + float3(0,0,e)) * 7.5, 2, 703u) * 0.5;
-    float3 bump = float3(hX - fine * 0.5, hY - fine * 0.5, hZ - fine * 0.5) * 3.1;
-    float e2 = 0.010;
-    float m0 = fbm3(q * 26.0, 2, 751u);
-    float mx = fbm3((q + float3(e2, 0.0, 0.0)) * 26.0, 2, 751u) - m0;
-    float my = fbm3((q + float3(0.0, e2, 0.0)) * 26.0, 2, 751u) - m0;
-    float mz = fbm3((q + float3(0.0, 0.0, e2)) * 26.0, 2, 751u) - m0;
-    float3 microBump = float3(mx, my, mz) * 7.0;
-    // fine crystal facets (single-cell bursts) add sparkle/roughness at close range
-    float cris = hash31(floor(q * 55.0), 753u) - 0.5;
-    microBump += float3(cris, -cris * 0.7, cris * 0.5) * 0.35;
-    N = normalize(N + bump + microBump + float3(veinN - 0.5, 0.0, veinN - 0.5) * 0.13);
+    // ---------------- normal perturbation: micro relief + joint plane geometry ----------------
+    {
+        float3 qb = lq * 22.0;
+        float e = 0.18;
+        float n0 = vnoise3(qb, seed + 211u);
+        float nx = vnoise3(qb + float3(e, 0.0, 0.0), seed + 211u) - n0;
+        float ny = vnoise3(qb + float3(0.0, e, 0.0), seed + 211u) - n0;
+        float nz = vnoise3(qb + float3(0.0, 0.0, e), seed + 211u) - n0;
+        float microAmp = (0.45 + 0.55 * aaMicro) * (0.5 + 0.5 * saturate(1.0 - matrixFrac));
+        float3 localBump = float3(nx, ny, nz) * 2.6 * microAmp + jointPerturb;
+        // convert local q-space bump to world space (rotation + per-axis radius scale)
+        float3 scaled = localBump / max(R.radiiRot.xyz, 1e-4);
+        float cr = cos(R.radiiRot.w), sr = sin(R.radiiRot.w);
+        float3 worldBump = float3(scaled.x * cr + scaled.z * sr, scaled.y, -scaled.x * sr + scaled.z * cr);
+        N = normalize(N + worldBump * 0.36);
+    }
 
-    // ---------- wet / algae waterline from the actual water surface + bed wetness (no painted wave)
+    // ---------------- cavity AO / baked vertex AO ----------------
+    float cavD = 10.0;
+    if (R.cavity.w > 0.001) cavD = min(cavD, abs(length(lq - R.cavity.xyz) - R.cavity.w));
+    if (R.cavity2.w > 0.001) cavD = min(cavD, abs(length(lq - R.cavity2.xyz) - R.cavity2.w));
+    float cavProx = 1.0 - smoothstep(0.0, 0.22, cavD);
+    float cavityAO = 1.0 - 0.55 * cavProx;
+    float fresh = saturate(floor(i.info.z + 0.5));
+    float ao = clamp(i.info.y, 0.25, 1.0) * (1.0 - 0.34 * crack) * cavityAO;
+    ao *= 0.85 + 0.15 * saturate(planeMin / 0.06);
+    alb = lerp(alb, alb * 1.08 + 0.015, fresh * 0.35);
+
+    // ---------------- canonical wetness (shoreTex.r) + capillary wet band + algae ----------------
+    float surfHere = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
     float bed = heightSample(heightTex, sampClamp, p);
-    float surfHere = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex);
-    float waterline = surfHere;
-    float inside; float4 swR = swashSample(swashTex, p, inside); float4 bdR = swashSample(bedTex, p, inside);
-    float wetMap = inside > 0.5 ? clamp(bdR.r, 0.0, 1.0) : 0.0;
-    float wet = smoothstep(waterline + 0.35, waterline - 0.08, wp.y);
-    wet = max(wet, wetMap * smoothstep(waterline + 0.75, waterline - 0.02, wp.y) * 0.90);
-    wet = max(wet, smoothstep(sea + 0.75, sea + 0.05, wp.y) * 0.20);
-    // algae / barnacle band just above the wet line
-    float band = exp(-pow((wp.y - waterline - 0.16) / 0.24, 2.0));
+    float wet;
+    float canonicalOn = step(0.5, u.p12.z);
+    if (canonicalOn > 0.5) {
+        float inShore;
+        float4 shore = shoreSample(shoreTex, p, inShore);
+        float sw = (inShore > 0.5) ? clamp(shore.r, 0.0, 1.0) : 0.0;
+        float capLen = max(u.p5.z, 1e-4);
+        float fallbackWet = max(canonicalCapillaryWetness(wp.y, sea, capLen), saturate((sea - wp.y) * 2.5));
+        float wMix = (inShore > 0.5) ? saturate(swashDomainWeight(p, 2.0)) : 0.0;
+        wet = lerp(fallbackWet, sw, wMix);
+        // capillary rise band above the instantaneous water surface (run-up aware)
+        float capBand = smoothstep(surfHere + capLen, surfHere - 0.02, wp.y);
+        wet = max(wet, capBand * 0.86);
+    } else {
+        float inside; float4 swR = swashSample(swashTex, p, inside); float4 bdR = swashSample(bedTex, p, inside);
+        float wetMap = inside > 0.5 ? clamp(bdR.r, 0.0, 1.0) : 0.0;
+        wet = smoothstep(surfHere + 0.35, surfHere - 0.08, wp.y);
+        wet = max(wet, wetMap * smoothstep(surfHere + 0.75, surfHere - 0.02, wp.y) * 0.90);
+        wet = max(wet, smoothstep(sea + 0.75, sea + 0.05, wp.y) * 0.20);
+    }
+    wet = clamp(wet, 0.0, 1.0);
+    // algae / barnacle band from the canonical wet transition instead of a painted waterline
+    float band = exp(-pow((wet - 0.56) / 0.26, 2.0)) * (1.0 - 0.55 * fresh);
     float algaeN = fbm2(p * 9.0 + wp.y * 4.0, 3, 731u);
-    float algae = saturate(band * (0.35 + 0.9 * algaeN) + wet * 0.25 * algaeN);
-    alb = lerp(alb, float3(0.070, 0.080, 0.042), algae * 0.48);
-    // barnacle flecks
-    float fleck = smoothstep(0.90, 0.975, hash21(p * 38.0 + wp.y * 22.0, 741u)) * band;
+    float algae = saturate(band * (0.30 + 0.85 * algaeN) + wet * 0.22 * algaeN) * (1.0 - 0.5 * fresh);
+    alb = lerp(alb, float3(0.070, 0.080, 0.042), algae * 0.46);
+    float fleck = smoothstep(0.90, 0.975, hash21(p * 38.0 + wp.y * 22.0, 741u)) * band * (1.0 - fresh * 0.5);
     alb = lerp(alb, float3(0.58, 0.56, 0.50), fleck * 0.55);
-    // wet darkening
-    alb *= lerp(1.0, 0.55, wet);
-    alb *= lerp(1.0, 0.72, smoothstep(0.25, 0.0, wp.y - bed)); // sand contact/hidden base
-    float ao = lerp(0.55, 1.0, smoothstep(-0.05, 0.55, wp.y - bed)) * (1.0 - 0.45 * crack);
+    // wet darkening (porosity + material wet darkening), sand contact darkening
+    alb *= lerp(1.0, 1.0 - wetDark, wet);
+    float contact = smoothstep(0.20, 0.0, wp.y - bed);
+    alb *= lerp(1.0, 0.72, contact);
 
-    // ---------- lighting
+    // ---------------- lighting ----------------
     float3 V = normalize(u.camPosTime.xyz - wp);
     float3 L = u.sunDir.xyz;
     float3 sunRadFull = sunLightRadiance();
@@ -147,27 +273,35 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float3 skyHor = sampleSky(skyTex, sampSky, normalize(float3(L.x, 0.08, L.z)));
     float3 skyN = sampleSky(skyTex, sampSky, normalize(N + float3(0.0, 0.35, 0.0)));
     float3 amb = (skyUp * 0.30 + skyHor * 0.22 + skyN * 0.42) * 1.85;
+    float wDepth = max(surfHere - wp.y, 0.0);
+    float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wDepth));
+    float3 caustic = uwCausticLight(p, t);
     if (camUnder) {
-        float wDepth = max(surfHere - wp.y, 0.0);
-        float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wDepth));
-        if (wp.y < surfHere - 0.005) sunRad *= uwCausticLight(p, t) * depthT * 1.15;
-        // Rock keeps its mineral albedo: blue-green water light arrives but is absorbed on the
-        // return path by underwater fog; avoid the flat cyan wash from excessive scatter light.
+        if (wp.y < surfHere - 0.005) sunRad *= caustic * depthT * 1.15;
         float3 wamb = waterBodyRadiance(float3(0.0, 1.0, 0.0), sunRadFull, skyAmbientUp(skyTex, sampSky));
-        amb = skyAmbientUp(skyTex, sampSky) * 0.45 + wamb * 1.05;
-        alb *= float3(0.92, 0.96, 1.0);
+        // preserve mineral albedo: spectral absorption lives in depthT; return path handled by
+        // underwater fog. No flat cyan albedo multiplier.
+        amb = skyAmbientUp(skyTex, sampSky) * 0.35 + wamb * 0.68;
     }
+
+    if (dbg > 21.5 && dbg < 22.5) return float4(ao, cavityAO, porosity, 1.0);                 // 22 rock AO/cavity
+    if (dbg > 22.5 && dbg < 23.5) return float4(layerRand, frac(lcw), (float)matId / 7.0, 1.0); // 23 strata/lithology
+    if (dbg > 23.5 && dbg < 24.5) {                                                           // 24 absorption/caustics
+        if (camUnder && wp.y < surfHere - 0.005) return float4(saturate(depthT * caustic), 1.0);
+        return float4(1.0, 1.0, 1.0, 1.0);
+    }
+
     float ndl = saturate(dot(N, L));
     float sh = shadowFactor(wp + N * 0.09, ndl, shadowTex, sampClamp);
-    // warm sand bounce onto lower rock faces
     float bounce = saturate(1.0 - wp.y * 0.35 + 0.2) * 0.30 * smoothstep(1.0, -0.2, N.y);
     float3 col = alb * (sunRad * ndl * sh + amb * ao + sunRad * bounce * ao * float3(1.05, 0.86, 0.62));
 
-    // ---------- specular / wet sheen
-    float rough = lerp(0.82, 0.22, wet) * (0.85 + 0.3 * fine) - 0.20 * fMask;
-    rough = clamp(rough, 0.12, 0.95);
+    // ---------------- specular / wet sheen ----------------
+    float roughBase = M.p[5].z;
+    float rough = lerp(clamp(roughBase + 0.18 * (macro - 0.5), 0.45, 0.95), 0.20, wet);
+    rough = clamp(rough * (0.90 + 0.22 * (1.0 - aaMicro)) - 0.15 * saturate(cement), 0.10, 0.95);
     float spec = ggxSpec(N, L, V, rough);
-    col += sunRad * spec * ndl * sh * (0.25 + 0.55 * wet + 0.12 * fMask);
+    col += sunRad * spec * ndl * sh * (0.25 + 0.55 * wet + 0.10 * fresh);
     if (wet > 0.02) {
         float cosT = saturate(dot(N, V));
         float F = FresnelSchlick(cosT, 0.025);
@@ -177,11 +311,12 @@ float4 rock_fs_main(VSOut i) : SV_Target {
             float2 uvS = i.pos.xy * u.p0.zw;
             float2 ruv = clamp(uvS + float2(N.x, -N.z) * 0.05, float2(0.002, 0.002), float2(0.998, 0.998));
             refl = lerp(skyRefl, reflTex.SampleLevel(sampClamp, ruv, 0.0).rgb, 0.75);
+            refl *= saturate(dot(depthT, float3(0.333, 0.333, 0.333)) + wet * 0.7);
         }
         col = lerp(col, refl, saturate(F * wet * 0.85));
     }
 
-    // ---------- haze / underwater fog
+    // ---------------- haze / underwater fog ----------------
     float dist = length(u.camPosTime.xyz - wp);
     float3 vdir = normalize(wp - u.camPosTime.xyz);
     if (camUnder) {

@@ -100,6 +100,10 @@ void World::generate(uint32_t s){
         { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 1.9,  -3.0, 12.0 },
         { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 2.5, -14.0, 10.0 },
     };
+    // Canonical multi-phase material/rock state shared by rendering, solver, swash init and audio.
+    buildMaterialTable(materials);
+    buildRockSpecs(*this);
+    buildMaterialTexture(*this, matTex);
 }
 
 float World::heightAt(float x, float z) const {
@@ -137,6 +141,40 @@ void World::cameraBasis(float yawDeg, float pitchDeg, V3& fwd, V3& right, V3& up
     fwd = normalize(V3{ std::sin(yaw)*std::cos(pitch), std::sin(pitch), -std::cos(yaw)*std::cos(pitch) });
     right = normalize(cross(fwd, V3{0,1,0}));
     up = cross(right, fwd);
+}
+
+
+int World::materialIndexAt(float x, float z) const {
+    if(matTex.empty()) return MAT_SAND;
+    const float cell = 0.25f;
+    const float x0 = -128.0f, z0 = -72.0f;
+    float fx = (x - x0) / cell - 0.5f;
+    float fz = (z - z0) / cell - 0.5f;
+    if(fx < -0.5f || fx > SHORE_NX - 0.5f || fz < -0.5f || fz > SHORE_NZ - 0.5f){
+        return slope(x, z) > 0.22f ? MAT_CLIFF : MAT_SAND;
+    }
+    int i = (int)std::floor(clampf(fx + 0.5f, 0.0f, (float)(SHORE_NX - 1)));
+    int j = (int)std::floor(clampf(fz + 0.5f, 0.0f, (float)(SHORE_NZ - 1)));
+    return (int)matTex[((size_t)j * SHORE_NX + i) * 4u + 0u];
+}
+
+const MaterialRec& World::materialRec(int idx) const {
+    static MaterialRec fallback{};
+    if(materials.empty()) return fallback;
+    if(idx < 0 || idx >= (int)materials.size()) return materials[0];
+    return materials[(size_t)idx];
+}
+
+float World::rockTopAt(float x, float z) const {
+    float best = -1.0e30f;
+    for(const auto& r : rocks){
+        float dx = x - r.centerRad.x, dz = z - r.centerRad.z;
+        float rx = r.radiiRot.x, rz = r.radiiRot.z;
+        if(std::fabs(dx) > rx * 1.60f || std::fabs(dz) > rz * 1.60f) continue;
+        float top = rockTopAtWorld(r, x, z);
+        if(top > best) best = top;
+    }
+    return best;
 }
 
 } // namespace tl

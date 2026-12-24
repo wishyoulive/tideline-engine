@@ -97,11 +97,14 @@ private:
     // images & buffers
     Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
-    Img swashElevTex;            // R32F grid-resolution terrain elevation for the swash solver
+    Img swashElevTex;            // R32F grid-resolution terrain elevation (+ rock obstacles) for the swash solver
+    Img matTex;                  // static canonical material texture (RGBA8, 1024x640): matId,flags,d50class,manningMul
+    Img shoreTex[2];             // ping-pong canonical shore state RGBA32F: wetness, dz, compaction, armouring
     Img cloudNoiseTex;           // 512^2 RGBA8 tileable cloud noise (fbm/worley/warp) sampled per-pixel by the sky
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;
-    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash;
+    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore;
+    Buf worldDataBuf;            // SSBO: MaterialRec[32] + RockRec[64] (worldData, std430)
     uint32_t swashUboStride = 256;   // aligned dynamic-Ubo slot stride for batched swash substeps
     VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE;
     // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
@@ -121,14 +124,17 @@ private:
 
     // descriptor layouts & pipeline layouts
     VkDescriptorSetLayout sceneLayout = VK_NULL_HANDLE, simLayout = VK_NULL_HANDLE, skyGenLayout = VK_NULL_HANDLE,
-                          bloomLayout = VK_NULL_HANDLE, postLayout = VK_NULL_HANDLE, swashLayout = VK_NULL_HANDLE;
+                          bloomLayout = VK_NULL_HANDLE, postLayout = VK_NULL_HANDLE, swashLayout = VK_NULL_HANDLE,
+                          shoreLayout = VK_NULL_HANDLE;
     VkPipelineLayout scenePipeLayout = VK_NULL_HANDLE, simPipeLayout = VK_NULL_HANDLE, skyGenPipeLayout = VK_NULL_HANDLE,
-                     bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE;
+                     bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE,
+                     shorePipeLayout = VK_NULL_HANDLE;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
     VkDescriptorSet dsetShadow = VK_NULL_HANDLE, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
                       dsetSim = VK_NULL_HANDLE, dsetSky = VK_NULL_HANDLE,
                       dsetBloomPre = VK_NULL_HANDLE, dsetBloomH = VK_NULL_HANDLE, dsetBloomV = VK_NULL_HANDLE,
-                      dsetPost = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+                      dsetPost = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE},
+                      dsetShore[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
 
     // render passes & framebuffers
     VkRenderPass shadowRP = VK_NULL_HANDLE, reflRP = VK_NULL_HANDLE, mainRP = VK_NULL_HANDLE, ldrRP = VK_NULL_HANDLE;
@@ -138,7 +144,8 @@ private:
     VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE,
                pipeOcean = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,
-               pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE;
+               pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE,
+               pipeShore = VK_NULL_HANDLE;
 
     // swapchain (windowed)
     bool swapchainReady = false;
@@ -203,6 +210,7 @@ private:
     void createDescriptorSets();
     void writeDescriptors();
     void writeSwashDescriptors();
+    void writeShoreDescriptors();
     void writeSceneSwashDescriptors();
     void uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed);
     void generateMeshes();

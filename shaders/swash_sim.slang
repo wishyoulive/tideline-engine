@@ -29,6 +29,9 @@
 //   u[7]=(sedimentErode,sedimentDeposit,maxSpeed,pad)
 //   u[8]=(turbCs,turbDamp,shieldsCrit,settling) u[9]=(windDrag,windSpeed,windAngle,pad)
 //   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,pad)
+//   u[7].w = canonical shore/material flag (1 = matTex + shoreTex canonical bed, 0 = legacy hash path)
+
+#include "surface.slang"
 
 struct SwashUB {
     float4 u[12];
@@ -41,6 +44,9 @@ struct SwashUB {
 [[vk::binding(4, 0)]] RWTexture2D<float4> stateOut;
 [[vk::binding(5, 0)]] RWTexture2D<float4> bedOut;
 [[vk::binding(6, 0)]] Texture2D<float> elevTex;
+[[vk::binding(7, 0)]] Texture2D<float4> matTex;       // canonical per-cell material (RGBA8)
+[[vk::binding(14, 0)]] Texture2D<float4> shoreTexIn;  // canonical shore state (RGBA16F): r=wet,g=dz,b=comp,a=armour
+[[vk::binding(15, 0)]] Texture2D<float4> footprintTex;// player deformation (2048^2 RGBA8)
 
 static const float SW_PI = 3.14159265358979;
 static const float SW_TWO_PI = 6.28318530717959;
@@ -109,6 +115,37 @@ float terrainHeight(float2 xz) {
     return lerp(lerp(h00, h10, t.x), lerp(h01, h11, t.x), t.y);
 }
 
+// Canonical support maps (manual bilinear for the RGBA8 footprint map, texel Load for RGBA16F shore).
+float footprintDepSwash(float2 xz) {
+    float2 uv = (xz - float2(-80.0, -24.0)) / 160.0;
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 0.0;
+    float2 f = uv * 2048.0 - 0.5;
+    float2 fl = floor(f);
+    float2 t = saturate(f - fl);
+    int2 ip = int2(fl);
+    int2 mx = int2(2047, 2047);
+    int2 a = clamp(ip, int2(0, 0), mx);
+    int2 b = clamp(ip + int2(1, 0), int2(0, 0), mx);
+    int2 c = clamp(ip + int2(0, 1), int2(0, 0), mx);
+    int2 d = clamp(ip + int2(1, 1), int2(0, 0), mx);
+    float4 v00 = footprintTex.Load(int3(a.x, a.y, 0));
+    float4 v10 = footprintTex.Load(int3(b.x, b.y, 0));
+    float4 v01 = footprintTex.Load(int3(c.x, c.y, 0));
+    float4 v11 = footprintTex.Load(int3(d.x, d.y, 0));
+    float4 fp = lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+    return -0.026 * fp.r + 0.007 * fp.a;
+}
+float canonicalBedElev(int ii, int jj) {
+    float e = elevTex.Load(int3(ii, jj, 0));
+    if (ub.u[7][3] > 0.5) {
+        float4 sh = shoreTexIn.Load(int3(ii, jj, 0));
+        float x = ub.u[1].x + ((float)ii + 0.5) * ub.u[1].z;
+        float z = ub.u[1].y + ((float)jj + 0.5) * ub.u[1].z;
+        e += sh.g + footprintDepSwash(float2(x, z));
+    }
+    return e;
+}
+
 // Loads a cell with boundary ghost conditions applied. Out-of-range indices are clamped for
 // the read and then transformed (mirror walls laterally/landward; elevation-forced swell ghost
 // on the seaward boundary j < 0).
@@ -124,7 +161,7 @@ Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, floa
     float4 s = stateIn.Load(int3(ii, jj, 0));
     float h = max(0.0, safeVal(s.x));
     c.h = h; c.qx = safeVal(s.y); c.qy = safeVal(s.z); c.foam = max(0.0, safeVal(s.w));
-    c.z = elevTex.Load(int3(ii, jj, 0));
+    c.z = canonicalBedElev(ii, jj);
     c.sed = 0.0;
     float invh = (h > minDepth * 0.1) ? (1.0 / max(h, 1e-6)) : 0.0;
     c.u = c.qx * invh; c.v = c.qy * invh;
@@ -456,6 +493,16 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float footImpulse = ub.u[11].z;
 
     if (!(dt > 0.0) || !(cell > 0.0) || !(g > 0.0)) return;
+    float canonical = ub.u[7][3];
+    float manningCell = manning;
+    float infiltrationCell = infiltration;
+    if (canonical > 0.5) {
+        float4 matC = matTex.Load(int3(clamp(i, 0, NX - 1), clamp(j, 0, NZ - 1), 0));
+        int mflags = matFlagsFromTex(matC);
+        manningCell = manning * clamp(matManningMulFromTex(matC), 0.3, 2.5);
+        float infScale = ((mflags & MF_ROCK) != 0) ? 0.12 : (((mflags & MF_GRAVEL) != 0) ? 0.55 : 1.0);
+        infiltrationCell = infiltration * infScale;
+    }
 
     // Center state/bed first (needed for both the dry-flat fast path and wet update).
     float4 sC = stateIn.Load(int3(i, j, 0));
@@ -514,7 +561,8 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
 
     if (dryFlat) {
         float wetD = clamp(wetC * exp(-(drainage + evaporation) * dt), 0.0, 1.0);
-        float sedD = clamp(safeVal(sedC * exp(-dt * 2.0)), 0.0, SED_CAP);
+        float sedD = (ub.u[7][3] > 0.5) ? clamp(safeVal(sedC), 0.0, SED_CAP)
+                                          : clamp(safeVal(sedC * exp(-dt * 2.0)), 0.0, SED_CAP);
         float strandD = clamp(safeVal(strandC) * exp(-foamDecay * 0.75 * dt), 0.0, 0.08 * foamMax);
         float tkeD = clamp(safeVal(tkeC * exp(-max(turbDamp, 0.05) * dt)), 0.0, 8.0);
         stateOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
@@ -600,7 +648,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         speed = sqrt(u * u + v * v);
 
         // ---- semi-implicit Manning bottom friction ----
-        float drag = g * manning * manning * speed / max(h13 * h, 1e-8);
+        float drag = g * manningCell * manningCell * speed / max(h13 * h, 1e-8);
         float fric = 1.0 / (1.0 + dt * drag);
         qx *= fric; qy *= fric;
 
@@ -662,7 +710,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     // ---- infiltration into bed wetness + drainage / evaporation ----
     float wetNew = wetC;
     if (h > minDepth) {
-        float infRate = infiltration * saturate(h / INF_HREF);
+        float infRate = infiltrationCell * saturate(h / INF_HREF);
         float storageRoom = max(0.0, 1.0 - wetNew) * WET_CAP;
         float infDepth = min(min(h, infRate * dt), storageRoom);
         if (infDepth > 0.0) {
@@ -690,11 +738,11 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         float slopeEta = sqrt(slX * slX + slZ * slZ);
         float steepBreak = sstep(0.10, 0.38, slopeEta) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.06, 0.28, h);
         breakInt = saturate(sstep(0.42, 1.05, Fr) * saturate(speed / 0.70) + conv * 0.45 + steepBreak * 0.85);
-        theta = (manning * manning * speed * speed) /
+        theta = (manningCell * manningCell * speed * speed) /
                 max(SPEC_GRAV_MINUS1 * GRAIN_D50 * max(h13, 1e-5), 1e-9);
         float pShear = 3.0 * nuT * strainMag * strainMag;
         float pBreak = 0.05 * breakInt * g * speed;
-        float pFric = 0.02 * g * manning * manning * speed * speed * speed / max(h13, 1e-4);
+        float pFric = 0.02 * g * manningCell * manningCell * speed * speed * speed / max(h13, 1e-4);
         kNew = kNew + dt * (pShear + pBreak + pFric - turbDamp * kNew);
     } else {
         kNew = kNew * exp(-max(turbDamp, 0.05) * dt);
@@ -702,15 +750,21 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     kNew = clamp(safeVal(kNew), 0.0, 8.0);
 
     // ---- sediment erosion / deposition ----
-    if (h > minDepth) {
+    // Canonical path: conservative Exner exchange (finite mobile inventory, dz) is performed by
+    // shore_step_main right after this substep and writes bedOut.g in place. Legacy path keeps
+    // the original local source/sink formula so shore.canonical=0 reproduces the old hash.
+    if (canonical > 0.5) {
+        sed = clamp(safeVal(sed), 0.0, SED_CAP);
+    } else if (h > minDepth) {
         float erodeRate = sedimentErode * saturate((theta - shieldsCrit) / shieldsCrit) * 0.05
                         * saturate(h / 0.05);
         float depRate = sedimentDeposit * settling * (sed / max(h, 0.02));
         sed += dt * (erodeRate - depRate);
+        sed = clamp(safeVal(sed), 0.0, SED_CAP);
     } else {
         sed = sed * exp(-dt * 2.0);
+        sed = clamp(safeVal(sed), 0.0, SED_CAP);
     }
-    sed = clamp(safeVal(sed), 0.0, SED_CAP);
 
     // ---- foam: decay, stranding / re-entrainment, breaking generation ----
     float strandNew = strandC;

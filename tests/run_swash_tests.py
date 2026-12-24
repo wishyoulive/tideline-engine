@@ -254,6 +254,14 @@ def parse_log(log):
             "stranded": float(m.group(4)), "max_speed": float(m.group(5)), "wet_cells": int(m.group(6)),
             "hash": m.group(7).lower(), "now": float(m.group(8)), "sediment": float(m.group(9)),
         }
+    r["shore"] = None
+    m = re.search(r"\[sim\] shore wet=([-+0-9.eE]+) dz_mean=([-+0-9.eE]+) dz_min=([-+0-9.eE]+) dz_max=([-+0-9.eE]+) comp=([-+0-9.eE]+) armour=([-+0-9.eE]+) morph_budget_kg=([-+0-9.eE]+)", log)
+    if m:
+        r["shore"] = {
+            "wet": float(m.group(1)), "dz_mean": float(m.group(2)), "dz_min": float(m.group(3)),
+            "dz_max": float(m.group(4)), "comp": float(m.group(5)), "armour": float(m.group(6)),
+            "morph_budget_kg": float(m.group(7)),
+        }
     r["wrote"] = {}
     for m in re.finditer(r"\[sim\] wrote (.+?) \((\d+)x(\d+)\) ok=(\d+)", log):
         r["wrote"][os.path.basename(m.group(1))] = {
@@ -404,8 +412,9 @@ def test_build(do_build):
     SUITE.check(tid, "no Slang compile errors/warnings in build log", len(bad) == 0,
                 ("; ".join(bad[:4])) if bad else "clean")
     n_compiled = len(re.findall(r"^\s*compiled \w+ \(", log, re.M))
-    SUITE.check(tid, "all 20 shader entries compiled", n_compiled == 20, "compiled=%d" % n_compiled)
+    SUITE.check(tid, "all 21 shader entries compiled", n_compiled == 21, "compiled=%d" % n_compiled)
     SUITE.check(tid, "swash_sim shader entry compiled", "compiled swash_sim (swash_step_main/compute)" in log, "")
+    SUITE.check(tid, "shore_step shader entry compiled", "compiled shore_step (shore_step_main/compute)" in log, "")
     spv = os.path.join(ROOT, "build", "spv", "swash_sim.spv")
     sz = os.path.getsize(spv) if os.path.isfile(spv) else 0
     SUITE.check(tid, "swash_sim.spv is the real kernel (not stub)", sz > 50000, "size=%d bytes" % sz)
@@ -440,14 +449,33 @@ def test_static():
                 "comments stripped; no shoreZ/beach identifiers in code")
     SUITE.check(tid, "kernel entry swash_step_main + numthreads(8,8,1)", "void swash_step_main" in kernel and re.search(r"\[numthreads\(8,\s*8,\s*1\)\]", kernel) is not None, "")
     binds = sorted(int(x) for x in re.findall(r"\[\[vk::binding\((\d+),\s*0\)\]\]", kernel))
-    SUITE.check(tid, "kernel bindings 0..5 in set 0", binds == [0, 1, 2, 3, 4, 5], str(binds))
+    SUITE.check(tid, "kernel bindings 0..7,14,15 in set 0 (matTex/shoreTex/footprint canonical)",
+                binds == [0, 1, 2, 3, 4, 5, 6, 7, 14, 15], str(binds))
+    shore_src = os.path.join(shaders, "shore_state.slang")
+    shore_txt = open(shore_src, encoding="utf-8", errors="replace").read() if os.path.isfile(shore_src) else ""
+    shore_binds = sorted(int(x) for x in re.findall(r"\[\[vk::binding\((\d+),\s*0\)\]\]", shore_txt))
+    SUITE.check(tid, "shore_state.slang exists with shore_step_main and bindings 0..7",
+                os.path.isfile(shore_src) and "void shore_step_main" in shore_txt and shore_binds == [0, 1, 2, 3, 4, 5, 6, 7],
+                str(shore_binds))
+    surf_src = os.path.join(shaders, "surface.slang")
+    surf_txt = open(surf_src, encoding="utf-8", errors="replace").read() if os.path.isfile(surf_src) else ""
+    SUITE.check(tid, "surface.slang canonical MaterialRec/RockRec/WorldData + matTex decode helpers",
+                "struct MaterialRec" in surf_txt and "struct RockRec" in surf_txt and "matFlagsFromTex" in surf_txt and "matD50FromTex" in surf_txt, "")
+    rsrc = open(os.path.join(src, "render", "renderer.cpp"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "scene layout exposes canonical bindings 14 matTex, 15 shoreTex, 16 worldData",
+                re.search(r"\.add\(14,\s*VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE", rsrc) is not None and
+                re.search(r"\.add\(15,\s*VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE", rsrc) is not None and
+                re.search(r"\.add\(16,\s*VK_DESCRIPTOR_TYPE_STORAGE_BUFFER", rsrc) is not None, "")
+    SUITE.info(tid, "W2 canonical shore/rock files present",
+               ", ".join(os.path.basename(f) for f in ["src/world/shore_state.h", "src/world/rock_gen.cpp", "shaders/shore_state.slang", "shaders/surface.slang"]
+                         if os.path.isfile(os.path.join(ROOT, f))))
     swh = open(os.path.join(src, "sim", "swash.h"), encoding="utf-8", errors="replace").read()
     consts = {}
     for name, want in [("SWASH_NX", 1024), ("SWASH_NZ", 640), ("SWASH_X0", -128.0), ("SWASH_Z0", -72.0), ("SWASH_CELL", 0.25)]:
         m = re.search(r"%s\s*=\s*([-+0-9.]+)" % name, swh)
         consts[name] = float(m.group(1)) if m else None
         SUITE.check(tid, "grid constant %s == %s" % (name, want), consts[name] == float(want), "got %s" % consts[name])
-    SUITE.check(tid, "SwashUB static_assert 160 bytes (float4 u[10])", "static_assert(sizeof(SwashUB) == 160" in swh, "")
+    SUITE.check(tid, "SwashUB static_assert 192 bytes (float4 u[12])", "static_assert(sizeof(SwashUB) == 192" in swh, "")
     common = open(os.path.join(shaders, "common.slang"), encoding="utf-8", errors="replace").read()
     for name, want in [("SWASH_X0", -128.0), ("SWASH_Z0", -72.0), ("SWASH_CELL", 0.25), ("SWASH_NX", 1024), ("SWASH_NZ", 640)]:
         m = re.search(r"%s\s*=\s*([-+0-9.]+)" % name, common)
@@ -1152,6 +1180,99 @@ def test_runtime_edits():
                         "mean|depth diff|=%.5f" % float(_np.abs(da - db).mean()))
 
 
+def test_w2_shore():
+    tid = "T13-w2-shore"
+    # --- canonical path: morphodynamics, conservation, bounded dz, finite state
+    base_name = "w2_canon_w300"
+    r = run_exe(base_name, ["--shot", rel_out(base_name + ".png"), "--preset", "1", "--width", "640", "--height", "360",
+                            "--warmup", "300", "--dump-sim", rel_out(base_name + "_sim")])
+    common_run_checks(tid, r, expect_wrote=4)
+    if r["sim"] and r["shore"]:
+        s, sh = r["sim"], r["shore"]
+        SUITE.check(tid, "canonical: shore stats parsed and finite",
+                    all(math.isfinite(v) for v in sh.values()), str(sh))
+        SUITE.check(tid, "canonical: wetness populated", 0.30 < sh["wet"] < 0.75, "wet=%.4f" % sh["wet"])
+        SUITE.check(tid, "canonical Exner: erosion produces negative dz_min", sh["dz_min"] < -1e-5, "dz_min=%.6f m" % sh["dz_min"])
+        SUITE.check(tid, "canonical Exner: deposition produces positive dz_max", sh["dz_max"] > 1e-5, "dz_max=%.6f m" % sh["dz_max"])
+        SUITE.check(tid, "canonical Exner: suspended sediment nonzero", s["sediment"] > 1.0, "sediment=%.3f kg" % s["sediment"])
+        SUITE.check(tid, "canonical Exner: dz bounded by shore.maxDz", abs(sh["dz_min"]) <= 0.25 and abs(sh["dz_max"]) <= 0.25,
+                    "[%.5f, %.5f] m" % (sh["dz_min"], sh["dz_max"]))
+        budget_ok = abs(sh["morph_budget_kg"]) < max(10.0, 0.05 * s["sediment"] + 5.0)
+        SUITE.check(tid, "canonical Exner: rho*dz + suspended mass budget consistent (no runaway source/sink)",
+                    budget_ok, "morph_budget=%.3f kg vs suspended=%.3f kg" % (sh["morph_budget_kg"], s["sediment"]))
+        SUITE.check(tid, "canonical: stable flow/volume with nonzero morphodynamics",
+                    abs(s["drift_pct"]) < 1.0 and 0.05 < s["max_speed"] <= 20.0 and s["max_speed"] < 20.0,
+                    "drift=%.4f%% max_speed=%.3f" % (s["drift_pct"], s["max_speed"]))
+    else:
+        SUITE.check(tid, "canonical: [sim] + [sim] shore lines present", False,
+                    "sim=%s shore=%s" % (bool(r["sim"]), bool(r["shore"])))
+    # --- determinism of canonical path
+    name_b = "w2_canon_w300_b"
+    r_b = run_exe(name_b, ["--shot", rel_out(name_b + ".png"), "--preset", "1", "--width", "640", "--height", "360",
+                           "--warmup", "300", "--dump-sim", rel_out(name_b + "_sim")])
+    common_run_checks(tid, r_b, expect_wrote=4)
+    if r["sim"] and r_b["sim"]:
+        SUITE.check(tid, "canonical determinism: identical state hash", r["sim"]["hash"] == r_b["sim"]["hash"],
+                    "%s vs %s" % (r["sim"]["hash"], r_b["sim"]["hash"]))
+    # --- erosion disabled: no sediment / dz (verifies shore_step drives Exner, not stale bed state)
+    name_z = "w2_erode0_w100"
+    r_z = run_exe(name_z, ["--shot", rel_out(name_z + ".png"), "--preset", "1", "--width", "320", "--height", "180",
+                           "--warmup", "100", "--exec", "set shore.exner.erode 0",
+                           "--dump-sim", rel_out(name_z + "_sim")])
+    common_run_checks(tid, r_z, expect_wrote=4)
+    if r_z["sim"] and r_z["shore"]:
+        SUITE.check(tid, "erode=0 disables canonical erosion (dz=0, sediment=0)",
+                    r_z["sim"]["sediment"] == 0.0 and abs(r_z["shore"]["dz_min"]) < 1e-7 and abs(r_z["shore"]["dz_max"]) < 1e-7,
+                    "sediment=%.5f dz=[%.7f, %.7f]" % (r_z["sim"]["sediment"], r_z["shore"]["dz_min"], r_z["shore"]["dz_max"]))
+    # --- legacy shore.canonical=0 path: stable deterministic, shore line zeroed
+    name_l = "w2_legacy_w100"
+    legacy_args = ["--exec", "set shore.canonical 0"]
+    r_l = run_exe(name_l, ["--shot", rel_out(name_l + ".png"), "--preset", "1", "--width", "640", "--height", "360",
+                           "--warmup", "100"] + legacy_args + ["--dump-sim", rel_out(name_l + "_sim")])
+    common_run_checks(tid, r_l, expect_wrote=4)
+    r_l2 = run_exe(name_l + "_b", ["--shot", rel_out(name_l + "_b.png"), "--preset", "1", "--width", "640", "--height", "360",
+                                   "--warmup", "100"] + legacy_args + ["--dump-sim", rel_out(name_l + "_b_sim")])
+    common_run_checks(tid, r_l2, expect_wrote=4)
+    if r_l["sim"] and r_l2["sim"] and r_l["shore"]:
+        sh = r_l["shore"]
+        SUITE.check(tid, "legacy path deterministic state hash", r_l["sim"]["hash"] == r_l2["sim"]["hash"],
+                    "%s vs %s" % (r_l["sim"]["hash"], r_l2["sim"]["hash"]))
+        SUITE.check(tid, "legacy path zeroes canonical shore stats",
+                    sh["wet"] == 0.0 and sh["dz_min"] == 0.0 and sh["dz_max"] == 0.0,
+                    str(sh))
+        SUITE.check(tid, "legacy path still runs stable standalone solver", r_l["sim"]["sediment"] > 0.0 and r_l["sim"]["max_speed"] < 20.0,
+                    "sediment=%.4f max_speed=%.3f" % (r_l["sim"]["sediment"], r_l["sim"]["max_speed"]))
+    # --- debug views 20-23 render distinct canonical channels (terrain shore/material, rock AO/strata)
+    imgs = {}
+    for dv in (20, 21, 22, 23):
+        name = "w2_dbg%d" % dv
+        args = ["--shot", rel_out(name + ".png"), "--preset", "1", "--width", "640", "--height", "360",
+                "--warmup", "30", "--exec", "set debug.view %d" % dv]
+        if dv in (22, 23):
+            args += ["--camera", "-2.2", "1.15", "8.8", "-40", "-8"]
+        rd = run_exe(name, args)
+        common_run_checks(tid, rd, expect_wrote=0, require_sim=False)
+        fp = os.path.join(OUT, name + ".png")
+        if os.path.isfile(fp):
+            img = read_png(fp)
+            st = png_basic(img)
+            std_l = sum(x["std"] for x in st) / 3.0
+            imgs[dv] = img
+            SUITE.check(tid, "debug.view %d renders non-degenerate" % dv, std_l > 0.01 and img["w"] == 640 and img["h"] == 360,
+                        "std=%.3f" % std_l)
+    if _np is not None and len(imgs) == 4:
+        arr = {k: png_array(v) for k, v in imgs.items()}
+        keys = sorted(arr)
+        mind, pair = 1e9, None
+        for ii in range(len(keys)):
+            for jj in range(ii + 1, len(keys)):
+                dd = float(_np.abs(arr[keys[ii]] - arr[keys[jj]]).mean())
+                if dd < mind:
+                    mind, pair = dd, (keys[ii], keys[jj])
+        SUITE.check(tid, "debug views 20-23 distinct canonical channels", mind > 0.01,
+                    "min pairwise mean|diff|=%.4f (%s vs %s)" % (mind, pair[0], pair[1]))
+
+
 def write_report(elapsed, quiet=False):
     os.makedirs(OUT, exist_ok=True)
     summary = SUITE.summary()
@@ -1294,6 +1415,11 @@ def main():
         mark("T9")
         if not skip_if_done("T9-runtime-edit"):
             reset_group("T9-runtime-edit"); test_runtime_edits()
+            save_partial()
+    if SUITE.should_run(args.only, "T13"):
+        mark("T13")
+        if not skip_if_done("T13-w2-shore"):
+            reset_group("T13-w2-shore"); test_w2_shore()
             save_partial()
     n_fail = write_report(time.time() - t0)
     return 1 if n_fail else 0

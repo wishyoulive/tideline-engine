@@ -12,6 +12,9 @@
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;   // r=h, g=qx, b=qy, a=foam F
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;     // r=wetness, g=suspended sediment, b=stranded foam, a=TKE
 [[vk::binding(11, 0)]] Texture2D<float4> footprintTex; // stateful sand deformation: r=depression, g=compaction, b=wet imprint, a=rim
+[[vk::binding(14, 0)]] Texture2D<float4> matTex;       // canonical material map (RGBA8, 1024x640)
+[[vk::binding(15, 0)]] Texture2D<float4> shoreTex;     // canonical shore state (RGBA32F): r=wet,g=dz,b=comp,a=armour
+[[vk::binding(12, 0)]] Texture2D<float> swashElevTex;  // solver bed incl. rock obstacles (R32F)
 
 struct VSIn {
     [[vk::location(0)]] float2 xz : POSITION;
@@ -25,6 +28,18 @@ struct VSOut {
 VSOut terrain_vs_main(VSIn i) {
     VSOut o;
     float h = heightSample(heightTex, sampClamp, i.xz);
+    if (u.p12.z > 0.5) {
+        float inSh;
+        float4 sh = shoreSample(shoreTex, i.xz, inSh);
+        if (inSh > 0.5) {
+            float domB = swashDomainWeight(i.xz, 2.0);
+            float dH = sh.g;
+            float inFp;
+            float4 fp = footprintSample(footprintTex, i.xz, inFp);
+            if (inFp > 0.5) dH += -0.026 * fp.r + 0.007 * fp.a;
+            h += dH * domB;
+        }
+    }
     float3 wp = float3(i.xz.x, h, i.xz.y);
     o.wp = wp;
     o.pos = worldToClip(wp);
@@ -49,6 +64,10 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float inDom;
     float4 sw = swashSample(swashTex, p, inDom);
     float4 bd = swashSample(bedTex, p, inDom);
+    float inShore;
+    float4 shState = shoreSample(shoreTex, p, inShore);
+    int2 matCellI = int2(clamp(floor((p - float2(-128.0, -72.0)) / 0.25), float2(0.0, 0.0), float2(1023.0, 639.0)));
+    float4 matCell = matTex.Load(int3(matCellI, 0));
     float h = max(sw.r, 0.0);
     float qx = sw.g, qy = sw.b;
     float foamF = max(sw.a, 0.0);
@@ -65,15 +84,31 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float fpDep = fp.r, fpComp = fp.g, fpWet = fp.b, fpRim = fp.a;
 
     if (dbg > 9.5 && dbg < 14.5) return swashDebugView(dbg, sw, bd, inDom, wp.y, sea);
+    if (dbg > 19.5 && dbg < 20.5) return float4(saturate(shState.r), saturate(0.5 + shState.g * 250.0), saturate(shState.a), 1.0); // 20: canonical shore (wet, 0.5+dz*250, armour)
+    if (dbg > 20.5 && dbg < 21.5) return float4(matCell.r, saturate(matCell.g * 4.0), matCell.b, 1.0); // 21: material map
 
-    // ---------------- substrate wetness (bed.r) and suspended sediment tint
+    // ---------------- canonical substrate wetness (shoreTex.r) and suspended sediment tint
     float wetParam = clamp(u.p3.x, 0.0, 1.5);
     float patchN = fbm2(p * 0.16 + float2(4.0, 2.0), 3, 402u);
-    float wet = saturate(wetRaw * (0.86 + 0.14 * patchN) * wetParam);
-    wet = max(wet, smoothstep(0.0, 0.018, h));     // submerged bed wets smoothly, no hard step
-    // submerged seabed is always water-saturated, inside or outside the swash solver domain
-    wet = max(wet, saturate((sea - wp.y) * 2.5));
-    wet = max(wet, fpWet * 0.85);                  // wet sand pressed up by footprints
+    float canonicalOn = step(0.5, u.p12.z);
+    float wet;
+    if (canonicalOn > 0.5) {
+        // Single source of wetness: canonical shoreTex.r inside the swash domain; outside use the
+        // shared sea-level capillary equilibrium formula (no per-material heuristics).
+        float capLen = max(u.p5.z, 1e-4);
+        float fallbackWet = max(canonicalCapillaryWetness(wp.y, sea, capLen), smoothstep(0.0, 0.018, h));
+        fallbackWet = max(fallbackWet, saturate((sea - wp.y) * 2.5));
+        fallbackWet = max(fallbackWet, fpWet * 0.85);
+        float swWet = clamp(shState.r, 0.0, 1.0);
+        float wMix = (inShore > 0.5) ? saturate(domBlend) : 0.0;
+        wet = lerp(fallbackWet, swWet, wMix);
+        wet = saturate(wet * wetParam);
+    } else {
+        wet = saturate(wetRaw * (0.86 + 0.14 * patchN) * wetParam);
+        wet = max(wet, smoothstep(0.0, 0.018, h));
+        wet = max(wet, saturate((sea - wp.y) * 2.5));
+        wet = max(wet, fpWet * 0.85);
+    }
     float sedTint = saturate(sed * 20.0);          // bed.g [kg/m^2], cap 0.2
     float sheetCover = smoothstep(SWASH_DRY_EPS, 0.004, h);
 
@@ -149,7 +184,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float3 skyAmb = skyUp * 0.30 + skyHor * 0.16;
     float3 amb = lerp(skyAmb, skyAmb * float3(1.05, 0.95, 0.82) + float3(0.018, 0.013, 0.008), 0.35) * 1.45;
     if (camUnder) {
-        float wpSurf = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex);
+        float wpSurf = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
         float wDepth = max(wpSurf - wp.y, 0.0);
         // downwelling daylight filtered through the water column above the bed (red absorbed first)
         float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wDepth));
@@ -276,6 +311,13 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         if (dbg < 1.5) return float4(sheetCover, wet, reflWeight, 1.0);
         if (dbg < 2.5) return float4(Ns * 0.5 + 0.5, 1.0);
         if (dbg > 4.5 && dbg < 5.5) return float4(reflPlanarS, 1.0);
+        if (dbg > 22.5 && dbg < 24.5) {
+            float wsurf = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
+            float wdepth = max(wsurf - wp.y, 0.0);
+            float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wdepth));
+            float3 caustic = (wp.y < wsurf - 0.005) ? uwCausticLight(p, t) : float3(1.0, 1.0, 1.0);
+            return float4(saturate(depthT * caustic), 1.0);
+        }
     }
     return float4(col, 1.0);
 }

@@ -13,6 +13,8 @@
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;   // r=h, g=qx, b=qy, a=foam F
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;     // r=wetness, g=suspended sediment, b=stranded foam, a=TKE
 [[vk::binding(12, 0)]] Texture2D<float> swashElevTex; // solver bed incl. rock obstacles (grid-centre R32F)
+[[vk::binding(11, 0)]] Texture2D<float4> footprintTex; // canonical footprint deformation (RGBA8)
+[[vk::binding(15, 0)]] Texture2D<float4> shoreTex;     // canonical shore state (RGBA32F)
 
 struct VSIn { [[vk::location(0)]] float2 xz : POSITION; };
 struct VSOut {
@@ -24,7 +26,15 @@ float swashBedAt(float2 p) {
     float2 g = (p - float2(-128.0, -72.0)) * 4.0;
     int2 ci = int2(floor(g));
     if (ci.x < 0 || ci.y < 0 || ci.x >= 1024 || ci.y >= 640) return -1000.0;
-    return swashElevTex.Load(int3(ci, 0));
+    float e = swashElevTex.Load(int3(ci, 0));
+    if (u.p12.z > 0.5) {
+        float4 sh = shoreTex.Load(int3(ci, 0));
+        e += sh.g;
+        float inFp;
+        float4 fp = footprintSample(footprintTex, p, inFp);
+        if (inFp > 0.5) e += -0.026 * fp.r + 0.007 * fp.a;
+    }
+    return e;
 }
 
 [shader("vertex")]

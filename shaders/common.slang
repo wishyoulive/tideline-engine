@@ -1,5 +1,6 @@
 // Tideline Engine — shared shader math, noise, sky mapping, ocean & shore functions.
 // All patterns are procedural: no textures from disk anywhere.
+#include "surface.slang"
 
 static const float PI = 3.14159265358979;
 static const float TAU = 6.28318530717959;
@@ -27,14 +28,14 @@ struct FrameUB {
     float4 p2;           // x=swell, y=choppiness, z=foamAmount, w=roughness
     float4 p3;           // x=wetness, y=rippleScale, z=skyHaze, w=cloudCover
     float4 p4;           // x=exposure, y=bloom, z=grain, w=vignette
-    float4 p5;           // x=passMode, y=time, z=orthoScale, w=shadowStrength
+    float4 p5;           // x=passMode, y=time, z=shore.capillary [m], w=shadowStrength
     float4 p6;           // x=near, y=far, z=?, w=?
     float4 p7;           // x=shadowBias, y=shadowTexel, z=?, w=?
     float4 p8;           // x=particles.dust, y=particles.spray, z=?, w=?
     float4 p9;           // x=sunEl, y=sunAz, z=mirrorY, w=?
     float4 p10;          // xyz=player feet world pos, w=player speed m/s
     float4 p11;          // xyz=player velocity, w=footstep impulse 0..1
-    float4 p12;          // x,y=wind direction xz, z=wading flag (0/1), w=unused
+    float4 p12;          // x,y=wind direction xz, z=shore.canonical flag (0/1), w=gravity
 };
 
 struct Particle {
@@ -232,6 +233,46 @@ float swashDepthAt(Texture2D<float4> tex, float2 xz) {
     float inr; float4 v = swashSample(tex, xz, inr);
     return max(v.r, 0.0);
 }
+
+// Canonical shoreTex RGBA32F sample (r=wetness, g=dz [m], b=compaction, a=armouring), same grid contract.
+float4 shoreSample(Texture2D<float4> tex, float2 xz, out float inside) {
+    inside = swashInside(xz);
+    if (inside < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+    float2 f = (xz - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL - 0.5;
+    float2 fl = floor(f);
+    float2 t = saturate(f - fl);
+    int2 i = int2(fl);
+    int2 mx = int2(SWASH_NX - 1, SWASH_NZ - 1);
+    int2 a = clamp(i, int2(0, 0), mx);
+    int2 b = clamp(i + int2(1, 0), int2(0, 0), mx);
+    int2 c = clamp(i + int2(0, 1), int2(0, 0), mx);
+    int2 d = clamp(i + int2(1, 1), int2(0, 0), mx);
+    float4 v00 = tex.Load(int3(a.x, a.y, 0));
+    float4 v10 = tex.Load(int3(b.x, b.y, 0));
+    float4 v01 = tex.Load(int3(c.x, c.y, 0));
+    float4 v11 = tex.Load(int3(d.x, d.y, 0));
+    return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+}
+// Player footprint/deformation map manual bilinear sample (world rect -80..80 x -24..136).
+float4 footprintSample(Texture2D<float4> tex, float2 xz, out float inside) {
+    float2 uv = (xz - float2(-80.0, -24.0)) / 160.0;
+    inside = (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) ? 1.0 : 0.0;
+    if (inside < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+    float2 f = uv * 2048.0 - 0.5;
+    float2 fl = floor(f);
+    float2 t = saturate(f - fl);
+    int2 i = int2(fl);
+    int2 mx = int2(2047, 2047);
+    int2 a = clamp(i, int2(0, 0), mx);
+    int2 b = clamp(i + int2(1, 0), int2(0, 0), mx);
+    int2 c = clamp(i + int2(0, 1), int2(0, 0), mx);
+    int2 d = clamp(i + int2(1, 1), int2(0, 0), mx);
+    float4 v00 = tex.Load(int3(a.x, a.y, 0));
+    float4 v10 = tex.Load(int3(b.x, b.y, 0));
+    float4 v01 = tex.Load(int3(c.x, c.y, 0));
+    float4 v11 = tex.Load(int3(d.x, d.y, 0));
+    return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+}
 float2 swashHeightGrad(Texture2D<float4> tex, float2 xz, float e) {
     float hx = swashDepthAt(tex, xz + float2(e, 0.0)) - swashDepthAt(tex, xz - float2(e, 0.0));
     float hz = swashDepthAt(tex, xz + float2(0.0, e)) - swashDepthAt(tex, xz - float2(0.0, e));
@@ -402,7 +443,9 @@ static const float3 WATER_INF_ALBEDO = float3(0.024, 0.150, 0.820);
 // simulated free surface (bed + h) inside it. Both share boundary forcing at z=-72 so the
 // fields join continuously at the domain edge.
 float waterSurfaceElevation(float2 xz, float t, float sea, float swell,
-                            Texture2D<float> hmap, SamplerState smp, Texture2D<float4> swTex) {
+                            Texture2D<float> hmap, SamplerState smp, Texture2D<float4> swTex,
+                            Texture2D<float> elevTex, Texture2D<float4> shoreTex,
+                            Texture2D<float4> footprintTex) {
     float bed = heightSample(hmap, smp, xz);
     float depth = sea - bed;
     float2 gr; float cr; float fb;
@@ -412,7 +455,18 @@ float waterSurfaceElevation(float2 xz, float t, float sea, float swell,
     if (inside > 0.5) {
         float simH = max(sw.r, 0.0);
         float rectW = swashDomainWeight(xz, 18.0);
-        eta = lerp(eta, bed + simH, rectW);
+        float simBed = bed;
+        if (u.p12.z > 0.5) {
+            // canonical bed includes rock obstacle top, Exner dz and footprint deformation
+            int2 ci = clamp(int2(floor((xz - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL)),
+                            int2(0, 0), int2(SWASH_NX - 1, SWASH_NZ - 1));
+            simBed = elevTex.Load(int3(ci, 0));
+            float inSh; float4 shs = shoreSample(shoreTex, xz, inSh);
+            if (inSh > 0.5) simBed += shs.g;
+            float inFp; float4 fps = footprintSample(footprintTex, xz, inFp);
+            if (inFp > 0.5) simBed += -0.026 * fps.r + 0.007 * fps.a;
+        }
+        eta = lerp(eta, simBed + simH, rectW);
     }
     return eta;
 }

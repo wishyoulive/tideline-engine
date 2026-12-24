@@ -42,7 +42,17 @@ SwashParams readSwashParams() {
     p.windDrag     = P.getf("swash.wind.drag", 0.0012);
     p.windSpeed    = P.getf("wind.speed", 4.5);
     p.windAngle    = P.getf("wind.angle", 0.0);
-    p.capillary    = 0.2f;
+    p.capillary    = P.getf("shore.capillary", 0.20);
+    p.canonical    = P.getf("shore.canonical", 1.0);
+    p.exnerErode   = P.getf("shore.exner.erode", 1e-4);
+    p.exnerDeposit = P.getf("shore.exner.deposit", 120.0);
+    p.rhoBulk      = P.getf("shore.rhoBulk", 1643.0);
+    p.mobileDepth  = P.getf("shore.mobileDepth", 0.06);
+    p.armourRate   = P.getf("shore.armour.rate", 0.5);
+    p.compactRate  = P.getf("shore.compact.rate", 0.02);
+    p.maxDz        = P.getf("shore.maxDz", 0.25);
+    p.dryTau       = P.getf("shore.dryTau", 90.0);
+    p.shoreShieldsCrit = P.getf("shore.shieldsCrit", 0.04);
     return p;
 }
 
@@ -64,8 +74,8 @@ void fillSwashUB(SwashUB& ub, const SwashParams& p, int substep, uint32_t frame,
     ub.u[5][0] = p.inflowAmp; ub.u[5][1] = p.inflowPeriod; ub.u[5][2] = p.inflowMean; ub.u[5][3] = p.inflowAngle;
     // u[6] = (inflowAmp2, inflowPeriod2, inflowPhase, minDepth)
     ub.u[6][0] = p.inflowAmp2; ub.u[6][1] = p.inflowPeriod2; ub.u[6][2] = p.inflowPhase; ub.u[6][3] = p.minDepth;
-    // u[7] = (sedimentErode, sedimentDeposit, maxSpeed, pad)
-    ub.u[7][0] = p.sedimentErode; ub.u[7][1] = p.sedimentDeposit; ub.u[7][2] = p.maxSpeed; ub.u[7][3] = 0.0f;
+    // u[7] = (sedimentErode, sedimentDeposit, maxSpeed, canonicalShoreFlag)
+    ub.u[7][0] = p.sedimentErode; ub.u[7][1] = p.sedimentDeposit; ub.u[7][2] = p.maxSpeed; ub.u[7][3] = p.canonical;
     // u[8] = (turbCs, turbDamp, shieldsCrit, settling)  [extended closure contract]
     ub.u[8][0] = p.turbCs; ub.u[8][1] = p.turbDamp; ub.u[8][2] = p.shieldsCrit; ub.u[8][3] = p.settling;
     // u[9] = (windDrag, windSpeed, windAngle, pad)
