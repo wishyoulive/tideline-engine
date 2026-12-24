@@ -119,4 +119,11 @@ struct FundamentalCouplings {
 };
 FundamentalCouplings fundamentalCouplings();
 
+// ---------------- Charged-particle / relativistic dynamics ----------------
+// Relativistic Boris-style push (u = gamma*v): half E kick, exact rotation in B, half E kick.
+void relParticlePush(double pos[3], double vel[3], double chargeC, double massKg,
+                     const Vec3& E, const Vec3& B, double dt);
+double twoBodyDecayMomentumKgMs(double parentMassKg, double m1Kg, double m2Kg);
+double relativisticBetaFromMomentum(double momentumKgMs, double massKg);
+
 } // namespace tl::phys

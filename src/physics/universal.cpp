@@ -183,12 +183,11 @@ double pairForce(Entity& a, Entity& b, const std::vector<SubstanceSpec>& mats,
     }
     if(cfg.contact && gap <= 0.0) {
         double pen = -gap;
-        // effective elastic modulus from cohesive strength/surface energy scale (material-derived)
         double Ea = std::max(ma.cohesiveStrengthPa, 1e3), Eb = std::max(mb.cohesiveStrengthPa, 1e3);
         double Eeff = 1.0 / ((1.0 / Ea + 1.0 / Eb));
         double Reff = (a.radiusM * b.radiusM) / std::max(a.radiusM + b.radiusM, 1e-12);
         double mag = (4.0 / 3.0) * Eeff * std::sqrt(Reff) * std::pow(pen, 1.5); // repulsive
-        double f[3] = {dir[0]*mag, dir[1]*mag, dir[2]*mag}; // a pushed away from b
+        double f[3] = {-dir[0]*mag, -dir[1]*mag, -dir[2]*mag}; // push a away from b
         record(ForceType::Contact, f);
     }
     if(dominantType) *dominantType = dom;
@@ -241,9 +240,45 @@ void accumulateSystem(std::vector<Entity>& ents, const MaterialRegistry& reg, co
                 double Ea = std::max(ma.cohesiveStrengthPa,1e3), Eb = std::max(mb.cohesiveStrengthPa,1e3);
                 double Eeff = 1.0/(1.0/Ea + 1.0/Eb);
                 double Reff = (a.radiusM*b.radiusM)/std::max(a.radiusM+b.radiusM,1e-12);
-                double mag = (4.0/3.0)*Eeff*std::sqrt(Reff)*std::pow(pen,1.5);
-                double fa[3] = {dir[0]*mag, dir[1]*mag, dir[2]*mag};
-                for(int c=0;c<3;c++){ out[i].contact[c]+=fa[c]; out[j].contact[c]-=fa[c]; }
+                double Fn = (4.0/3.0)*Eeff*std::sqrt(Reff)*std::pow(pen,1.5);
+                // normal repulsion on a is toward -dir (away from b)
+                double fna[3] = {-dir[0]*Fn, -dir[1]*Fn, -dir[2]*Fn};
+                for(int c=0;c<3;c++){ out[i].contact[c]+=fna[c]; out[j].contact[c]-=fna[c]; }
+                // Coulomb friction at the contact point with rotational torque coupling
+                double ra[3] = {dir[0]*a.radiusM, dir[1]*a.radiusM, dir[2]*a.radiusM};
+                double rb[3] = {-dir[0]*b.radiusM, -dir[1]*b.radiusM, -dir[2]*b.radiusM};
+                double vA[3], vB[3];
+                // v_contact_A = vA + omegaA x rA
+                vA[0] = a.vel[0] + a.angularVel[1]*ra[2] - a.angularVel[2]*ra[1];
+                vA[1] = a.vel[1] + a.angularVel[2]*ra[0] - a.angularVel[0]*ra[2];
+                vA[2] = a.vel[2] + a.angularVel[0]*ra[1] - a.angularVel[1]*ra[0];
+                vB[0] = b.vel[0] + b.angularVel[1]*rb[2] - b.angularVel[2]*rb[1];
+                vB[1] = b.vel[1] + b.angularVel[2]*rb[0] - b.angularVel[0]*rb[2];
+                vB[2] = b.vel[2] + b.angularVel[0]*rb[1] - b.angularVel[1]*rb[0];
+                double vr[3] = {vB[0]-vA[0], vB[1]-vA[1], vB[2]-vA[2]};
+                double vn = vr[0]*dir[0] + vr[1]*dir[1] + vr[2]*dir[2];
+                double vt[3] = {vr[0]-dir[0]*vn, vr[1]-dir[1]*vn, vr[2]-dir[2]*vn};
+                double vtl = std::sqrt(vt[0]*vt[0] + vt[1]*vt[1] + vt[2]*vt[2]);
+                double mu = 0.5 * (std::clamp(a.friction, 0.0, 2.0) + std::clamp(b.friction, 0.0, 2.0));
+                if(vtl > 1e-12 && mu > 0.0) {
+                    double Ft = mu * Fn * std::tanh(vtl / 0.02);
+                    double fta[3] = { (vt[0]/vtl)*Ft, (vt[1]/vtl)*Ft, (vt[2]/vtl)*Ft }; // drags a along relative slip (opposes b slip)
+                    for(int c=0;c<3;c++){ out[i].contact[c]+=fta[c]; out[j].contact[c]-=fta[c]; }
+                    // torque = r x F
+                    out[i].torque[0] += ra[1]*fta[2] - ra[2]*fta[1];
+                    out[i].torque[1] += ra[2]*fta[0] - ra[0]*fta[2];
+                    out[i].torque[2] += ra[0]*fta[1] - ra[1]*fta[0];
+                    out[j].torque[0] += rb[1]*(-fta[2]) - rb[2]*(-fta[1]);
+                    out[j].torque[1] += rb[2]*(-fta[0]) - rb[0]*(-fta[2]);
+                    out[j].torque[2] += rb[0]*(-fta[1]) - rb[1]*(-fta[0]);
+                }
+                // rolling resistance torque damping (material-derived coefficient)
+                double rrA = std::clamp(a.rollingFriction, 0.0, 0.5) * Fn * a.radiusM;
+                double rrB = std::clamp(b.rollingFriction, 0.0, 0.5) * Fn * b.radiusM;
+                for(int c=0;c<3;c++) {
+                    out[i].torque[c] -= rrA * a.angularVel[c];
+                    out[j].torque[c] -= rrB * b.angularVel[c];
+                }
             }
         }
         out[i].integrateAccum();

@@ -321,3 +321,52 @@ FundamentalCouplings fundamentalCouplings() {
 }
 
 } // namespace tl::phys
+
+namespace tl::phys {
+void relParticlePush(double pos[3], double vel[3], double chargeC, double massKg,
+                     const Vec3& E, const Vec3& B, double dt) {
+    if(dt <= 0.0 || massKg <= 1e-35) return;
+    double v2 = vel[0]*vel[0] + vel[1]*vel[1] + vel[2]*vel[2];
+    double beta2 = std::min(v2 / (Constants::c * Constants::c), 0.999999999999);
+    double gamma = 1.0 / std::sqrt(1.0 - beta2);
+    double u[3] = { gamma*vel[0], gamma*vel[1], gamma*vel[2] };
+    double qdtm = chargeC * dt / (2.0 * massKg);
+    // half electric kick
+    for(int c=0;c<3;c++) u[c] += qdtm * (c==0?E.x:(c==1?E.y:E.z));
+    // rotation in B (exact Rodrigues; gamma from u)
+    double u2 = u[0]*u[0] + u[1]*u[1] + u[2]*u[2];
+    double g2 = std::sqrt(1.0 + u2 / (Constants::c * Constants::c));
+    Vec3 w = { -B.x * (chargeC * dt / (g2 * massKg)), -B.y * (chargeC * dt / (g2 * massKg)), -B.z * (chargeC * dt / (g2 * massKg)) };
+    double th = std::sqrt(w.x*w.x + w.y*w.y + w.z*w.z);
+    if(th > 1e-15) {
+        double ax = w.x/th, ay = w.y/th, az = w.z/th;
+        double ct = std::cos(th), st = std::sin(th);
+        double axu = ax*u[0] + ay*u[1] + az*u[2];
+        double cx = ay*u[2] - az*u[1], cy = az*u[0] - ax*u[2], cz = ax*u[1] - ay*u[0];
+        double un[3];
+        un[0] = u[0]*ct + cx*st + ax*axu*(1.0 - ct);
+        un[1] = u[1]*ct + cy*st + ay*axu*(1.0 - ct);
+        un[2] = u[2]*ct + cz*st + az*axu*(1.0 - ct);
+        u[0]=un[0]; u[1]=un[1]; u[2]=un[2];
+    }
+    // second half electric kick
+    for(int c=0;c<3;c++) u[c] += qdtm * (c==0?E.x:(c==1?E.y:E.z));
+    double u2f = u[0]*u[0] + u[1]*u[1] + u[2]*u[2];
+    double gf = std::sqrt(1.0 + u2f / (Constants::c * Constants::c));
+    for(int c=0;c<3;c++) { vel[c] = u[c] / gf; pos[c] += vel[c] * dt; }
+}
+double twoBodyDecayMomentumKgMs(double parentMassKg, double m1Kg, double m2Kg) {
+    if(parentMassKg <= 0.0) return 0.0;
+    double M2 = parentMassKg * parentMassKg;
+    double a = M2 - (m1Kg + m2Kg)*(m1Kg + m2Kg);
+    double b = M2 - (m1Kg - m2Kg)*(m1Kg - m2Kg);
+    if(a <= 0.0 || b <= 0.0) return 0.0;
+    return std::sqrt(a * b) / (2.0 * parentMassKg) * Constants::c; // kg m/s
+}
+double relativisticBetaFromMomentum(double momentumKgMs, double massKg) {
+    double p = momentumKgMs;
+    double mc = massKg * Constants::c;
+    return p / std::sqrt(p*p + mc*mc);
+}
+
+} // namespace tl::phys

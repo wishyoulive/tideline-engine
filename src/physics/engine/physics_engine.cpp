@@ -36,6 +36,8 @@ uint64_t PhysicsEngine::spawnSphere(int materialId, double x, double y, double z
     double bulk = std::max(1.0, m.solidDensity * (1.0 - std::clamp(m.porosity, 0.0, 0.999)));
     e.massKg = bulk * (4.0 / 3.0 * Constants::pi * e.radiusM * e.radiusM * e.radiusM);
     e.tempK = m.tempK;
+    e.friction = std::clamp(m.friction, 0.0, 2.0);
+    e.restitution = std::clamp(m.restitution, 0.0, 1.0);
     bodies_.push_back(e);
     return e.id;
 }
@@ -72,6 +74,26 @@ bool PhysicsEngine::applyImpulse(uint64_t id, double jx, double jy, double jz) {
     Entity* e = findBody(id); if(!e || e->fixed || e->massKg <= 0.0) return false;
     e->vel[0] += jx / e->massKg; e->vel[1] += jy / e->massKg; e->vel[2] += jz / e->massKg;
     return true;
+}
+bool PhysicsEngine::applyImpulseAtPoint(uint64_t id, double jx, double jy, double jz, double px, double py, double pz) {
+    Entity* e = findBody(id); if(!e || e->fixed || e->massKg <= 0.0) return false;
+    e->vel[0] += jx / e->massKg; e->vel[1] += jy / e->massKg; e->vel[2] += jz / e->massKg;
+    double I = e->inertiaKgM2 > 0.0 ? e->inertiaKgM2 : 0.4 * e->massKg * e->radiusM * e->radiusM;
+    double rx = px - e->pos[0], ry = py - e->pos[1], rz = pz - e->pos[2];
+    double tx = ry * jz - rz * jy, ty = rz * jx - rx * jz, tz = rx * jy - ry * jx;
+    if(I > 1e-30) { e->angularVel[0] += tx / I; e->angularVel[1] += ty / I; e->angularVel[2] += tz / I; }
+    return true;
+}
+static uint64_t splitmix64(uint64_t& st) {
+    uint64_t z = (st += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+double PhysicsEngine::randUniform() { return (double)(splitmix64(rngState_) >> 11) * (1.0 / 9007199254740992.0); }
+double PhysicsEngine::randGauss() {
+    double u1 = std::max(randUniform(), 1e-300), u2 = randUniform();
+    return std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * Constants::pi * u2);
 }
 bool PhysicsEngine::setBodyFixed(uint64_t id, bool fixed) {
     Entity* e = findBody(id); if(!e) return false; e->fixed = fixed; return true;
@@ -156,7 +178,7 @@ void PhysicsEngine::accumulateExternalGravity(ForceAccum& acc, const Entity& e, 
     for(int c = 0; c < 3; c++) acc.gravity[c] += f[c];
 }
 
-void PhysicsEngine::applyMediumForces(ForceAccum& acc, const Entity& e, double /*dt*/) {
+void PhysicsEngine::applyMediumForces(ForceAccum& acc, const Entity& e, double dt) {
     if(config.fluidDensityKgM3 <= 0.0 || e.kind == EntityKind::PointMass) return;
     double rho = config.fluidDensityKgM3;
     double mu = std::max(config.fluidViscosityPas, 1e-12);
@@ -203,9 +225,17 @@ void PhysicsEngine::applyMediumForces(ForceAccum& acc, const Entity& e, double /
             for(int c=0;c<3;c++) acc.buoyancy[c] += -rho * vol * gext[c];
         }
     }
+    if(config.enableBrownian && dt > 0.0 && e.tempK > 0.0) {
+        // Fluctuation-dissipation: stochastic force variance 2*gamma*kB*T/dt (sphere Stokes drag gamma)
+        double rr = std::max(e.radiusM, 1e-9);
+        double gamma = 6.0 * Constants::pi * mu * rr;
+        double sigma = std::sqrt(2.0 * gamma * Constants::kB * e.tempK / dt);
+        if(std::isfinite(sigma))
+            for(int c=0;c<3;c++) acc.thermal[c] += sigma * randGauss();
+    }
 }
 
-void PhysicsEngine::computeForces(double /*dt*/) {
+void PhysicsEngine::computeForces(double dt) {
     ForceConfig fc;
     fc.gravity = config.enableMutualGravity;
     fc.electrostatics = config.enableElectrostatics;
@@ -220,7 +250,7 @@ void PhysicsEngine::computeForces(double /*dt*/) {
         Entity& e = bodies_[i];
         double gext[3];
         accumulateExternalGravity(accum_[i], e, gext);
-        applyMediumForces(accum_[i], e, 0.0);
+        applyMediumForces(accum_[i], e, dt);
         accum_[i].integrateAccum();
     }
 }
@@ -235,10 +265,30 @@ void PhysicsEngine::integrate(double dt) {
             e.vel[c] += a * dt;
             e.pos[c] += e.vel[c] * dt;
         }
+        if(config.enableRotation) {
+            double I = e.inertiaKgM2 > 0.0 ? e.inertiaKgM2 : 0.4 * e.massKg * e.radiusM * e.radiusM;
+            if(I > 1e-30) {
+                for(int c = 0; c < 3; c++) {
+                    e.angularVel[c] += (accum_[i].torque[c] / I) * dt;
+                    e.angularVel[c] /= (1.0 + std::max(config.angularDamping, 0.0) * dt);
+                }
+                // quaternion update: dq/dt = 0.5 * (0, omega) * q
+                double w = e.orientation[0], x = e.orientation[1], y = e.orientation[2], z = e.orientation[3];
+                double ox = e.angularVel[0], oy = e.angularVel[1], oz = e.angularVel[2];
+                double dw = -0.5 * (ox*x + oy*y + oz*z);
+                double dx =  0.5 * (ox*w + oy*z - oz*y);
+                double dy =  0.5 * (oy*w + oz*x - ox*z);
+                double dz =  0.5 * (oz*w + ox*y - oy*x);
+                w += dw*dt; x += dx*dt; y += dy*dt; z += dz*dt;
+                double n = std::sqrt(w*w + x*x + y*y + z*z);
+                if(n > 1e-20) { e.orientation[0]=w/n; e.orientation[1]=x/n; e.orientation[2]=y/n; e.orientation[3]=z/n; }
+            }
+        }
     }
 }
 
 void PhysicsEngine::stepOnce(double dt) {
+    if(tick_ == 0) rngState_ = config.rngSeed;
     auto t0 = std::chrono::high_resolution_clock::now();
     if(dt > 0.0) {
         for(auto& fg : fluids_) {
@@ -287,8 +337,11 @@ std::vector<BodySnapshot> PhysicsEngine::snapshot() const {
         s.id = e.id; s.materialId = e.materialId; s.kind = e.kind;
         for(int c=0;c<3;c++){ s.pos[c]=e.pos[c]; s.vel[c]=e.vel[c]; s.totalForce[c]=(i<accum_.size()?accum_[i].linear[c]:0.0); }
         s.radiusM=e.radiusM; s.massKg=e.massKg; s.chargeC=e.chargeC; s.tempK=e.tempK; s.fixed=e.fixed;
+        for(int c=0;c<4;c++) s.orientation[c]=e.orientation[c];
+        for(int c=0;c<3;c++) s.angularVel[c]=e.angularVel[c];
         if(i < accum_.size()) {
             s.dominantForce = accum_[i].dominant(&s.dominantForceMagnitude);
+            for(int c=0;c<3;c++) s.torque[c]=accum_[i].torque[c];
         }
         out.push_back(s);
     }

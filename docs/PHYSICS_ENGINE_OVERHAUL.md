@@ -78,3 +78,19 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
 - foam_population_test.cpp: breaking entrainment produces bounded foam (a_s ~0.4mm, a_b ~0.1mm),
   foam decays after sources off, bubbles rise Gb->Ft, conservative advection drift 0. 0 FAIL.
 - Renderer/audio not yet reading new foam state; live W3 foam remains legacy until integration.
+
+## Particle / granular physics layer landed
+- Fixed contact-force sign in universal kernel (repulsion now pushes bodies apart), added Coulomb
+  tangential friction at contact points with rotational torque coupling + rolling resistance.
+- Entity rotation: quaternion orientation, angular velocity, inertia (sphere 2/5 m r^2 or override),
+  friction/restitution/rolling material values propagated from SubstanceSpec on spawnSphere;
+  applyImpulseAtPoint() adds linear + torque impulse; engine integrates angular dynamics with
+  quaternion normalization and ambient angular damping; BodySnapshot exports orientation/omega/torque.
+- Fluctuation-dissipation Brownian motion: deterministic splitmix64 RNG seeded from config; thin
+  bodies get Gaussian thermal force variance 2*gamma*kB*T/dt with Stokes gamma=6*pi*mu*r.
+- Charged-particle relativistic dynamics: Boris-style push (half E, exact Rodrigues rotation in B
+  with gamma correction, half E) preserving speed in B, ExB drift verified; two-body decay
+  momentum from Kallen function (E1+E2=M c^2), beta-from-momentum helper.
+- Tests: granular_particle_test (contact repulsion sign, friction reduces slip and induces spin +
+  torque, offset impulse rotation + |q|=1, seeded Brownian determinism/seed changes) 0 FAIL;
+  particle_physics_test (B energy, E accel, ExB drift, decay kinematics) 0 FAIL; all prior tests 0 FAIL.

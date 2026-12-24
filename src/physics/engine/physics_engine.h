@@ -34,7 +34,11 @@ struct PhysicsConfig {
     bool enableElectrostatics = true;
     bool enableThermal = true;
     double dragCd = 0.47;
-    double fluidLevelY = -1.0e30; // below this y the ambient medium is fluid (negative infinity = everywhere)
+    double fluidLevelY = -1.0e30;
+    bool enableBrownian = true;   // fluctuation-dissipation thermal kicks
+    bool enableRotation = true;
+    double angularDamping = 0.02; // 1/s ambient rotational drag
+    uint64_t rngSeed = 0x9E3779B97F4A7C15ULL;
 };
 
 struct BodySnapshot {
@@ -50,6 +54,9 @@ struct BodySnapshot {
     double totalForce[3] {0, 0, 0};
     double dominantForceMagnitude = 0.0;
     ForceType dominantForce = ForceType::Gravity;
+    double orientation[4] {1.0, 0.0, 0.0, 0.0};
+    double angularVel[3] {0.0, 0.0, 0.0};
+    double torque[3] {0.0, 0.0, 0.0};
     bool fixed = false;
 };
 
@@ -90,6 +97,7 @@ public:
     bool removeBody(uint64_t id);
     bool setBodyPosition(uint64_t id, double x, double y, double z);
     bool applyImpulse(uint64_t id, double jx, double jy, double jz);
+    bool applyImpulseAtPoint(uint64_t id, double jx, double jy, double jz, double px, double py, double pz);
     bool setBodyFixed(uint64_t id, bool fixed);
     bool setLiquidBridge(uint64_t id, double fraction);
     Entity* findBody(uint64_t id);
@@ -133,12 +141,15 @@ private:
     double accumulator = 0.0;
     uint64_t tick_ = 0;
     uint64_t nextId = 1;
+    uint64_t rngState_ = 0x9E3779B97F4A7C15ULL;
     StepStats stats_;
 
     void computeForces(double dt);
     void integrate(double dt);
     void accumulateExternalGravity(ForceAccum& acc, const Entity& e, double f[3]) const;
     void applyMediumForces(ForceAccum& acc, const Entity& e, double dt);
+    double randUniform();
+    double randGauss();
 };
 
 } // namespace tl::phys

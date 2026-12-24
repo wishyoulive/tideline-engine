@@ -108,6 +108,13 @@ struct Entity {
     bool fixed = false;
     int isotopeElement = -1;           // optional nuclear species
     int isotopeA = 0;
+    // rigid/granular rotational state (sphere reference; arbitrary inertia override supported)
+    double orientation[4] {1.0, 0.0, 0.0, 0.0}; // quaternion w,x,y,z
+    double angularVel[3] {0.0, 0.0, 0.0};       // rad/s
+    double inertiaKgM2 = 0.0;                   // 0 -> derive 2/5 m r^2 for sphere
+    double friction = 0.5;                      // Coulomb coefficient (from material)
+    double restitution = 0.2;                   // contact restitution (material)
+    double rollingFriction = 0.02;              // rolling resistance torque coefficient
 };
 
 // Per-entity accumulated forces, every term tracked separately for mandatory comparison.
@@ -121,6 +128,7 @@ struct ForceAccum {
     double fluidDrag[3] {0,0,0};
     double buoyancy[3] {0,0,0};
     double thermal[3] {0,0,0};
+    double torque[3] {0,0,0};
     double magnitudeOf(const double f[3]) const;
     ForceType dominant(double* outMagnitude = nullptr) const;
     void integrateAccum();
