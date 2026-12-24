@@ -1,0 +1,57 @@
+# Physics Engine Overhaul (replacement architecture)
+
+## Backup
+- Git tag `backup-physics-pre-overhaul` + branch `legacy-physics-pass3` point at the pre-overhaul tree.
+- `backup/physics_pre_overhaul_pass3.tar.gz` snapshots src/sim, src/physics, swash/shore/foam/surface
+  shaders and physics docs.
+
+## Hard ownership boundary
+The physics engine (`src/physics/engine/`) owns simulation state and stepping. It does **not** include
+renderer, terrain/geo, audio, platform or UI headers. Consumers (renderer, audio, gameplay, save) only
+read immutable snapshots/events and submit intents (forces/impulses/spawns/material edits). Geo queries
+(terrain distribution, biomes) are separate data supplied as field/material inputs, not physics logic.
+
+## New engine core (first migration slice)
+- `PhysicsEngine`: fixed-timestep real-time loop (accumulator, max substeps, interpolation alpha,
+  deterministic tick), canonical body registry, material registry (derived via universal element core),
+  environment (wind/fluid medium, external gravitational sources incl Sun/Moon/Earth, uniform fields),
+  spatial-hash short-range broadphase + direct gravity, per-body force accumulator with mandatory
+  dominant-force comparison, semi-implicit integration, snapshots for external readers, scalar fields.
+- `spawnSphere(materialId, x,y,z, radius)`: adding an object only needs its material/composition ID;
+  mass/volume/density/charge/cohesion/adhesion/wind drag derive automatically from the material table.
+- Bodies can be arbitrary composition IDs; materials derive from element fractions (all 118 elements).
+- Physics constants/derivations come from `src/physics/universal.*` and `advanced.*`; old shader pillars
+  remain in tree as legacy reference until migrated behind snapshots.
+
+## Migration phases
+1. Engine core + tests (**this pass**) — independent real-time CPU physics core, snapshot API.
+2. Wire live app: physics owns state; renderer reads snapshots; port swash/shore/foam state and kernels
+   into physics module (GPU backend with CPU parity), remove renderer-owned solver plumbing/proxies.
+3. Add universal fields: continuous fluid+sediment+foam/bubble moments, thermo/chemistry/weather,
+   radiative-transfer state for optics/audio derived from same fields.
+4. Granular/rigid/soft/contact/fracture/digging/vegetation kernels on the same force accumulator;
+   player/tools/objects/creatures only submit intents/entities.
+5. Planet-scale procedural terrain/atmosphere as external fields/bounds consumed by physics; detail
+   signals; relativistic/astrophysical regime hooks via advanced kernels (no fake FTL/time travel).
+6. Performance: GPU spatial kernels/parity, multithreading, regression hashes, real-time budgets.
+
+## First core slice landed (backup + engine core)
+- Backup: tag backup-physics-pre-overhaul, branch legacy-physics-pass3,
+  backup/physics_pre_overhaul_pass3.tar.gz.
+- src/physics/engine/physics_engine.h/.cpp: independent real-time fixed-step engine core
+  (no renderer/geo/audio includes):
+  * PhysicsConfig (fixed dt/max substeps, ambient medium wind/density/viscosity, fluid/wind,
+    buoyancy, gravity sources, force enable flags)
+  * material registry with addMaterial (composition -> derived properties), spawnSphere derives
+    mass/volume/temp from material ID (porosity-aware bulk density)
+  * gravity sources (Sun/Earth/Moon default solar-system option) + mutual body gravity + external
+    gravity acceleration; Coulomb/Debye, London dispersion/Hamaker, capillary liquid bridges,
+    Hertz contact via universal kernels; wind/fluid drag (Stokes/nonlinear Re) & buoyancy
+  * force accumulator per body with mandatory dominant-force comparison; deterministic
+    fixed-step accumulator with clamping/interpolation alpha and stats; snapshot() read-only
+    export for renderer/audio/gameplay; scalar 2D fields + conservative explicit diffusion kernel
+  * engine_core_test.cpp: free-fall 1s -> y=-3.95m vy=-9.82m/s @120 ticks, grain cohesion
+    dominates gravity, wind drag dominant/accelerates body, bit-identical determinism, field
+    diffusion conserves total, 100 grains x12 substeps ~0.7ms CPU, snapshot export. 0 FAIL.
+- Live engine integration NOT done yet: renderer/swash/foam/shore/audio still run on legacy pillars;
+  next phase moves live solver state/pipelines behind PhysicsEngine ownership/snapshots.

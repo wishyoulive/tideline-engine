@@ -106,14 +106,16 @@ static inline double len3(const double v[3]) { return std::sqrt(v[0]*v[0] + v[1]
 double ForceAccum::magnitudeOf(const double f[3]) const { return len3(f); }
 
 ForceType ForceAccum::dominant(double* outMag) const {
-    const double* terms[10] = {gravity, electrostatic, dispersion, capillary, contact, fluidDrag, buoyancy, thermal};
+    const double* terms[8] = {gravity, electrostatic, dispersion, capillary, contact, fluidDrag, buoyancy, thermal};
+    const ForceType ids[8] = {ForceType::Gravity, ForceType::Electrostatic, ForceType::Dispersion,
+                              ForceType::Capillary, ForceType::Contact, ForceType::Drag,
+                              ForceType::Buoyancy, ForceType::ThermalRadiation};
     ForceType best = ForceType::Gravity;
     double bestMag = -1.0;
-    // Combine gravity+electro+dispersion+capillary into net body pair? Report individual force term
-    // magnitudes so gameplay/comparison sees each physical contribution separately.
+    // Report each physical contribution separately for mandatory force comparison.
     for(int i=0;i<8;i++){
         double m = len3(terms[i]);
-        if(m > bestMag){ bestMag = m; best = (ForceType)i; }
+        if(m > bestMag){ bestMag = m; best = ids[i]; }
     }
     if(outMag) *outMag = bestMag;
     return best;

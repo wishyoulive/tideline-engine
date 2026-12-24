@@ -1,0 +1,261 @@
+#include "physics/engine/physics_engine.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <limits>
+
+namespace tl::phys {
+
+static inline double v3len(const double v[3]) { return std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]); }
+
+int PhysicsEngine::addMaterial(const std::string& name, const std::vector<Component>& comp,
+                               double solidDensity, double porosity, double surfaceTension) {
+    return materials.add(makeSubstance(name, comp, solidDensity, porosity, surfaceTension));
+}
+
+void PhysicsEngine::addGravitySource(const std::string& name, double x, double y, double z, double massKg) {
+    GravSource s;
+    s.name = name; s.pos[0] = x; s.pos[1] = y; s.pos[2] = z; s.massKg = massKg;
+    gravSources_.push_back(s);
+}
+
+void PhysicsEngine::addDefaultSolarSystemSources() {
+    addGravitySource("Sun", Constants::au, 0.0, 0.0, Constants::sunMass);
+    addGravitySource("Earth", 0.0, -6.371e6, 0.0, Constants::earthMass);
+    addGravitySource("Moon", 0.0, 3.844e8, 0.0, Constants::moonMass);
+}
+
+uint64_t PhysicsEngine::spawnSphere(int materialId, double x, double y, double z, double radiusM, EntityKind kind) {
+    Entity e;
+    e.id = nextId++;
+    e.materialId = materialId;
+    e.kind = kind;
+    e.pos[0] = x; e.pos[1] = y; e.pos[2] = z;
+    e.radiusM = std::max(radiusM, 1e-9);
+    const SubstanceSpec& m = materials.get(materialId);
+    double bulk = std::max(1.0, m.solidDensity * (1.0 - std::clamp(m.porosity, 0.0, 0.999)));
+    e.massKg = bulk * (4.0 / 3.0 * Constants::pi * e.radiusM * e.radiusM * e.radiusM);
+    e.tempK = m.tempK;
+    bodies_.push_back(e);
+    return e.id;
+}
+
+uint64_t PhysicsEngine::spawnCustom(const Entity& in) {
+    Entity e = in;
+    if (e.id == 0) e.id = nextId++;
+    if (e.id >= nextId) nextId = e.id + 1;
+    if (e.massKg <= 0.0 && !materials.materials.empty()) {
+        const SubstanceSpec& m = materials.get(e.materialId);
+        double bulk = std::max(1.0, m.solidDensity * (1.0 - std::clamp(m.porosity, 0.0, 0.999)));
+        e.massKg = bulk * (4.0 / 3.0 * Constants::pi * std::pow(std::max(e.radiusM, 1e-9), 3.0));
+    }
+    bodies_.push_back(e);
+    return e.id;
+}
+
+static Entity* findById(std::vector<Entity>& v, uint64_t id) {
+    for(auto& e : v) if(e.id == id) return &e;
+    return nullptr;
+}
+Entity* PhysicsEngine::findBody(uint64_t id) { return findById(bodies_, id); }
+const Entity* PhysicsEngine::findBody(uint64_t id) const { return findById(const_cast<std::vector<Entity>&>(bodies_), id); }
+bool PhysicsEngine::removeBody(uint64_t id) {
+    auto it = std::remove_if(bodies_.begin(), bodies_.end(), [&](const Entity& e){ return e.id == id; });
+    if(it == bodies_.end()) return false;
+    bodies_.erase(it, bodies_.end());
+    return true;
+}
+bool PhysicsEngine::setBodyPosition(uint64_t id, double x, double y, double z) {
+    Entity* e = findBody(id); if(!e) return false; e->pos[0]=x; e->pos[1]=y; e->pos[2]=z; return true;
+}
+bool PhysicsEngine::applyImpulse(uint64_t id, double jx, double jy, double jz) {
+    Entity* e = findBody(id); if(!e || e->fixed || e->massKg <= 0.0) return false;
+    e->vel[0] += jx / e->massKg; e->vel[1] += jy / e->massKg; e->vel[2] += jz / e->massKg;
+    return true;
+}
+bool PhysicsEngine::setBodyFixed(uint64_t id, bool fixed) {
+    Entity* e = findBody(id); if(!e) return false; e->fixed = fixed; return true;
+}
+bool PhysicsEngine::setLiquidBridge(uint64_t id, double fraction) {
+    Entity* e = findBody(id); if(!e) return false; e->liquidBridgeFraction = std::clamp(fraction, 0.0, 1.0); return true;
+}
+
+int PhysicsEngine::addField(const std::string& name, int nx, int ny, double x0, double y0, double cell, double initial) {
+    ScalarField2D f;
+    f.name = name; f.nx = std::max(1, nx); f.ny = std::max(1, ny);
+    f.x0 = x0; f.y0 = y0; f.cell = std::max(1e-9, cell);
+    f.values.assign((size_t)f.nx * (size_t)f.ny, initial);
+    fields_.push_back(std::move(f));
+    return (int)fields_.size() - 1;
+}
+ScalarField2D* PhysicsEngine::field(const std::string& name) {
+    for(auto& f : fields_) if(f.name == name) return &f;
+    return nullptr;
+}
+const ScalarField2D* PhysicsEngine::field(const std::string& name) const {
+    for(auto& f : fields_) if(f.name == name) return &f;
+    return nullptr;
+}
+double ScalarField2D::sample(double x, double y) const {
+    if(values.empty() || nx <= 0 || ny <= 0) return 0.0;
+    double fx = (x - x0) / cell, fy = (y - y0) / cell;
+    fx = std::clamp(fx, 0.0, (double)(nx - 1));
+    fy = std::clamp(fy, 0.0, (double)(ny - 1));
+    int ix = (int)std::floor(fx), iy = (int)std::floor(fy);
+    int ix1 = std::min(ix + 1, nx - 1), iy1 = std::min(iy + 1, ny - 1);
+    double tx = fx - ix, ty = fy - iy;
+    auto at = [&](int a, int b){ return values[(size_t)b * (size_t)nx + (size_t)a]; };
+    return (at(ix,iy)*(1-tx) + at(ix1,iy)*tx)*(1-ty) + (at(ix,iy1)*(1-tx) + at(ix1,iy1)*tx)*ty;
+}
+double PhysicsEngine::sampleField(const std::string& name, double x, double y) const {
+    const ScalarField2D* f = field(name);
+    return f ? f->sample(x, y) : 0.0;
+}
+void PhysicsEngine::stepFieldDiffusion(ScalarField2D& f, double dt, double k) {
+    if(f.nx <= 0 || f.ny <= 0 || k <= 0.0) return;
+    double maxK = 0.2 * f.cell * f.cell / std::max(dt, 1e-12);
+    double kk = std::min(k, maxK);
+    std::vector<double> out = f.values;
+    for(int y = 0; y < f.ny; y++) for(int x = 0; x < f.nx; x++) {
+        auto at = [&](int a, int b){ a = std::clamp(a, 0, f.nx - 1); b = std::clamp(b, 0, f.ny - 1); return f.values[(size_t)b * (size_t)f.nx + (size_t)a]; };
+        double c = at(x, y);
+        double lap = at(x+1,y) + at(x-1,y) + at(x,y+1) + at(x,y-1) - 4.0*c;
+        out[(size_t)y * (size_t)f.nx + (size_t)x] = c + dt * kk * lap / (f.cell * f.cell);
+    }
+    f.values.swap(out);
+}
+
+void PhysicsEngine::accumulateExternalGravity(ForceAccum& acc, const Entity& e, double f[3]) const {
+    f[0] = f[1] = f[2] = 0.0;
+    if(!config.enableExternalGravity) return;
+    for(const auto& s : gravSources_) {
+        double d[3] = { s.pos[0] - e.pos[0], s.pos[1] - e.pos[1], s.pos[2] - e.pos[2] };
+        double r2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+        double r = std::sqrt(std::max(r2, 1e-18));
+        double a = Constants::G * s.massKg / std::max(r2, 1e-18);
+        double mag = a * e.massKg;
+        f[0] += d[0] / r * mag; f[1] += d[1] / r * mag; f[2] += d[2] / r * mag;
+    }
+    for(int c = 0; c < 3; c++) acc.gravity[c] += f[c];
+}
+
+void PhysicsEngine::applyMediumForces(ForceAccum& acc, const Entity& e, double /*dt*/) {
+    if(config.fluidDensityKgM3 <= 0.0 || e.kind == EntityKind::PointMass) return;
+    const double rho = config.fluidDensityKgM3;
+    const double mu = std::max(config.fluidViscosityPas, 1e-12);
+    if(config.enableDrag) {
+        double vrel[3] = { config.windVelocity[0] - e.vel[0], config.windVelocity[1] - e.vel[1], config.windVelocity[2] - e.vel[2] };
+        double sp = v3len(vrel);
+        if(sp > 1e-12) {
+            double Re = rho * sp * (2.0 * std::max(e.radiusM, 1e-9)) / mu;
+            double fmag;
+            if(Re < 1.0) fmag = 6.0 * Constants::pi * mu * std::max(e.radiusM, 1e-9) * sp; // Stokes
+            else fmag = 0.5 * rho * config.dragCd * Constants::pi * e.radiusM * e.radiusM * sp * sp;
+            for(int c=0;c<3;c++) acc.fluidDrag[c] += vrel[c] / sp * fmag;
+        }
+    }
+    if(config.enableBuoyancy) {
+        double gext[3];
+        if(config.enableExternalGravity) {
+            gext[0]=gext[1]=gext[2]=0.0;
+            for(const auto& s : gravSources_) {
+                double d[3] = { s.pos[0]-e.pos[0], s.pos[1]-e.pos[1], s.pos[2]-e.pos[2] };
+                double r2 = std::max(d[0]*d[0]+d[1]*d[1]+d[2]*d[2], 1e-18);
+                double r = std::sqrt(r2);
+                double a = Constants::G * s.massKg / r2;
+                gext[0]+=d[0]/r*a; gext[1]+=d[1]/r*a; gext[2]+=d[2]/r*a;
+            }
+            double vol = 4.0 / 3.0 * Constants::pi * std::pow(std::max(e.radiusM, 1e-9), 3.0);
+            for(int c=0;c<3;c++) acc.buoyancy[c] += -rho * vol * gext[c];
+        }
+    }
+}
+
+void PhysicsEngine::computeForces(double /*dt*/) {
+    ForceConfig fc;
+    fc.gravity = config.enableMutualGravity;
+    fc.electrostatics = config.enableElectrostatics;
+    fc.dispersion = config.enableShortRange;
+    fc.capillary = config.enableShortRange;
+    fc.contact = config.enableShortRange;
+    fc.thermal = config.enableThermal;
+    fc.contactGapM = config.contactGapM;
+    fc.debyeLengthM = config.debyeLengthM;
+    accumulateSystem(bodies_, materials, fc, accum_);
+    for(size_t i = 0; i < bodies_.size(); i++) {
+        Entity& e = bodies_[i];
+        double gext[3];
+        accumulateExternalGravity(accum_[i], e, gext);
+        applyMediumForces(accum_[i], e, 0.0);
+        accum_[i].integrateAccum();
+    }
+}
+
+void PhysicsEngine::integrate(double dt) {
+    for(size_t i = 0; i < bodies_.size(); i++) {
+        Entity& e = bodies_[i];
+        if(e.fixed || e.massKg <= 0.0) continue;
+        double invM = 1.0 / e.massKg;
+        for(int c = 0; c < 3; c++) {
+            double a = accum_[i].linear[c] * invM;
+            e.vel[c] += a * dt;
+            e.pos[c] += e.vel[c] * dt;
+        }
+    }
+}
+
+void PhysicsEngine::stepOnce(double dt) {
+    auto t0 = std::chrono::high_resolution_clock::now();
+    if(dt > 0.0) {
+        computeForces(dt);
+        integrate(dt);
+        simTime_ += dt;
+        ++tick_;
+        stats_.tick = tick_;
+        stats_.simTime = simTime_;
+    }
+    auto t1 = std::chrono::high_resolution_clock::now();
+    stats_.lastStepMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+}
+
+void PhysicsEngine::step(double frameDt) {
+    if(!(config.fixedDt > 0.0)) return;
+    double dt = std::clamp(frameDt, 0.0, config.maxFrameDt);
+    accumulator += dt;
+    int n = 0;
+    auto t0 = std::chrono::high_resolution_clock::now();
+    while(accumulator >= config.fixedDt && n < std::max(1, config.maxSubsteps)) {
+        stepOnce(config.fixedDt);
+        accumulator -= config.fixedDt;
+        ++n;
+    }
+    if(accumulator >= config.fixedDt) {
+        uint64_t dropped = (uint64_t)std::floor(accumulator / config.fixedDt);
+        accumulator -= (double)dropped * config.fixedDt;
+        stats_.droppedSubsteps += dropped;
+    }
+    auto t1 = std::chrono::high_resolution_clock::now();
+    stats_.lastSubsteps = n;
+    stats_.lastStepMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    stats_.tick = tick_;
+    stats_.simTime = simTime_;
+}
+
+std::vector<BodySnapshot> PhysicsEngine::snapshot() const {
+    std::vector<BodySnapshot> out;
+    out.reserve(bodies_.size());
+    for(size_t i = 0; i < bodies_.size(); i++) {
+        const Entity& e = bodies_[i];
+        BodySnapshot s;
+        s.id = e.id; s.materialId = e.materialId; s.kind = e.kind;
+        for(int c=0;c<3;c++){ s.pos[c]=e.pos[c]; s.vel[c]=e.vel[c]; s.totalForce[c]=(i<accum_.size()?accum_[i].linear[c]:0.0); }
+        s.radiusM=e.radiusM; s.massKg=e.massKg; s.chargeC=e.chargeC; s.tempK=e.tempK; s.fixed=e.fixed;
+        if(i < accum_.size()) {
+            s.dominantForce = accum_[i].dominant(&s.dominantForceMagnitude);
+        }
+        out.push_back(s);
+    }
+    return out;
+}
+
+} // namespace tl::phys

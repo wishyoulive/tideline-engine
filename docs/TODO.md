@@ -1,6 +1,15 @@
 # Tideline Engine — TODO / Roadmap
 
-## DONE — Universal physics v0 foundation (committed)
+## DONE — Physics engine overhaul started (backup + engine core)
+- Backup tag backup-physics-pre-overhaul / branch legacy-physics-pass3 + tar archive.
+- New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
+  spawn, solar-system gravity sources, mutual gravity, drag/buoyancy, universal pair kernels,
+  tracked force comparison, snapshots, fields) + engine_core_test PASS.
+- NEXT: migrate live renderer/swash/shore/foam/audio state & pipelines into physics engine ownership;
+  remove legacy renderer solver plumbing/proxies; GPU backend parity; universal fields.
+
+## DONE — Universal physics v0/v1 kernel libraries (reference; not yet live)
+
 - 118-element effective reference table + CODATA constants + derived substance properties
   (London C6/LJ/Hamaker/surface energy/cohesion), semi-empirical nuclear binding + weak decay hook,
   pairwise gravity/Coulomb/dispersion/capillary/Hertz-contact, tracked force accumulator with
