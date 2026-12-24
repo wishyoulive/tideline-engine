@@ -84,6 +84,48 @@ bool PhysicsEngine::applyImpulseAtPoint(uint64_t id, double jx, double jy, doubl
     if(I > 1e-30) { e->angularVel[0] += tx / I; e->angularVel[1] += ty / I; e->angularVel[2] += tz / I; }
     return true;
 }
+int PhysicsEngine::fractureBody(uint64_t id, int fragments, double burstSpeedMps) {
+    fragments = std::clamp(fragments, 2, 64);
+    auto it = std::find_if(bodies_.begin(), bodies_.end(), [&](const Entity& e){ return e.id == id; });
+    if(it == bodies_.end() || it->massKg <= 0.0 || it->radiusM <= 0.0) return 0;
+    Entity parent = *it;
+    double fragR = parent.radiusM / std::cbrt((double)fragments);
+    double fragMass = parent.massKg / (double)fragments;
+    bodies_.erase(it);
+    // deterministic Fibonacci-sphere directions with zero mean (momentum-conserving burst)
+    std::vector<double> dirs((size_t)fragments * 3, 0.0);
+    for(int k = 0; k < fragments; k++) {
+        double z = 1.0 - 2.0 * ((double)k + 0.5) / (double)fragments;
+        double rad = std::sqrt(std::max(0.0, 1.0 - z*z));
+        double phi = 2.0 * Constants::pi * (double)k * 0.618033988749895;
+        dirs[(size_t)k*3+0] = rad * std::cos(phi);
+        dirs[(size_t)k*3+1] = rad * std::sin(phi);
+        dirs[(size_t)k*3+2] = z;
+    }
+    double mean[3] = {0,0,0};
+    for(int k = 0; k < fragments; k++) for(int c = 0; c < 3; c++) mean[c] += dirs[(size_t)k*3+c];
+    for(int c = 0; c < 3; c++) mean[c] /= (double)fragments;
+    for(int k = 0; k < fragments; k++) for(int c = 0; c < 3; c++) dirs[(size_t)k*3+c] -= mean[c];
+    double offset = 0.5 * std::max(0.0, parent.radiusM - fragR);
+    double released = 0.0;
+    for(int k = 0; k < fragments; k++) {
+        Entity e = parent;
+        e.id = 0;
+        e.radiusM = fragR;
+        e.massKg = fragMass;
+        for(int c = 0; c < 3; c++) {
+            e.pos[c] = parent.pos[c] + dirs[(size_t)k*3+c] * offset;
+            e.vel[c] = parent.vel[c] + dirs[(size_t)k*3+c] * burstSpeedMps;
+        }
+        spawnCustom(e);
+        released += 0.5 * fragMass * burstSpeedMps * burstSpeedMps;
+    }
+    FractureEvent ev;
+    ev.bodyId = id; ev.materialId = parent.materialId; ev.fragments = fragments; ev.releasedEnergyJ = released;
+    fractureEvents_.push_back(ev);
+    return fragments;
+}
+
 static uint64_t splitmix64(uint64_t& st) {
     uint64_t z = (st += 0x9E3779B97F4A7C15ULL);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;

@@ -5,6 +5,7 @@
 #include "physics/advanced.h"
 #include "physics/engine/fluid_grid.h"
 #include "physics/engine/thermo_chem.h"
+#include "physics/engine/mechanics.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -103,6 +104,9 @@ public:
     bool setBodyPosition(uint64_t id, double x, double y, double z);
     bool applyImpulse(uint64_t id, double jx, double jy, double jz);
     bool applyImpulseAtPoint(uint64_t id, double jx, double jy, double jz, double px, double py, double pz);
+    // Break a body into fragments conserving mass, volume and total momentum (material-derived).
+    int fractureBody(uint64_t id, int fragments, double burstSpeedMps = 0.5);
+    const std::vector<FractureEvent>& fractureEvents() const { return fractureEvents_; }
     bool setBodyFixed(uint64_t id, bool fixed);
     bool setLiquidBridge(uint64_t id, double fraction);
     Entity* findBody(uint64_t id);
@@ -149,6 +153,7 @@ private:
     std::vector<ScalarField2D> fields_;
     std::vector<FluidGrid2D> fluids_;
     std::vector<ThermoChemGrid2D> thermos_;
+    std::vector<FractureEvent> fractureEvents_;
     double simTime_ = 0.0;
     double accumulator = 0.0;
     uint64_t tick_ = 0;

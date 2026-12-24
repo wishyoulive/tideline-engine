@@ -129,3 +129,22 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
   radiative cooling/solar warming, Arrhenius temperature ratio match, exothermic heat release,
   H2+0.5O2->H2O mass/element balance + derived -285.8 kJ/mol, species advection conservation
   3.6e-16. 0 FAIL.
+
+## Solid mechanics / fracture / granular bed layer landed
+- src/physics/engine/mechanics.{h,cpp}:
+  * material mechanical properties from composition: Young's modulus (quartz 70 GPa, rock/wood/
+    steel overrides, otherwise derived from cohesive strength x solid fraction²), tensile strength,
+    fracture strain.
+  * SoftBody: nodes + Hookean bonds with axial stiffness k=E*A/L, dashpot damping, break strain
+    from material; createRod/createPlate builders; computeForces/step; fracture events + released
+    elastic energy; mass/kinetic/momentum diagnostics.
+  * GranularBed2D: bed thickness field, bulk density from porosity, mass; excavation with tool
+    stress vs material cohesion (tool fails if stress < cohesion), circular removal conserving
+    excavated mass; conservative sandpile avalanche relaxation to angle of repose (4-neighbour
+    excess transfer), final slope diagnostic.
+- PhysicsEngine::fractureBody(id, fragments, burstSpeed): deterministic zero-mean Fibonacci-sphere
+  fragment burst conserving mass, volume and total momentum; records FractureEvent list exposed via
+  fractureEvents(); fragments are ordinary material entities integrated by the same engine.
+- mechanics_test.cpp: hooke law exact, bond fracture at strain threshold, plate creation,
+  excavation mass conservation & tool failure, avalanche restitution to tan(repose) with zero mass
+  drift, body fracture mass/momentum conservation. 0 FAIL.

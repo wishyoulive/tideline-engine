@@ -5,6 +5,9 @@
 - New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
   spawn, solar-system gravity sources, mutual gravity, drag/buoyancy, universal pair kernels,
   tracked force comparison, snapshots, fields) + engine_core_test PASS.
+- DONE: solid mechanics layer: soft-body Hookean bonds/fracture, material E/tensile strength,
+  granular bed excavation + angle-of-repose avalanche, engine fractureBody (mass/momentum
+  conserving fragments); mechanics_test 0 FAIL.
 - DONE: engine-owned thermo/chemistry layer: conserved enthalpy + phase change latent heat
   (melt/boil pinning), conduction/radiation, fluid advection, Arrhenius reaction networks with
   element/mass balance and heat release; thermo_chem_test 0 FAIL.
