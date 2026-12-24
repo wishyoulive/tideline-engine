@@ -12,6 +12,9 @@
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;   // r=h, g=qx, b=qy, a=foam F
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;     // r=wetness, g=suspended sediment, b=stranded foam, a=TKE
 [[vk::binding(11, 0)]] Texture2D<float4> footprintTex; // stateful sand deformation: r=depression, g=compaction, b=wet imprint, a=rim
+[[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 foam population: Ft,Fr,Gb,Nb
+[[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // w3 aux: dx,dz,Ns,age
+[[vk::binding(27, 0)]] Texture2D<float4> oceanFoamTex; // w3 reserved placeholder
 
 struct VSIn {
     [[vk::location(0)]] float2 xz : POSITION;
@@ -58,6 +61,9 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // fade simulation-driven substrate state smoothly across the sim-domain boundary
     float domBlend = swashDomainWeight(p, 2.0) * inDom;
     h *= domBlend; foamF *= domBlend; wetRaw *= domBlend; sed *= domBlend; strand *= domBlend;
+    float foamIn;
+    FoamSample foamRawState = sampleFoamPopulation(foamTex, foamAuxTex, p, foamIn);
+    FoamSample foamState = (domBlend < 0.999) ? blendFoamSamples(zeroFoamSample(), foamRawState, domBlend) : foamRawState;
     // stateful player footprint / sand compaction map (world x -80..80, z -24..136)
     float2 fpUV = (p - float2(-80.0, -24.0)) / 160.0;
     bool fpIn = fpUV.x > 0.0 && fpUV.x < 1.0 && fpUV.y > 0.0 && fpUV.y < 1.0;
@@ -65,6 +71,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float fpDep = fp.r, fpComp = fp.g, fpWet = fp.b, fpRim = fp.a;
 
     if (dbg > 9.5 && dbg < 14.5) return swashDebugView(dbg, sw, bd, inDom, wp.y, sea);
+    if (dbg > 24.5 && dbg < 27.5) return foamDebugView(dbg, foamState.Ft, foamState.Fr, foamState.Gb, foamState.age, foamState.dx, foamState.dz, foamState.a_s, foamState.a_b, h, max(V.y, 0.25));
 
     // ---------------- substrate wetness (bed.r) and suspended sediment tint
     float wetParam = clamp(u.p3.x, 0.0, 1.5);
@@ -244,22 +251,19 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float microAmp = (0.018 + 0.045 * saturate(spd / 2.0)) * saturate(h / 0.03);
         float2 waterMicro = (w1 * 0.6 * aaW1 + w2 * 0.4 * aaW2) * microAmp;
         float3 Nw = normalize(float3(-(hg.x + waterMicro.x), 1.0, -(hg.y + waterMicro.y)));
-        float3 waterCol = shadeWaterSurface(p, wp, Nw, V, dist, h, vel, simFoamOpacity(foamF), sedTint, t,
-                                            litSand, sunRad, skyAmb, L, sh, 0.78, uvS,
-                                            skyTex, sampSky, reflTex, sampClamp);
+        float popOn = u.p7.w;
+        float2 foamBubbles = float2(foamState.Gb, foamState.a_b);
+        float3 waterCol = shadeWaterSurfaceCore(p, wp, Nw, V, dist, h, vel, simFoamOpacity(foamF), sedTint, t,
+                                                litSand, sunRad, skyAmb, L, sh, 0.78, uvS,
+                                                skyTex, sampSky, reflTex, sampClamp,
+                                                foamState, foamBubbles, popOn, pixFoot);
         col = lerp(col, waterCol, sheetCover);
     }
 
-    // ---------------- stranded foam residue from bed.b (bubble scum on receded bed)
-    float residue = smoothstep(0.030, 0.075, strand);
-    if (residue > 0.002) {
-        float2 rq = p * 1.9 + float2(3.7, 1.9);
-        float rc = worley2(rq * 2.6, 631u);
-        float rl = fbm2(rq * float2(1.7, 1.1), 3, 632u);
-        float scum = smoothstep(0.34, 0.72, rc * 0.45 + rl * 0.55);
-        float rd = saturate(residue * (0.12 + 0.88 * scum)) * 0.55;
-        float3 scumCol = float3(0.84, 0.86, 0.84) * (float3(0.16, 0.19, 0.24) + skyAmb * 1.15 + sunRad * (0.16 + 0.28 * ndl) * lerp(0.4, 1.0, sh));
-        col = lerp(col, scumCol, rd * (1.0 - 0.55 * sheetCover));
+    // ---------------- stranded dry foam crust from bed.b (population slab + cracks)
+    if (strand > 0.0018 && u.p5.x < 0.5) {
+        col = applyStrandedFoam(col, p, strand, foamState.dx, foamState.dz, foamState.age,
+                                Ns, L, sh, sunRad, skyAmb, pix, sedTint, sheetCover);
     }
 
     // ---------------- aerial haze / distance fog toward horizon sky (or underwater fog)

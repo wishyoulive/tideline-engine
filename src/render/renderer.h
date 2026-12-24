@@ -97,11 +97,12 @@ private:
     // images & buffers
     Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
+    Img foamTex[2], foamAuxTex[2]; // w3 ping-pong RGBA32F foam population (Ft,Fr,Gb,Nb) + aux (dx,dz,Ns,age)
     Img swashElevTex;            // R32F grid-resolution terrain elevation for the swash solver
     Img cloudNoiseTex;           // 512^2 RGBA8 tileable cloud noise (fbm/worley/warp) sampled per-pixel by the sky
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;
-    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash;
+    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboFoam;
     uint32_t swashUboStride = 256;   // aligned dynamic-Ubo slot stride for batched swash substeps
     VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE;
     // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
@@ -204,7 +205,9 @@ private:
     void writeDescriptors();
     void writeSwashDescriptors();
     void writeSceneSwashDescriptors();
-    void uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed);
+    void writeFoamSceneDescriptors();   // binds foamTex/foamAuxTex[swashCur] at scene bindings 25/26 (ping-pong safe)
+    void uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed,
+                             const std::vector<float>& foam, const std::vector<float>& foamAux);
     void generateMeshes();
     void uploadHeightmap();
     void initParticles();

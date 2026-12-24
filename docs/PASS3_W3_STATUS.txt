@@ -1,0 +1,37 @@
+PASS3 W3 STATUS — REAL SEA FOAM POPULATION STATE + LAYERED FOAM RENDERING
+Worktree: wt_foam  Branch: wave-foam  Base: 46cce93
+Status at timeout: integration complete, builds clean, headless preset1/3 ran without NaNs/crashes/blowout.
+Orchestrator finalized cleanup/commit after W3 timeout.
+
+IMPLEMENTED
+- Solver state: foamTex RGBA32F (Ft thick whitecap air [m], Fr floating raft [m], Gb submerged
+  bubble-column air [m], Nb submerged bubble number [1/m^2]) + foamAuxTex RGBA32F (dx, dz advected
+  material coords, Ns surface bubble number, age [s]); FoamUB 192 B; swash bindings 9-13
+  (foamTexIn/foamAuxIn sampled, foamTexOut/foamAuxOut storage, FoamUB); scene bindings 25-26.
+- Conservative advection of foam volumes/numbers using existing solver face fluxes + advected
+  material coordinates; dry-cell/edge gas leaks fixed.
+- Closures: breaking/TKE/wind entrainment, buoyancy rise u_r(a), Epstein-Plesset dissolution,
+  Weber breakup, coalescence, stranding/re-entrainment, dry crust, caps; legacy scalar F branch
+  preserved behind swash.foam.population=0 (A/B).
+- Parameters in main.cpp: swash.foam.population=1, kThick0, kRaft, raftYield, subFrac, C_brk,
+  C_tke, aInjSub, aInjSurf, K_ep, aMin, HmixMax, advMax, C_cs, C_ct, C_brksurf, C_kb, aRef,
+  kStrandMul, strandScale, ageMax, FtMax, FrMax, GbMax, NsMax, C_wind, C_rock, initFt.
+- Optics: shaders/foam.slang Kubelka-Munk two-stream slab for thick whitecap + raft; advected 3D
+  detail coords (non-repeating lacy coverage); age-dependent yellowing; submerged bubble-column
+  extinction/scattering; stranded dry foam crust; partial-coverage alpha; conservative sun/ambient
+  fallback for readable thick/thin/layered foam without clipping. Integrated into common.slang,
+  ocean.slang, terrain.slang; debug views 25-27; dumpSim readbacks.
+- CPU diagnostic test: tests/foam_cpu_check.py (coverage vs thickness, aging yellowing, layering).
+
+VERIFICATION NUMBERS (from W3 session)
+- Closed-basin conservation with sources/sinks off: volume 355.34869 -> 355.34813 m3
+  (1.6e-6 relative), also holds with stranding on.
+- Headless preset 1/3 runs without NaNs/crashes/blowout; foam radiance readable at noon/sunset.
+- Orchestrator post-timeout verification: python build.py OK; headless preset1 320x180 warmup10 OK.
+
+REMAINING / DEFERRED
+- Repeated perf A/B timing (one run suggested +10-24 ms, likely noise/contention; must verify clean).
+- Final preset 1/3/4 + legacy swash.foam.population=0 A/B + dump-sim checks.
+- Far-field analytic whitecap coupling to W1 JONSWAP WaveUB still TODO (current branch predates W1).
+- Cleanup of shots/foam probe artifacts; merge notes: bindings 9-13 swash, scene 25-26 plus foam
+  debug view 27; conflicts expected in common/ocean/terrain/swash_sim/renderer/main with W1/W2/W5.

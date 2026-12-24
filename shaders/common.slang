@@ -461,6 +461,8 @@ float3 uwCausticLight(float2 p, float t) {
     return float3(0.62, 0.95, 0.88) * (0.55 + 0.95 * c);
 }
 
+#include "foam.slang"
+
 // Shared physically-based water-surface shading used by BOTH the beach thin-film sheet
 // (terrain.slang) and the ocean/swash surface (ocean.slang), so the film -> shallow swash ->
 // spectral ocean layers share identical Fresnel reflection, spectral absorption, volume
@@ -469,12 +471,13 @@ float3 uwCausticLight(float2 p, float t) {
 //   depth        : water depth along vertical [m]
 //   flow         : depth-averaged horizontal velocity [m/s] (sim state or drift)
 //   foamCoverage : [0..1] foam/bubble coverage from simulated concentration or wave breaking
-float3 shadeWaterSurface(float2 p, float3 wp, float3 N, float3 V, float dist, float depth,
-                         float2 flow, float foamCoverage, float sedTint, float time,
-                         float3 bedLit, float3 sunRad, float3 skyAmb, float3 L, float sh,
-                         float planarStrength, float2 uvS,
-                         Texture2D<float4> skyTex, SamplerState sampSky,
-                         Texture2D<float4> reflTex, SamplerState sampClamp) {
+float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist, float depth,
+                             float2 flow, float foamCoverage, float sedTint, float time,
+                             float3 bedLit, float3 sunRad, float3 skyAmb, float3 L, float sh,
+                             float planarStrength, float2 uvS,
+                             Texture2D<float4> skyTex, SamplerState sampSky,
+                             Texture2D<float4> reflTex, SamplerState sampClamp,
+                             FoamSample foamState, float2 bubbles, float populationOn, float pixFoot) {
     float3 Nflat = float3(0.0, 1.0, 0.0);
     float cosT = saturate(dot(N, V));
     float F = fresnelDielectric(cosT, 1.0, 1.333);
@@ -490,6 +493,11 @@ float3 shadeWaterSurface(float2 p, float3 wp, float3 N, float3 V, float dist, fl
     float3 L_inf = EdSc * float3(0.022, 0.078, 0.235);
     L_inf *= (0.90 + 1.35 * upSc * upSc) * 0.95;
     float3 underwater = bedLit * trans + L_inf * (1.0 - trans);
+    // w3 submerged bubble column: extinction + scattering changes the water-column term;
+    // exact identity when bubbles.x == 0.
+    if (bubbles.x > 1e-12 && bubbles.y > 1e-6) {
+        underwater = applyBubbleColumn(underwater, bedLit, trans, L_inf, depth, V.y, bubbles);
+    }
     // translucent sunlit crests / shallow volume scatter
     float crest = saturate(length(float2(N.x, N.z)) * 2.0) * saturate(0.4 + 0.6 * depth);
     underwater += sunRad * float3(0.020, 0.040, 0.045) * crest * (0.35 + 0.65 * sh) * 0.20;
@@ -535,8 +543,14 @@ float3 shadeWaterSurface(float2 p, float3 wp, float3 N, float3 V, float dist, fl
     float glint = pow(saturate(dot(N, H)), 180.0) * pow(glintN, 3.0) * 3.0;
     col += sunRad * glint * sh * (0.4 + 0.6 * F) * 0.3;
 
-    // ---- foam / bubble lace driven by conserved concentration or breaking coverage
-    if (foamCoverage > 0.001) {
+    // ---- foam: layered population optics (default) or legacy scalar lace (A/B) ----
+    if (populationOn > 0.5) {
+        if (foamState.Ft + foamState.Fr > 1e-7) {
+            float covOut;
+            col = applyFoamPopulation(col, foamState, p, wp, N, V, L, sh, sunRad, skyAmb,
+                                      pixFoot, sedTint, covOut);
+        }
+    } else if (foamCoverage > 0.001) {
         float2 fq = p * 1.65 + flow * time * 0.72;
         float2 warp = float2(fbm2(fq * 0.85 + float2(11.3, 3.7), 2, 624u),
                              fbm2(fq * 0.85 - float2(5.1, 17.2), 2, 625u)) * 1.35;
@@ -556,6 +570,20 @@ float3 shadeWaterSurface(float2 p, float3 wp, float3 N, float3 V, float dist, fl
         col = lerp(col, foamCol, dens);
     }
     return col;
+}
+
+// Legacy-compatible wrapper: keeps the original shadeWaterSurface signature/contract for
+// callers that do not have foam population state (A/B legacy path and future w1 merges).
+float3 shadeWaterSurface(float2 p, float3 wp, float3 N, float3 V, float dist, float depth,
+                         float2 flow, float foamCoverage, float sedTint, float time,
+                         float3 bedLit, float3 sunRad, float3 skyAmb, float3 L, float sh,
+                         float planarStrength, float2 uvS,
+                         Texture2D<float4> skyTex, SamplerState sampSky,
+                         Texture2D<float4> reflTex, SamplerState sampClamp) {
+    FoamSample z = zeroFoamSample();
+    return shadeWaterSurfaceCore(p, wp, N, V, dist, depth, flow, foamCoverage, sedTint, time,
+                                 bedLit, sunRad, skyAmb, L, sh, planarStrength, uvS,
+                                 skyTex, sampSky, reflTex, sampClamp, z, float2(0.0, 0.0), 0.0, 0.05);
 }
 
 // Underwater sky background (when the camera is below the free surface). Must equal the

@@ -43,6 +43,40 @@ SwashParams readSwashParams() {
     p.windSpeed    = P.getf("wind.speed", 4.5);
     p.windAngle    = P.getf("wind.angle", 0.0);
     p.capillary    = 0.2f;
+    // ---- w3 foam population parameters ----
+    p.foamPopulation = P.getf("swash.foam.population", 1.0);
+    p.foamKThick0    = P.getf("swash.foam.kThick0", 0.55);
+    p.foamKRaft      = P.getf("swash.foam.kRaft", 0.06);
+    p.foamRaftYield  = P.getf("swash.foam.raftYield", 0.06);
+    p.foamSubFrac    = P.getf("swash.foam.subFrac", 0.35);
+    p.foamCBrk       = P.getf("swash.foam.C_brk", 0.060);
+    p.foamCTke       = P.getf("swash.foam.C_tke", 0.006);
+    p.foamAInjSub    = P.getf("swash.foam.aInjSub", 1.5e-4);
+    p.foamAInjSurf   = P.getf("swash.foam.aInjSurf", 5.0e-4);
+    p.foamKEp        = P.getf("swash.foam.K_ep", 2.0e-12);
+    p.foamAMin       = P.getf("swash.foam.aMin", 5.0e-6);
+    p.foamHmixMax    = P.getf("swash.foam.HmixMax", 0.5);
+    p.foamAdvMax     = P.getf("swash.foam.advMax", 32.0);
+    p.foamCCs        = P.getf("swash.foam.C_cs", 0.5);
+    p.foamCCt        = P.getf("swash.foam.C_ct", 0.6);
+    p.foamCBrkSurf   = P.getf("swash.foam.C_brksurf", 0.8);
+    p.foamCKb        = P.getf("swash.foam.C_kb", 0.1);
+    p.foamARef       = P.getf("swash.foam.aRef", 1.0e-3);
+    p.foamKStrandMul = P.getf("swash.foam.kStrandMul", 0.5);
+    p.foamStrandScale= P.getf("swash.foam.strandScale", 0.02);
+    p.foamAgeMax     = P.getf("swash.foam.ageMax", 600.0);
+    p.foamFtMax      = P.getf("swash.foam.FtMax", 0.08);
+    p.foamFrMax      = P.getf("swash.foam.FrMax", 0.03);
+    p.foamGbMax      = P.getf("swash.foam.GbMax", 0.05);
+    p.foamNsMax      = P.getf("swash.foam.NsMax", 1.0e12);
+    p.foamCWind      = P.getf("swash.foam.C_wind", 0.25);
+    p.foamCRock      = P.getf("swash.foam.C_rock", 0.0);
+    p.foamInitFt     = P.getf("swash.foam.initFt", 0.0);
+    p.foamInitFr     = P.getf("swash.foam.initFr", 0.0);
+    p.foamInitGb     = P.getf("swash.foam.initGb", 0.0);
+    p.foamInitAb     = P.getf("swash.foam.initAb", 1.5e-4);
+    p.foamInitAs     = P.getf("swash.foam.initAs", 5.0e-4);
+    p.foamInitAge    = P.getf("swash.foam.initAge", 0.0);
     return p;
 }
 
@@ -70,6 +104,18 @@ void fillSwashUB(SwashUB& ub, const SwashParams& p, int substep, uint32_t frame,
     ub.u[8][0] = p.turbCs; ub.u[8][1] = p.turbDamp; ub.u[8][2] = p.shieldsCrit; ub.u[8][3] = p.settling;
     // u[9] = (windDrag, windSpeed, windAngle, pad)
     ub.u[9][0] = p.windDrag; ub.u[9][1] = p.windSpeed; ub.u[9][2] = p.windAngle; ub.u[9][3] = 0.0f;
+}
+
+void fillFoamUB(FoamUB& ub, const SwashParams& p) {
+    ub.zero();
+    auto set=[&](int i, float a, float b, float c, float d){ ub.f[i][0]=a; ub.f[i][1]=b; ub.f[i][2]=c; ub.f[i][3]=d; };
+    set(0, p.foamKThick0, p.foamKRaft, p.foamRaftYield, p.foamSubFrac);
+    set(1, p.foamCBrk, p.foamCTke, p.foamAInjSub, p.foamAInjSurf);
+    set(2, p.foamKEp, p.foamAMin, p.foamHmixMax, p.foamAdvMax);
+    set(3, p.foamCCs, p.foamCCt, p.foamCBrkSurf, p.foamCKb);
+    set(4, p.foamARef, p.foamKStrandMul, p.foamStrandScale, p.foamAgeMax);
+    set(5, p.foamFtMax, p.foamFrMax, p.foamGbMax, p.foamNsMax);
+    set(6, p.foamCWind, p.foamCRock, p.foamPopulation, 0.0f);
 }
 
 int swashSubstepCount(float frameDt, int requested, float gravity, float maxSpeed,

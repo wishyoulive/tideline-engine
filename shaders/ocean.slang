@@ -13,6 +13,9 @@
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;   // r=h, g=qx, b=qy, a=foam F
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;     // r=wetness, g=suspended sediment, b=stranded foam, a=TKE
 [[vk::binding(12, 0)]] Texture2D<float> swashElevTex; // solver bed incl. rock obstacles (grid-centre R32F)
+[[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 population: Ft,Fr,Gb,Nb
+[[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // w3 population aux: dx,dz,Ns,age
+[[vk::binding(27, 0)]] Texture2D<float4> oceanFoamTex; // w3 reserved ocean foam field (placeholder)
 
 struct VSIn { [[vk::location(0)]] float2 xz : POSITION; };
 struct VSOut {
@@ -95,9 +98,13 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float simF = inDom > 0.5 ? max(sw.a, 0.0) : 0.0;
     float sed = inDom > 0.5 ? max(bd.g, 0.0) : 0.0;
     float simW = simRect;
+    (void)simW;
 
     float bed = heightSample(heightTex, sampClamp, p);
     if (dbg > 9.5 && dbg < 14.5) return swashDebugView(dbg, sw, bd, inDom, bed, tide);
+    // w3 population textures are sampled at world xz with manual .Load bilinear (no sampler).
+    float foamInside;
+    FoamSample foamSim = sampleFoamPopulation(foamTex, foamAuxTex, p, foamInside);
     // Dry cells inside the sim domain are terrain/wet sand (terrain shader owns the thin film).
     if (simW > 0.98 && simH <= SWASH_DRY_EPS) discard;
 
@@ -158,14 +165,30 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 N = normalize(float3(-dg.x, 1.0, -dg.y));
     float3 Nflat = float3(0.0, 1.0, 0.0);
 
-    // ---- foam: analytic far-field whitecaps from wave steepness / depth-limited breaking
-    // (physics-based; no painted shoreline band) blended with simulated foam F inside the domain
+    // ---- foam: population optics blended across the 18 m sim-domain band, or legacy lattice
+    float popOn = u.p7.w;
     float slopeMag = length(grad);
     float steepBreak = smoothstep(0.055, 0.22, slopeMag) * smoothstep(0.015, 0.25, wdepth);
     float breakSignal = saturate(max(steepBreak, foamBreak));
     float bubbleLace = 0.0;
     float whiteCap = 0.0;
-    if (simW < 0.98) {
+    float foamRaw = 0.0;
+    FoamSample foamBlend = zeroFoamSample();
+    if (popOn > 0.5) {
+        // far-field analytic population whitecaps (wind U10 + current swell field)
+        // TODO(w1): drive from WaveUB/JONSWAP comps once w1 lands in this branch.
+        float whiteCapFar = 0.0;
+        float depthGate = smoothstep(0.004, 0.030, depthEff);
+        FoamSample foamFar = zeroFoamSample();
+        if (simW < 0.999) {
+            foamFar = oceanWhitecapSample(p, t, swell, foamParam, breakSignal,
+                                          u.p1.w, depthGate, whiteCapFar);
+            foamDerive(foamFar);
+        }
+        foamBlend = blendFoamSamples(foamFar, foamSim, simW);
+        whiteCap = whiteCapFar * (1.0 - simW);
+        foamRaw = saturate((foamBlend.Ft + foamBlend.Fr) / 0.015);
+    } else if (simW < 0.98) {
         float2 fq = float2(p.x * 0.50, p.y * 0.72 - t * 0.62);
         float n1 = fbm2(fq, 3, 561u);
         float n2 = fbm2(p * 2.1 + float2(0.35 * t, -0.85 * t), 2, 562u);
@@ -179,6 +202,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         whiteCap = smoothstep(0.34, 0.82, breakSignal * (0.50 + 0.58 * foamParam) * bubbleLace);
         whiteCap *= smoothstep(0.004, 0.030, wdepth);
         whiteCap *= 1.0 - swashDomainWeight(p, 14.0);
+        foamRaw = breakSignal * bubbleLace;
     }
 
     // ---- water optics: shared physical shading with the beach thin-film sheet
@@ -193,12 +217,22 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float sedTint = saturate(sed * 20.0);
     float2 velS = (simW > 0.5 && simH > 1e-3) ? clamp(float2(sw.g, sw.b) / max(simH, 1e-3), -3.0, 3.0) : float2(0.0, 0.0);
 
-    // Foam coverage [0..1]: simulated breaking concentration inside the swash domain, analytic
-    // steepness/depth-limited whitecaps outside (faded to zero at the domain seam).
-    float foamCoverage = lerp(whiteCap, simFoamOpacity(simF), simW);
-    foamCoverage *= smoothstep(0.004, 0.030, depthEff);
-    float foam = foamCoverage;
-    float foamRaw = lerp(breakSignal * bubbleLace, simFoamOpacity(simF), simW);
+    // Foam coverage [0..1]: population coverage from sampled layered state (sim + far blend)
+    // or legacy simF gate when swash.foam.population=0.
+    float foamCoverage;
+    float foam = 0.0;
+    if (popOn > 0.5) {
+        foamCoverage = foamCoverageOf(foamBlend);
+        foam = foamCoverage;
+    } else {
+        foamCoverage = lerp(whiteCap, simFoamOpacity(simF), simW);
+        foamCoverage *= smoothstep(0.004, 0.030, depthEff);
+        foam = foamCoverage;
+        foamRaw = lerp(breakSignal * bubbleLace, simFoamOpacity(simF), simW);
+    }
+    if (dbg > 24.5 && dbg < 27.5) {
+        return foamDebugView(dbg, foamBlend.Ft, foamBlend.Fr, foamBlend.Gb, foamBlend.age, foamBlend.dx, foamBlend.dz, foamBlend.a_s, foamBlend.a_b, depthEff, V.y);
+    }
 
     // Substrate radiance seen through the water column + wave-focused caustics
     float3 ambBed = lerp(skyAmb, skyAmb * float3(1.05, 0.95, 0.82) + float3(0.018, 0.013, 0.008), 0.35);
@@ -211,9 +245,11 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         sandBed += sunRad * caust * caustFade * 0.16 * (0.35 + 0.65 * sh);
     }
 
-    float3 col = shadeWaterSurface(p, wp, N, V, dist, depthEff, velS, foamCoverage, sedTint, t,
-                                   sandBed, sunRad, skyAmb, L, sh, 1.0, uvS,
-                                   skyTex, sampSky, reflTex, sampClamp);
+    float2 foamBubbles = float2(foamBlend.Gb, foamBlend.a_b);
+    float3 col = shadeWaterSurfaceCore(p, wp, N, V, dist, depthEff, velS, foamCoverage, sedTint, t,
+                                       sandBed, sunRad, skyAmb, L, sh, 1.0, uvS,
+                                       skyTex, sampSky, reflTex, sampClamp,
+                                       foamBlend, foamBubbles, popOn, pixFoot);
     // simulated shallow-water sediment plume tint (resuspended sand from the solver)
     col = lerp(col, col * float3(0.95, 0.88, 0.76), sedTint * 0.25 * (1.0 - exp(-depthEff * 0.8)));
 
@@ -254,7 +290,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         }
         if (foam > 0.001) {
             float3 foamU = float3(0.78, 0.84, 0.86) * (sunRadFull * 0.30 + skyAmbU * 1.6);
-            underCol = lerp(underCol, foamU, foam * 0.65);
+            underCol = lerp(underCol, foamU, saturate(foam * 0.65));
         }
         float dCam = length(wp - cam);
         float3 trU = exp(-WATER_SIGMA * dCam);
