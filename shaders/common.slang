@@ -34,7 +34,12 @@ struct FrameUB {
     float4 p9;           // x=sunEl, y=sunAz, z=mirrorY, w=?
     float4 p10;          // xyz=player feet world pos, w=player speed m/s
     float4 p11;          // xyz=player velocity, w=footstep impulse 0..1
-    float4 p12;          // x,y=wind direction xz, z=wading flag (0/1), w=unused
+    float4 p12;          // x,y=wind direction xz, z=wading flag (0/1), w=gravity
+    float4 p13;          // x=render quality 0..2, y=cloud ray steps, z=cloud scale, w=cloud shadow steps
+    float4 p14;          // x=flare strength, y=godray strength, z=bloom threshold, w=bloom knee
+    float4 p15;          // x=cloud base alt, y=cloud top alt, z,w=cloud wind xz [m/s]
+    float4 p16;          // x=cloud extinction sigma [1/m], y=cloud phase g, z=post saturation, w=cloud ambient
+    float4 p17;          // x=renderScale, y=ocean lod, z=terrain detail, w=perf log flag
 };
 
 struct Particle {
@@ -118,6 +123,12 @@ float worley2(float2 p, uint seed) {
     }
     return sqrt(d1);
 }
+// Analytic band-limit for a procedural feature of frequency `freq` [cycles/m] given pixel
+// footprint `pix` [m]: ~1 when resolved, smoothly 0 when sub-pixel (kills aerial speckle/shimmer).
+float noiseAA(float pix, float freq) {
+    float t = pix * freq * 1.7;
+    return exp(-t * t);
+}
 float noiseGrad2(float2 p, uint seed, out float2 g) {
     float e = 0.05;
     float c = vnoise2(p, seed);
@@ -143,6 +154,15 @@ float3 sampleSky(Texture2D<float4> skyTex, SamplerState smp, float3 dir) {
 float sampleSkyCloudT(Texture2D<float4> skyTex, SamplerState smp, float3 dir) {
     float2 uv = dirToEquirect(dir);
     return skyTex.SampleLevel(smp, float2(frac(uv.x), clamp(uv.y, 0.0015, 0.9985)), 0.0).a;
+}
+// Shared aerial haze: terrain, ocean and horizon sky use the same extinction curve and
+// horizon direction so the land/sea seam disappears into one coherent horizon.
+float hazeFadeFactor(float dist) {
+    return 1.0 - exp(-max(dist, 0.0) * 0.00055);
+}
+float3 hazeColor(Texture2D<float4> skyTex, SamplerState smp, float3 vdir) {
+    float3 hd = normalize(float3(vdir.x, 0.014 + saturate(vdir.y) * 0.55, vdir.z));
+    return sampleSky(skyTex, smp, hd);
 }
 // Physically transmitted direct sunlight at the surface. U_P8.yzw carries the RGB atmospheric
 // transmittance for the current sun direction (computed in Renderer::setCommon); u.sunColor is
@@ -531,8 +551,10 @@ float3 shadeWaterSurface(float2 p, float3 wp, float3 N, float3 V, float dist, fl
     float path = pow(sunMatch, 240.0) * 0.5 + pow(sunMatch, 1800.0) * 1.3;
     col += sunRad * path * sh * (0.30 + 0.70 * F) * (0.7 + 0.3 * saturate(depth * 1.5));
     float3 H = normalize(L + V);
+    // pixel footprint on the water plane for analytic AA of sub-pixel sparkle/foam detail
+    float pixW = dist * (2.0 * u.camRight.w / max(u.p0.y, 1.0)) / max(abs(V.y), 0.12);
     float glintN = hash21(p * 37.0 + flow * time * 0.7, 601u);
-    float glint = pow(saturate(dot(N, H)), 180.0) * pow(glintN, 3.0) * 3.0;
+    float glint = pow(saturate(dot(N, H)), 180.0) * pow(glintN, 3.0) * 3.0 * noiseAA(pixW, 37.0);
     col += sunRad * glint * sh * (0.4 + 0.6 * F) * 0.3;
 
     // ---- foam / bubble lace driven by conserved concentration or breaking coverage
@@ -547,11 +569,14 @@ float3 shadeWaterSurface(float2 p, float3 wp, float3 N, float3 V, float dist, fl
         float lace = smoothstep(0.30, 0.68, l1 * 0.56 + l2 * 0.44);
         float str = saturate(lace * 0.54 + bubbles * 0.46);
         float cov = saturate(foamCoverage);
+        // fade high-frequency lace cells into a mean coverage when sub-pixel (no aerial dots)
+        float aaFoam = noiseAA(pixW, 5.0);
+        str = lerp(0.30 + 0.35 * cov, str, aaFoam);
         float dens = smoothstep(0.42 - 0.20 * cov, 0.86 - 0.20 * cov, cov * (0.14 + 1.00 * str));
         dens *= saturate(cov * 1.7);
         dens = saturate(dens * 1.02) * 0.92;
         float3 foamCol = float3(0.92, 0.94, 0.95) * (float3(0.20, 0.24, 0.30) + sunRad * (0.09 + 0.16 * ndl) * lerp(0.5, 1.0, sh) + skyAmb * 0.62);
-        foamCol += sunRad * pow(hash21(p * 95.0 + flow * time, 451u), 18.0) * ndl * 0.35;
+        foamCol += sunRad * pow(hash21(p * 95.0 + flow * time, 451u), 18.0) * ndl * 0.35 * noiseAA(pixW, 95.0);
         foamCol = lerp(foamCol, foamCol * float3(0.92, 0.84, 0.72), sedTint * 0.35);
         col = lerp(col, foamCol, dens);
     }

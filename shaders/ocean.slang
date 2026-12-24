@@ -20,11 +20,57 @@ struct VSOut {
     [[vk::location(0)]] float3 wp : TEXCOORD0;
 };
 
+// Continuous bilinear sample of the obstacle-baked swash bed (cell centres at integer texels).
+// Eliminates the 0.25 m nearest-texel stair-step in the ocean vertex drape.
 float swashBedAt(float2 p) {
-    float2 g = (p - float2(-128.0, -72.0)) * 4.0;
-    int2 ci = int2(floor(g));
-    if (ci.x < 0 || ci.y < 0 || ci.x >= 1024 || ci.y >= 640) return -1000.0;
-    return swashElevTex.Load(int3(ci, 0));
+    float2 g = (p - float2(-128.0, -72.0)) * 4.0 - 0.5;
+    if (g.x < -0.5 || g.y < -0.5 || g.x > 1023.5 || g.y > 639.5) return -1000.0;
+    float2 fl = floor(g);
+    float2 t = saturate(g - fl);
+    int2 i = int2(fl);
+    int2 mx = int2(1023, 639);
+    int2 a = clamp(i, int2(0, 0), mx);
+    int2 b = clamp(i + int2(1, 0), int2(0, 0), mx);
+    int2 c = clamp(i + int2(0, 1), int2(0, 0), mx);
+    int2 d = clamp(i + int2(1, 1), int2(0, 0), mx);
+    float v00 = swashElevTex.Load(int3(a, 0));
+    float v10 = swashElevTex.Load(int3(b, 0));
+    float v01 = swashElevTex.Load(int3(c, 0));
+    float v11 = swashElevTex.Load(int3(d, 0));
+    return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+}
+
+// Vertex-stage wave height with per-component band limiting: each spectral component is
+// attenuated when the mesh cell or screen pixel can no longer resolve its wavelength, and short
+// waves fade faster with camera distance. This removes far-field geometric aliasing / log-ring
+// silhouette jitter while keeping the shared analytic oceanWaveHeight() API for fragment shading.
+float oceanVertexHeight(float2 p, float t, float swell, float depth, float distCam) {
+    float shoal = clamp(sqrt(2.1 / (max(depth, 0.03) + 0.50)), 0.55, 2.0);
+    float fade = smoothstep(0.0, 0.55, depth) * smoothstep(-0.02, 0.22, depth);
+    float scale = swell * shoal * fade;
+    float dxOut = max(abs(p.x) - 140.0, 0.0);
+    float dzOut = max(-72.0 - p.y, 0.0);
+    float cellEst = max(1.0, max(0.070 * dxOut, 0.075 * dzOut) + 0.70);
+    float pixVS = distCam * (2.0 * u.camRight.w / max(u.p0.y, 1.0));
+    float h = 0.0;
+    for (int j = 0; j < 6; j++) {
+        float L = (j == 0) ? 27.0 : (j == 1) ? 17.5 : (j == 2) ? 11.0 : (j == 3) ? 7.3 : (j == 4) ? 4.8 : 3.1;
+        float dx = (j == 0) ? 0.1800 : (j == 1) ? -0.3600 : (j == 2) ? 0.5000 : (j == 3) ? -0.6200 : (j == 4) ? 0.7200 : -0.8200;
+        float dy = (j == 0) ? 0.9837 : (j == 1) ? 0.9330 : (j == 2) ? 0.8660 : (j == 3) ? 0.7846 : (j == 4) ? 0.6940 : 0.5724;
+        float phi = (j == 0) ? 0.0 : (j == 1) ? 1.4 : (j == 2) ? 3.0 : (j == 3) ? 4.6 : (j == 4) ? 2.2 : 5.1;
+        float Aj = (j == 0) ? 0.235 : (j == 1) ? 0.135 : (j == 2) ? 0.085 : (j == 3) ? 0.050 : (j == 4) ? 0.032 : 0.020;
+        float k = TAU / L;
+        float w = sqrt(gravAccel() * k);
+        float ph = w * t - k * (dx * p.x + dy * (p.y - WAVE_Z0)) + phi;
+        float s = sin(ph), c = cos(ph);
+        float attMesh = exp(-pow(cellEst / (L * 0.38), 2.0));
+        float attPix = exp(-pow(pixVS / (L * 0.46), 1.8));
+        float attDist = exp(-max(distCam - 260.0, 0.0) * (0.00026 + 0.055 / L));
+        float amp = Aj * scale * attMesh * attPix * attDist;
+        if (j < 2) h += amp * s * (1.0 + 0.32 * c);
+        else h += amp * s;
+    }
+    return h;
 }
 
 [shader("vertex")]
@@ -34,11 +80,9 @@ VSOut ocean_vs_main(VSIn i) {
     float bed = heightSample(heightTex, sampClamp, p);
     float tide = u.p1.z;
     float depth = tide - bed;
-    float2 g; float crest; float fbreak;
-    float h = oceanWaveHeight(p, u.p1.x, u.p2.x, depth, heightTex, sampClamp, g, crest, fbreak);
     float distCam = length(p - u.camPosTime.xz);
-    float geoFade = exp(-max(distCam - 220.0, 0.0) * 0.0018);
-    float3 wp = float3(p.x, tide + h * geoFade, p.y);
+    float h = oceanVertexHeight(p, u.p1.x, u.p2.x, depth, distCam);
+    float3 wp = float3(p.x, tide + h, p.y);
     // Inside the swash simulation rect the solver owns the free surface at every depth; it is
     // forced by the same spectral wave components as the analytic far field at the seaward
     // boundary, so the two surfaces coincide seamlessly at the domain edge.
@@ -131,10 +175,12 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     {
         float2 q1 = p * float2(1.25, 1.9) + float2(0.35, -0.55) * t;
         float2 q2 = p * float2(3.1, 4.4) + float2(-0.5, -1.1) * t;
-        float2 g1; noiseGrad2(q1, 551u, g1);
-        float2 g2; noiseGrad2(q2, 552u, g2);
-        float aa1 = exp(-pow(pixFoot / 0.65, 1.6) * 1.2);
-        float aa2 = exp(-pow(pixFoot / 0.28, 1.6) * 1.2);
+        float aa1 = noiseAA(pixFoot, 1.4);
+        float aa2 = noiseAA(pixFoot, 3.4);
+        float2 g1 = float2(0.0, 0.0);
+        if (aa1 > 0.02) noiseGrad2(q1, 551u, g1);
+        float2 g2 = float2(0.0, 0.0);
+        if (aa2 > 0.02) noiseGrad2(q2, 552u, g2);
         dg += (g1 * 0.085 * aa1 + g2 * 0.048 * aa2) * noiseFade * (0.6 + 0.5 * swell);
     }
 
@@ -146,9 +192,13 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         float2 bedGrad = heightGrad(heightTex, sampClamp, p);
         hg = clamp(bedGrad + swashHeightGrad(swashTex, p, 0.5), -0.5, 0.5);
         float2 velS = simH > 1e-3 ? clamp(float2(sw.g, sw.b) / simH, -3.0, 3.0) : float2(0.0, 0.0);
-        float2 w1; noiseGrad2(p * 3.1 + velS * t * 1.4, 611u, w1);
-        float2 w2; noiseGrad2(p * 7.3 - velS * t * 1.9 + float2(2.7, 1.3), 612u, w2);
-        hg += (w1 * 0.6 + w2 * 0.4) * (0.018 + 0.045 * saturate(length(velS) / 2.0)) * saturate(simH / 0.05);
+        float aaW1 = noiseAA(pixFoot, 3.1);
+        float aaW2 = noiseAA(pixFoot, 7.3);
+        float2 w1 = float2(0.0, 0.0);
+        if (aaW1 > 0.02) noiseGrad2(p * 3.1 + velS * t * 1.4, 611u, w1);
+        float2 w2 = float2(0.0, 0.0);
+        if (aaW2 > 0.02) noiseGrad2(p * 7.3 - velS * t * 1.9 + float2(2.7, 1.3), 612u, w2);
+        hg += (w1 * 0.6 * aaW1 + w2 * 0.4 * aaW2) * (0.018 + 0.045 * saturate(length(velS) / 2.0)) * saturate(simH / 0.05);
     }
     float depthEff = lerp(wdepth, simH, simW);
     // ascending edges (portable smoothstep): 1 in shallow water, 0 in deep
@@ -165,7 +215,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float breakSignal = saturate(max(steepBreak, foamBreak));
     float bubbleLace = 0.0;
     float whiteCap = 0.0;
-    if (simW < 0.98) {
+    if (simW < 0.98 && breakSignal > 0.24) {
         float2 fq = float2(p.x * 0.50, p.y * 0.72 - t * 0.62);
         float n1 = fbm2(fq, 3, 561u);
         float n2 = fbm2(p * 2.1 + float2(0.35 * t, -0.85 * t), 2, 562u);
@@ -204,11 +254,15 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 ambBed = lerp(skyAmb, skyAmb * float3(1.05, 0.95, 0.82) + float3(0.018, 0.013, 0.008), 0.35);
     float3 sandBed = sandBaseColor(p, 1.0) * (sunRad * max(L.y, 0.02) * sh * 1.50 + ambBed * 1.85);
     if (depthEff > 0.03 && depthEff < 1.3 && foamCoverage < 0.05) {
-        float ca1 = worley2(p * float2(1.65, 2.05) + float2(0.16 * t, -0.10 * t), 591u);
-        float ca2 = worley2(p * float2(2.75, 3.35) + float2(-0.12 * t, 0.18 * t), 592u);
-        float caust = pow(saturate(1.0 - (ca1 + ca2) * 0.75), 3.0) * 2.2;
+        // Winding ridged caustic network (lines, not isolated dots) with footprint AA so it
+        // stays a coherent underwater light pattern at aerial/grazing views.
+        float pixCaust = dist * (2.0 * u.camRight.w / max(u.p0.y, 1.0)) / max(abs(V.y), 0.12);
+        float cf1 = fbm2(p * float2(1.15, 1.35) + float2(0.11 * t, -0.08 * t), 3, 591u);
+        float cf2 = fbm2(p * float2(2.30, 2.60) + float2(-0.09 * t, 0.12 * t), 2, 592u);
+        float ridge = abs(cf1 * 1.55 + cf2 * 0.60 - 1.05);
+        float caust = pow(saturate(1.0 - ridge), 3.0) * 2.0 * noiseAA(pixCaust, 1.3);
         float caustFade = exp(-depthEff * 2.2) * smoothstep(0.03, 0.15, depthEff);
-        sandBed += sunRad * caust * caustFade * 0.16 * (0.35 + 0.65 * sh);
+        sandBed += sunRad * caust * caustFade * 0.10 * (0.35 + 0.65 * sh);
     }
 
     float3 col = shadeWaterSurface(p, wp, N, V, dist, depthEff, velS, foamCoverage, sedTint, t,
@@ -264,14 +318,15 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     }
 
     float3 vdir = normalize(wp - cam);
-    float3 hazeCol = sampleSky(skyTex, sampSky, normalize(float3(vdir.x, 0.012 + max(vdir.y, 0.0) * 0.45, vdir.z)));
-    float fog = 1.0 - exp(-dist * 0.00040);
-    col = lerp(col, hazeCol, fog * 0.92);
+    float3 hazeCol = hazeColor(skyTex, sampSky, vdir);
+    float fog = hazeFadeFactor(dist);
+    col = lerp(col, hazeCol, fog);
     col += sunRad * 0.02 * fog * pow(saturate(dot(vdir, L)), 8.0);
 
-    // Handoff to the high-detail terrain sheet: ocean mesh fades in smoothly over the shallow
-    // depth band; both layers use the same shadeWaterSurface optics and normals.
-    float alpha = max(smoothstep(0.045, 0.30, depthEff), foam * 0.95);
+    // Handoff to the high-detail terrain sheet: ocean mesh fades in smoothly over a wider
+    // continuous depth band driven by the bilinear bed (softens the waterline seam beyond the
+    // polygon resolution); both layers use the same shadeWaterSurface optics and normals.
+    float alpha = max(smoothstep(0.02, 0.34, depthEff), foam * 0.95);
     if (dbg > 2.5 && dbg < 4.5) {
         if (dbg < 3.5) return float4(saturate(foam), saturate(foamRaw), saturate(whiteCap), 1.0);
         return float4(saturate(wdepth / 3.0), saturate(wdepth / 10.0), 0.0, 1.0);

@@ -8,8 +8,10 @@
 
 namespace tl {
 
-// UBO layout: 27 float4 slots, must match shaders/common.slang FrameUB exactly.
-struct UboData { float f[27][4]; };
+// UBO layout: 32 float4 slots, must match shaders/common.slang FrameUB exactly.
+// slots 0..26 are the legacy frame constants; p13..p17 (slots 27..31) carry render quality,
+// cloud slab/lighting, flare/god-ray, and performance/quality hooks.
+struct UboData { float f[32][4]; };
 
 struct CameraState {
     V3 pos{0,2,15};
@@ -44,6 +46,8 @@ public:
     bool shadowDirty = true;
     bool headless = true;
     double lastGpuMs = 0.0;
+    // Per-pass GPU timestamp breakdown (ms): 0 swash,1 sky-gen/particles,2 reflection,3 main,4 bloom,5 post,6 total
+    double lastPassMs[7]{};
 
     bool init(Gpu& g, World& w, int width, int height, const std::string& shotPath, bool headlessMode);
     void shutdown();
@@ -98,12 +102,21 @@ private:
     Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
     Img swashElevTex;            // R32F grid-resolution terrain elevation for the swash solver
-    Img cloudNoiseTex;           // 512^2 RGBA8 tileable cloud noise (fbm/worley/warp) sampled per-pixel by the sky
+    Img cloudNoiseTex;           // 512^2 RGBA8 tileable 2D cloud weather/cirrus noise
+    Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume (precomputed once)
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;
     Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash;
     uint32_t swashUboStride = 256;   // aligned dynamic-Ubo slot stride for batched swash substeps
-    VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE;
+    VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE, sampNoise = VK_NULL_HANDLE;
+    // GPU timestamp query pool (per-pass performance diagnostics; gracefully disabled if unsupported)
+    VkQueryPool tsPool = VK_NULL_HANDLE;
+    bool tsValid = false;
+    uint32_t tsBits = 0;
+    float tsPeriodNs = 0.0f;
+    bool tsPending = false;
+    int perfFrameCounter = 0;
+    uint64_t tsPrev[8]{};
     // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
     Img footprintImg;
     Buf footprintStaging;
@@ -194,6 +207,9 @@ private:
     bool createSwapObjects(int width, int height);
     void destroySwapObjects();
     void cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time, float dt, bool advanceParticles);
+    void tsWrite(VkCommandBuffer cmd, uint32_t idx);
+    void tsReadback();
+    void uploadCloudVolumes();
     void cmdBloom(VkCommandBuffer cmd);
     void cmdPostLdr(VkCommandBuffer cmd);
     void cmdPostSwap(VkCommandBuffer cmd, uint32_t imageIndex);
@@ -214,6 +230,7 @@ private:
     void cmdGenerateSky(VkCommandBuffer cmd);
     void cmdParticles(VkCommandBuffer cmd, bool compute, double time, float dt);
     void buildClipMatrices(const CameraState& cam);
+    int resolvedQuality() const;
     void setCommon(UboData& d, const CameraState& cam, double time, float dt, int passMode, int pw, int ph, V3 camPosOverride);
     void computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget);
 };

@@ -372,7 +372,7 @@ void Gpu::uploadToBuffer(Buf& b, const void* data, size_t bytes, size_t offset){
 
 Img Gpu::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
                      VkImageAspectFlags aspect, VkSampleCountFlagBits samples, uint32_t mipLevels, VkImageCreateFlags flags){
-    Img im; im.w=w; im.h=h; im.format=fmt; im.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    Img im; im.w=w; im.h=h; im.d=1; im.format=fmt; im.layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ici.flags = flags;
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -401,17 +401,46 @@ Img Gpu::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usa
     VKREQ(vkCreateImageView(device, &vci, nullptr, &im.view));
     return im;
 }
+Img Gpu::createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat fmt, VkImageUsageFlags usage, uint32_t mipLevels){
+    Img im; im.w=w; im.h=h; im.d=d; im.format=fmt; im.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.imageType = VK_IMAGE_TYPE_3D;
+    ici.format = fmt;
+    ici.extent = {w,h,d};
+    ici.mipLevels = mipLevels;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = usage;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VmaAllocationCreateInfo aci{};
+    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    VkResult r = vmaCreateImage(allocator, &ici, &aci, &im.image, &im.alloc, nullptr);
+    if(r != VK_SUCCESS){ fprintf(stderr, "[vk] createImage3D %ux%ux%u fmt %d failed: %s\n", w,h,d,(int)fmt, vkResultStr(r)); return im; }
+    VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = im.image;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_3D;
+    vci.format = fmt;
+    vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vci.subresourceRange.baseMipLevel = 0;
+    vci.subresourceRange.levelCount = mipLevels;
+    vci.subresourceRange.baseArrayLayer = 0;
+    vci.subresourceRange.layerCount = 1;
+    VKREQ(vkCreateImageView(device, &vci, nullptr, &im.view));
+    return im;
+}
 void Gpu::destroyImage(Img& im){
     if(im.view){ vkDestroyImageView(device, im.view, nullptr); im.view=VK_NULL_HANDLE; }
     if(im.image){ vmaDestroyImage(allocator, im.image, im.alloc); im.image=VK_NULL_HANDLE; im.alloc=VK_NULL_HANDLE; }
     im = Img();
 }
 
-VkSampler Gpu::createSampler(VkFilter filter, VkSamplerAddressMode addr, VkSamplerMipmapMode mip, VkSamplerAddressMode addrV, float maxLod){
+VkSampler Gpu::createSampler(VkFilter filter, VkSamplerAddressMode addr, VkSamplerMipmapMode mip, VkSamplerAddressMode addrV, float maxLod, VkSamplerAddressMode addrW){
     VkSamplerCreateInfo sci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     sci.magFilter = filter; sci.minFilter = filter;
     sci.mipmapMode = mip;
-    sci.addressModeU = addr; sci.addressModeV = addrV; sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.addressModeU = addr; sci.addressModeV = addrV; sci.addressModeW = addrW;
     sci.maxLod = maxLod;
     sci.minLod = 0.0f;
     sci.anisotropyEnable = VK_FALSE;

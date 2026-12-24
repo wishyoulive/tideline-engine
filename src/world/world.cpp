@@ -14,6 +14,11 @@ float World::shoreZ(float x) const {
     return base + bay - 17.0f * hL - 13.0f * hR - 9.0f * h2;
 }
 
+static inline float wp_terrace(float s, float x, float z){
+    // tilted bedding-plane terrace coordinate used by the headland outcrops
+    return s * 0.55f + x * 0.031f + z * 0.017f + 1.4f * fbm2(x * 0.06f, z * 0.06f, 2, 39u);
+}
+
 float World::heightAtRaw(float x, float z) const {
     float sz = shoreZ(x);
     float s = z - sz;
@@ -35,15 +40,28 @@ float World::heightAtRaw(float x, float z) const {
         h += hillMask * std::max(0.0f, hills) * (0.35f + 0.65f*smoothstep(36.0f, 125.0f, s));
         // rocky headland plateaus and cliff faces
         float cliffRise = smoothstep(0.0f, 7.0f, s) * (4.5f + 3.2f*fbm2(x*0.055f + 4.0f, z*0.055f, 3, 33));
-        float cliffRough = 1.3f * (fbm2(x*0.19f, z*0.17f, 3, 34) - 0.5f);
+        float cliffRough = 1.3f * (fbm2(x*0.17f, z*0.15f, 2, 34) - 0.5f);
         h += headMask * (cliffRise + cliffRough * smoothstep(1.0f, 8.0f, s));
         // dry beach undulation
         h += 0.055f * (fbm2(x*0.075f + 9.0f, z*0.075f - 4.0f, 3, 17) - 0.5f) * smoothstep(0.0f, 9.0f, s);
+        // berm crest + runnel swale: real beaches have a raised storm berm and a trough landward
+        float berm = std::exp(-((s - 15.0f)*(s - 15.0f)) / 34.0f) - 0.55f * std::exp(-((s - 8.5f)*(s - 8.5f)) / 11.0f);
+        h += 0.16f * berm * smoothstep(0.0f, 3.0f, s) * (0.75f + 0.5f * fbm2(x*0.021f, z*0.021f, 2, 36));
+        // meso-scale dune hummocks / storm wrack ridges (resolved by the 1 m heightfield)
+        float meso = fbm2(x*0.058f + 2.3f, z*0.058f - 6.1f, 3, 37) - 0.5f;
+        h += 0.20f * meso * smoothstep(2.0f, 18.0f, s) * (1.0f - 0.35f * smoothstep(40.0f, 80.0f, s));
         // beach cusps / runnel micro relief near waterline
         float cusp = std::sin(x*0.31f + 2.4f*fbm2(x*0.045f, z*0.045f, 2, 3));
         h += 0.035f * cusp * std::exp(-(s*s)/(18.0f*18.0f)) * smoothstep(0.5f, 4.0f, s);
-        // micro wind ripples
-        h += 0.012f * (fbm2(x*0.35f, z*0.22f, 3, 29) - 0.5f) * smoothstep(1.0f, 6.0f, s);
+        // micro wind ripples (kept above the 1 m heightfield Nyquist so shading normals stay smooth)
+        h += 0.012f * (fbm2(x*0.21f, z*0.15f, 2, 29) - 0.5f) * smoothstep(1.0f, 6.0f, s);
+        // erosional drainage gullies carved into the vegetated hillside
+        float gullyN = ridged2(x*0.042f + 1.7f, z*0.042f - 2.6f, 3, 38);
+        float gully = std::pow(std::max(0.0f, gullyN - 0.42f) / 0.58f, 2.0f);
+        h -= 0.85f * gully * hillMask * smoothstep(34.0f, 96.0f, s);
+        // rocky strata / outcrop ledges on the headlands
+        float ledge = std::sin(wp_terrace(s, x, z));
+        h += headMask * 0.16f * ledge * smoothstep(2.0f, 10.0f, s) * smoothstep(0.0f, 0.35f, hillMask);
     } else {
         // underwater bed: gentle shelf, sand bars, then drop-off
         h = 0.070f*s - 0.00025f*s*s;
@@ -52,7 +70,7 @@ float World::heightAtRaw(float x, float z) const {
         float shelf = std::exp(-(s*s)/(70.0f*70.0f));
         float bar = std::sin(s*0.16f + 0.8f*std::sin(x*0.035f + 1.0f) + x*0.02f);
         h += 0.16f * bar * shelf * smoothstep(0.0f, -9.0f, s) * (1.0f-smoothstep(-6.0f,-1.0f,s));
-        h += 0.035f * (fbm2(x*0.09f + 2.0f, z*0.09f + 6.0f, 3, 23) - 0.5f) * smoothstep(0.0f, -6.0f, s);
+        h += 0.035f * (fbm2(x*0.09f + 2.0f, z*0.09f + 6.0f, 2, 23) - 0.5f) * smoothstep(0.0f, -6.0f, s);
         // small trough right at shore for a clean waterline
         h -= 0.03f * std::exp(-((s+2.0f)*(s+2.0f))/(6.0f));
     }
