@@ -42,6 +42,40 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(ROOT, "build", "tideline.exe")
 OUT = os.path.join(ROOT, "shots", "swash_verify")
 LOGS = os.path.join(OUT, "logs")
+BASELINE_FILE = os.path.join(ROOT, "tests", "baselines", "render_quality.json")
+UPDATE_BASELINES = False
+_BASELINE = None
+BASELINE_METRICS = {}
+
+
+def baseline_data():
+    global _BASELINE
+    if _BASELINE is None:
+        try:
+            _BASELINE = json.load(open(BASELINE_FILE, encoding="utf-8"))
+        except Exception:
+            _BASELINE = {}
+    return _BASELINE
+
+
+def baseline_record(key, val):
+    BASELINE_METRICS[key] = float(val)
+    if UPDATE_BASELINES:
+        baseline_data()[key] = float(val)
+
+
+def baseline_check(tid, label, key, val, abs_tol, rel_tol=0.0):
+    baseline_record(key, val)
+    if UPDATE_BASELINES:
+        SUITE.info(tid, label + " (baseline updated)", "%.5f" % val)
+        return
+    b = baseline_data().get(key)
+    if b is None:
+        SUITE.warn(tid, label + " baseline missing", "value=%.5f (run --update-baselines)" % val)
+        return
+    tol = abs_tol + abs(float(b)) * rel_tol
+    SUITE.check(tid, label, abs(val - float(b)) <= tol,
+                "value=%.5f baseline=%.5f tol=%.5f" % (val, float(b), tol))
 NX, NZ = 1024, 640
 CELL = 0.25
 X0, Z0 = -128.0, -72.0
@@ -263,6 +297,15 @@ def parse_log(log):
     r["frame_ms"] = float(m.group(1)) if m else None
     m = re.search(r"\[tideline\] GPU: (.*)", log)
     r["gpu"] = m.group(1).strip() if m else None
+    m = re.search(r"\[tideline\] meshes: terrain (\d+) tris, ocean (\d+) tris, rocks (\d+) tris", log)
+    r["mesh"] = {"terrain": int(m.group(1)), "ocean": int(m.group(2)), "rocks": int(m.group(3))} if m else None
+    m = re.search(r"\[perf\] gpu_total=([-+0-9.eE]+) ms swash=([-+0-9.eE]+) sky=([-+0-9.eE]+) refl=([-+0-9.eE]+) main=([-+0-9.eE]+) bloom=([-+0-9.eE]+) post=([-+0-9.eE]+)(?: quality=(\d+))?", log)
+    if m:
+        r["perf"] = {"total": float(m.group(1)), "swash": float(m.group(2)), "sky": float(m.group(3)),
+                     "refl": float(m.group(4)), "main": float(m.group(5)), "bloom": float(m.group(6)),
+                     "post": float(m.group(7)), "quality": int(m.group(8)) if m.group(8) else None}
+    else:
+        r["perf"] = None
     return r
 
 
@@ -404,7 +447,10 @@ def test_build(do_build):
     SUITE.check(tid, "no Slang compile errors/warnings in build log", len(bad) == 0,
                 ("; ".join(bad[:4])) if bad else "clean")
     n_compiled = len(re.findall(r"^\s*compiled \w+ \(", log, re.M))
-    SUITE.check(tid, "all 20 shader entries compiled", n_compiled == 20, "compiled=%d" % n_compiled)
+    build_src = open(os.path.join(ROOT, "build.py"), encoding="utf-8", errors="replace").read()
+    bm = re.search(r"SHADER_ENTRIES\s*=\s*\[(.*?)\n\]", build_src, re.S)
+    n_expected = len(re.findall(r'^\s*\("[a-z0-9_]+",', bm.group(1), re.M)) if bm else 20
+    SUITE.check(tid, "all %d shader entries compiled" % n_expected, n_compiled == n_expected, "compiled=%d expected=%d" % (n_compiled, n_expected))
     SUITE.check(tid, "swash_sim shader entry compiled", "compiled swash_sim (swash_step_main/compute)" in log, "")
     spv = os.path.join(ROOT, "build", "spv", "swash_sim.spv")
     sz = os.path.getsize(spv) if os.path.isfile(spv) else 0
@@ -440,14 +486,14 @@ def test_static():
                 "comments stripped; no shoreZ/beach identifiers in code")
     SUITE.check(tid, "kernel entry swash_step_main + numthreads(8,8,1)", "void swash_step_main" in kernel and re.search(r"\[numthreads\(8,\s*8,\s*1\)\]", kernel) is not None, "")
     binds = sorted(int(x) for x in re.findall(r"\[\[vk::binding\((\d+),\s*0\)\]\]", kernel))
-    SUITE.check(tid, "kernel bindings 0..5 in set 0", binds == [0, 1, 2, 3, 4, 5], str(binds))
+    SUITE.check(tid, "kernel bindings 0..6 in set 0 (state/bed + swashElevTex)", binds == [0, 1, 2, 3, 4, 5, 6], str(binds))
     swh = open(os.path.join(src, "sim", "swash.h"), encoding="utf-8", errors="replace").read()
     consts = {}
     for name, want in [("SWASH_NX", 1024), ("SWASH_NZ", 640), ("SWASH_X0", -128.0), ("SWASH_Z0", -72.0), ("SWASH_CELL", 0.25)]:
         m = re.search(r"%s\s*=\s*([-+0-9.]+)" % name, swh)
         consts[name] = float(m.group(1)) if m else None
         SUITE.check(tid, "grid constant %s == %s" % (name, want), consts[name] == float(want), "got %s" % consts[name])
-    SUITE.check(tid, "SwashUB static_assert 160 bytes (float4 u[10])", "static_assert(sizeof(SwashUB) == 160" in swh, "")
+    SUITE.check(tid, "SwashUB static_assert 192 bytes (float4 u[12])", "static_assert(sizeof(SwashUB) == 192" in swh, "")
     common = open(os.path.join(shaders, "common.slang"), encoding="utf-8", errors="replace").read()
     for name, want in [("SWASH_X0", -128.0), ("SWASH_Z0", -72.0), ("SWASH_CELL", 0.25), ("SWASH_NX", 1024), ("SWASH_NZ", 640)]:
         m = re.search(r"%s\s*=\s*([-+0-9.]+)" % name, common)
@@ -465,15 +511,30 @@ def test_static():
     SUITE.check(tid, "debug.view registered with soft max 24", re.search(r'P\.define\("debug\.view",[^;]*?,\s*24\.0\);', main, re.S) is not None, "")
     SUITE.check(tid, "debug views 10-14 implemented in common swashDebugView", "swashDebugView" in common and "view < 13.5" in common, "")
     SUITE.info(tid, "particles_sim.slang legacy shoreZ respawn (outside swash solver/rendering)", "particles_sim.slang:98 still calls shoreZ (known cross-worker item)")
+    # ---- rendering world-quality contracts (w5): shared scene bindings 14/15, 3D cloud volume,
+    # extended FrameUB (32 slots), shared haze/AA helpers
+    sky = open(os.path.join(shaders, "sky.slang"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "sky declares 3D cloud volume binding 14 + repeat 3D sampler binding 15",
+                "[[vk::binding(14, 0)]] Texture3D<float4> cloudShapeTex" in sky and
+                "[[vk::binding(15, 0)]] SamplerState sampNoise" in sky, "")
+    rsrc = open(os.path.join(src, "render", "renderer.cpp"), encoding="utf-8", errors="replace").read()
+    rh = open(os.path.join(src, "render", "renderer.h"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "renderer creates/upload samples 3D cloudShapeTex and scene bindings 14/15",
+                "createImage3D(64, 64, 64" in rsrc and ".add(14, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE" in rsrc and
+                ".add(15, VK_DESCRIPTOR_TYPE_SAMPLER" in rsrc and "writeImg(g, ds, 14, cloudShapeTex.view" in rsrc,
+                "")
+    SUITE.check(tid, "FrameUB extended to 32 float4 slots (p13..p17 quality/cloud/post hooks)",
+                "float f[32][4]" in rh and all(("float4 p%d;" % i) in common for i in range(13, 18)), "")
+    SUITE.check(tid, "common.slang has noiseAA + shared haze helpers",
+                "float noiseAA(float pix, float freq)" in common and "float hazeFadeFactor(float dist)" in common and
+                "float3 hazeColor(" in common, "")
     m = re.search(r'P\.define\("swash\.inflow\.amp",\s*([-+0-9.eE]+)', main)
     amp_default = float(m.group(1)) if m else None
     m2 = re.search(r'P\.define\("swash\.inflow\.amp2",\s*([-+0-9.eE]+)', main)
     amp2_default = float(m2.group(1)) if m2 else None
-    if amp_default is not None and abs(amp_default - 0.6) > 1e-6:
-        SUITE.warn(tid, "swash.inflow.amp default differs from original contract (~0.6)",
-                   "default=%s (amp2=%s); contract ~0.6/~0.25 - retuned after render review; runtime editable" % (amp_default, amp2_default))
-    else:
-        SUITE.info(tid, "swash.inflow.amp default", "amp=%s amp2=%s" % (amp_default, amp2_default))
+    SUITE.check(tid, "swash.inflow.amp/amp2 defaults match documented 0.235/0.12 contract",
+                amp_default is not None and abs(amp_default - 0.235) < 1e-6 and amp2_default is not None and abs(amp2_default - 0.12) < 1e-6,
+                "amp=%s amp2=%s" % (amp_default, amp2_default))
     SUITE.info(tid, "GPU detected", "see per-run logs; frame timing measured in T8")
 
 
@@ -955,7 +1016,7 @@ def test_timing_and_regressions(preset_runs, fast_timing):
     tid = "T8-timing-regress"
     # ---- frame time measurement (1280x720, preset 1, warmup 5)
     nrep = 1 if fast_timing else 3
-    on_ms, off_ms = [], []
+    on_ms, off_ms, perf_on = [], [], []
 
     def timing_round(tag):
         r_on = run_exe("timing_on_%s" % tag, ["--shot", rel_out("timing_on.png"), "--preset", "1", "--width", "1280", "--height", "720", "--warmup", "5"])
@@ -966,6 +1027,8 @@ def test_timing_and_regressions(preset_runs, fast_timing):
             on_ms.append(r_on["frame_ms"])
         if r_off["frame_ms"] is not None:
             off_ms.append(r_off["frame_ms"])
+        if r_on["perf"]:
+            perf_on.append(r_on["perf"])
 
     for i in range(nrep):
         timing_round(str(i))
@@ -982,6 +1045,14 @@ def test_timing_and_regressions(preset_runs, fast_timing):
         delta_min = on_min - off_min
         frac = delta_min / max(on_min, 1e-6)
         SUITE.info(tid, "frame time samples (ms) 1280x720 preset1", "swash_on=%s swash_off=%s" % (["%.2f" % x for x in on_ms], ["%.2f" % x for x in off_ms]))
+        if perf_on:
+            bp = min(perf_on, key=lambda p: p["total"])
+            SUITE.info(tid, "GPU pass breakdown best sample (ms)",
+                       "gpu_total=%.2f swash=%.2f sky=%.2f refl=%.2f main=%.2f bloom=%.2f post=%.2f" %
+                       (bp["total"], bp["swash"], bp["sky"], bp["refl"], bp["main"], bp["bloom"], bp["post"]))
+            SUITE.check(tid, "per-pass GPU timestamp diagnostics present and finite",
+                        all(math.isfinite(bp[k]) and bp[k] >= 0.0 for k in ("total", "swash", "sky", "refl", "main", "bloom", "post")) and bp["total"] > 0.0,
+                        "gpu_total=%.2f ms" % bp["total"])
         if on_min <= 20.0:
             SUITE.check(tid, "frame time within interactive budget (<20 ms) on RTX 2050", True,
                         "best on=%.2f ms (median %.2f), best off=%.2f ms (median %.2f), sim delta=%.2f ms" % (on_min, on_med, off_min, off_med, delta_min))
@@ -1152,6 +1223,230 @@ def test_runtime_edits():
                         "mean|depth diff|=%.5f" % float(_np.abs(da - db).mean()))
 
 
+def image_metrics(img):
+    """Luminance/spatial regression metrics for rendered frames (requires numpy)."""
+    a = png_array(img)
+    if a is None:
+        return None
+    lum = a.mean(axis=2)
+    nb = (lum[:-2, 1:-1] + lum[2:, 1:-1] + lum[1:-1, :-2] + lum[1:-1, 2:]) * 0.25
+    iso = float((_np.abs(lum[1:-1, 1:-1] - nb) > 0.18).mean())
+    return {
+        "mean": float(a.mean()), "std": float(a.std()),
+        "rowmax": float(_np.abs(_np.diff(lum.mean(axis=1))).max()),
+        "colmax": float(_np.abs(_np.diff(lum.mean(axis=0))).max()),
+        "iso": iso, "blown": float((a.min(axis=2) > 0.97).mean()),
+    }
+
+
+def test_world_quality():
+    tid = "T10-world"
+    shaders = os.path.join(ROOT, "shaders")
+    src = os.path.join(ROOT, "src")
+    rsrc = open(os.path.join(src, "render", "renderer.cpp"), encoding="utf-8", errors="replace").read()
+    terr = open(os.path.join(shaders, "terrain.slang"), encoding="utf-8", errors="replace").read()
+    ocean = open(os.path.join(shaders, "ocean.slang"), encoding="utf-8", errors="replace").read()
+    common = open(os.path.join(shaders, "common.slang"), encoding="utf-8", errors="replace").read()
+    world = open(os.path.join(src, "world", "world.cpp"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "terrain mesh non-uniform refined to <=0.6 m across the shore/swash band",
+                "buildAxis(-300.0f, 300.0f, -136.0f, 136.0f, 0.50f" in rsrc and
+                "buildAxis(-140.0f, 300.0f, -28.0f, 48.0f, 0.55f" in rsrc, "")
+    SUITE.check(tid, "ocean mesh dense across full swash shoreline (x +-140, z -72..20) and band-limited to 20 km",
+                "buildAxis(-20000.0f, 20000.0f, -140.0f, 140.0f, 1.00f" in rsrc and
+                "buildAxis(-20000.0f, 20.0f, -72.0f, 20.0f, 0.70f" in rsrc, "")
+    SUITE.check(tid, "ocean vertex drape uses continuous bilinear swash bed (no nearest Load)",
+                "swashBedAt" in ocean and "g.x < -0.5" in ocean and
+                "lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y)" in ocean, "")
+    SUITE.check(tid, "ocean VS displacement soft-limits per wave by mesh cell, pixel footprint and distance",
+                "oceanVertexHeight" in ocean and "attMesh" in ocean and "attPix" in ocean and "attDist" in ocean and
+                "float oceanWaveHeight(" in common, "")
+    SUITE.check(tid, "terrain micro normals/sand/grass noise band-limited via noiseAA",
+                all(s in terr for s in ["noiseAA(pix, 3.9)", "noiseAA(pix, 17.0)", "noiseAA(pix, 64.0)",
+                                        "noiseAA(pix, 13.0)", "noiseAA(pix, 34.0)", "noiseAA(pixFoot, 7.3)",
+                                        "aaBlade", "aaBlade2", "shellLag"]), "")
+    SUITE.check(tid, "terrain/ocean share haze curve + horizon color (seam continuity)",
+                "hazeFadeFactor(dist)" in terr and "hazeColor(skyTex, sampSky, vdir)" in terr and
+                "hazeFadeFactor(dist)" in ocean and "hazeColor(skyTex, sampSky, vdir)" in ocean and
+                "smoothstep(0.02, 0.34, depthEff)" in ocean and "sea + 0.070" in terr, "")
+    SUITE.check(tid, "world.cpp adds meso relief, berm/runnel, drainage gullies and headland terraces",
+                all(s in world for s in ["berm", "meso", "gully", "wp_terrace"]), "")
+    SUITE.check(tid, "ocean caustics use AA ridged network (not isolated aliased dots)",
+                "pixCaust" in ocean and "cf1" in ocean and "ridge" in ocean and "noiseAA(pixCaust, 1.3)" in ocean, "")
+
+    name = "world_aerial"
+    shot = rel_out(name + ".png")
+    r = run_exe(name, ["--shot", shot, "--camera", "-4.67", "27.38", "17.32", "37.9", "-60.8",
+                       "--width", "1280", "--height", "720", "--warmup", "30"])
+    common_run_checks(tid, r, expect_wrote=0, require_sim=False)
+    img = check_shot(tid, name, os.path.join(ROOT, shot))
+    if r["mesh"]:
+        m = r["mesh"]
+        SUITE.check(tid, "mesh budget: terrain/ocean refined but total triangles <= 700k",
+                    150000 <= m["terrain"] <= 320000 and 120000 <= m["ocean"] <= 320000 and
+                    (m["terrain"] + m["ocean"] + m["rocks"]) <= 700000,
+                    "terrain=%d ocean=%d rocks=%d total=%d" % (m["terrain"], m["ocean"], m["rocks"], m["terrain"] + m["ocean"] + m["rocks"]))
+    else:
+        SUITE.check(tid, "mesh line parsed from log", False, "missing [tideline] meshes line")
+    if r["perf"]:
+        p = r["perf"]
+        ok = all(math.isfinite(p[k]) and p[k] >= 0.0 for k in ("total", "swash", "sky", "refl", "main", "bloom", "post")) and p["total"] > 0.0
+        SUITE.check(tid, "GPU per-pass timestamp diagnostics emitted", ok,
+                    "gpu_total=%.2f ms (swash %.2f sky %.2f refl %.2f main %.2f bloom %.2f post %.2f)" %
+                    (p["total"], p["swash"], p["sky"], p["refl"], p["main"], p["bloom"], p["post"]))
+    else:
+        SUITE.check(tid, "GPU per-pass timestamp diagnostics emitted", False, "missing [perf] line")
+    if img is not None:
+        met = image_metrics(img)
+        if met:
+            baseline_check(tid, "aerial frame mean luminance stable", "aerial_mean", met["mean"], 0.06)
+            baseline_check(tid, "aerial frame contrast stable", "aerial_std", met["std"], 0.04)
+            SUITE.check(tid, "aerial frame has no isolated speckle pixels", met["iso"] < 0.001,
+                        "isolated high-contrast fraction=%.5f" % met["iso"])
+
+
+def test_clouds_sun():
+    tid = "T11-clouds-sun"
+    shaders = os.path.join(ROOT, "shaders")
+    src = os.path.join(ROOT, "src")
+    sky = open(os.path.join(shaders, "sky.slang"), encoding="utf-8", errors="replace").read()
+    bloom = open(os.path.join(shaders, "bloom.slang"), encoding="utf-8", errors="replace").read()
+    post = open(os.path.join(shaders, "post.slang"), encoding="utf-8", errors="replace").read()
+    rsrc = open(os.path.join(src, "render", "renderer.cpp"), encoding="utf-8", errors="replace").read()
+    main = open(os.path.join(src, "main.cpp"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "sky volumetric cloud raymarch with Beer-Powder, self-shadow march, height profile, erosion, horizon fade",
+                all(s in sky for s in ["marchVolumetricClouds", "cloudCore", "cloudDensity", "shadowSteps",
+                                       "Beer-Powder", "horizonFade", "cloudShapeTex", "horizon", "phaseHG"]), "")
+    SUITE.check(tid, "volumetric clouds run in mirror reflection pass; direct sun disc excluded there",
+                "if (u.camFwd.w > 0.5) dir.y = -dir.y;" in sky and "if (u.camFwd.w < 0.5) {\n        col += sunRad * (disc" in sky, "")
+    SUITE.check(tid, "3D cloud volume precomputed once at init + atmosphere LUT cached (clouds excluded from LUT)",
+                "cloudShapeTex 64^3" in rsrc and "d.f[U_P3][3] = 0.0f;" in rsrc and "void Renderer::uploadCloudVolumes" in rsrc, "")
+    SUITE.check(tid, "physical sun disc + bounded aureole (old pow(cosA,4200) sheet glare removed)",
+                "disc * 7.0" in sky and "exp(-ang * ang" in sky and "pow(saturate(cosA), 4200.0)" not in sky, "")
+    SUITE.check(tid, "energy-aware bloom prefilter threshold/roll-off + bounded ACES saturation",
+                "u.p14.z" in bloom and "u.p14.w" in bloom and "9.0 / max(maxC" in bloom and
+                "u.p16.z" in post and "1.20" not in post, "")
+    SUITE.check(tid, "subtle lens flare + screen-space god rays gated by HDR sun visibility",
+                "lensGhost" in post and "nTaps" in post and "u.p14.x" in post and "u.p14.y" in post and
+                "sunLightRadiance" in post, "")
+    SUITE.check(tid, "quality tiers + cloud/post parameters registered",
+                all(k in main for k in ['P.define("render.quality"', 'P.define("sky.cloud.steps"',
+                                        'P.define("post.flare"', 'P.define("post.godrays"',
+                                        'P.define("post.bloomThreshold"', 'P.define("perf.log"']), "")
+
+    # ---- visual: volumetric sky-up clouds on vs off
+    r_on = run_exe("clouds_up_on", ["--shot", rel_out("clouds_up_on.png"), "--camera", "0", "12", "0", "0", "70",
+                                     "--width", "1280", "--height", "720", "--warmup", "20",
+                                     "--exec", "set sky.clouds 0.45"])
+    common_run_checks(tid, r_on, expect_wrote=0, require_sim=False)
+    img_on = check_shot(tid, "clouds_up_on", os.path.join(OUT, "clouds_up_on.png"))
+    r_off = run_exe("clouds_up_off", ["--shot", rel_out("clouds_up_off.png"), "--camera", "0", "12", "0", "0", "70",
+                                      "--width", "1280", "--height", "720", "--warmup", "20",
+                                      "--exec", "set sky.clouds 0"])
+    common_run_checks(tid, r_off, expect_wrote=0, require_sim=False)
+    if img_on is not None and _np is not None and os.path.isfile(os.path.join(OUT, "clouds_up_off.png")):
+        a = png_array(img_on)
+        b = png_array(read_png(os.path.join(OUT, "clouds_up_off.png")))
+        d = _np.abs(a - b).mean(axis=2)
+        met = image_metrics(img_on)
+        SUITE.check(tid, "volumetric clouds visibly render in sky-up view", float(d.mean()) > 0.004 and float((d > 0.03).mean()) > 0.02,
+                    "mean|diff|=%.4f frac>0.03=%.3f" % (float(d.mean()), float((d > 0.03).mean())))
+        SUITE.check(tid, "sun/cloud highlights not blown out (fraction pure-white pixels < 1.5%)",
+                    met["blown"] < 0.015, "blown=%.5f" % met["blown"])
+        baseline_check(tid, "sky-up volumetric cloud mean stable", "clouds_up_mean", met["mean"], 0.07)
+        baseline_check(tid, "sky-up volumetric cloud contrast stable", "clouds_up_std", met["std"], 0.05)
+
+    # ---- reflection coherence: clouds present in planar reflection dump
+    r_conf = run_exe("refl_clouds_on", ["--shot", rel_out("refl_clouds_on.png"), "--preset", "1",
+                                        "--width", "640", "--height", "360", "--warmup", "10",
+                                        "--dump-refl", rel_out("refl_clouds_on_dbg.png"),
+                                        "--exec", "set sky.clouds 0.45"])
+    r_coff = run_exe("refl_clouds_off", ["--shot", rel_out("refl_clouds_off.png"), "--preset", "1",
+                                         "--width", "640", "--height", "360", "--warmup", "10",
+                                         "--dump-refl", rel_out("refl_clouds_off_dbg.png"),
+                                         "--exec", "set sky.clouds 0"])
+    common_run_checks(tid, r_conf, expect_wrote=0, require_sim=False)
+    common_run_checks(tid, r_coff, expect_wrote=0, require_sim=False)
+    fa = os.path.join(OUT, "refl_clouds_on_dbg.png")
+    fb = os.path.join(OUT, "refl_clouds_off_dbg.png")
+    if os.path.isfile(fa) and os.path.isfile(fb) and _np is not None:
+        da = png_array(read_png(fa))
+        db = png_array(read_png(fb))
+        dm = float(_np.abs(da - db).mean())
+        SUITE.check(tid, "volumetric clouds included coherently in planar reflection pass", dm > 0.002,
+                    "reflection dump mean|diff|=%.4f" % dm)
+    else:
+        SUITE.check(tid, "reflection cloud dumps decoded", False, "missing reflection PNG")
+
+    # ---- sun/bloom/flare energy: no blown highlights, post effects active
+    r_def = run_exe("sun_post_on", ["--shot", rel_out("sun_post_on.png"), "--preset", "1",
+                                    "--width", "1280", "--height", "720", "--warmup", "15"])
+    r_offfx = run_exe("sun_post_off", ["--shot", rel_out("sun_post_off.png"), "--preset", "1",
+                                       "--width", "1280", "--height", "720", "--warmup", "15",
+                                       "--exec", "set post.flare 0; set post.godrays 0; set post.bloom 0"])
+    common_run_checks(tid, r_def, expect_wrote=0, require_sim=False)
+    common_run_checks(tid, r_offfx, expect_wrote=0, require_sim=False)
+    if os.path.isfile(os.path.join(OUT, "sun_post_on.png")) and os.path.isfile(os.path.join(OUT, "sun_post_off.png")) and _np is not None:
+        im_on = read_png(os.path.join(OUT, "sun_post_on.png"))
+        met = image_metrics(im_on)
+        a = png_array(im_on)
+        b = png_array(read_png(os.path.join(OUT, "sun_post_off.png")))
+        diff = _np.abs(a - b)
+        SUITE.check(tid, "sun/electric highlights not blown out in beauty frame (white pixels < 1.5%, max-channel >0.98 < 3%)",
+                    met["blown"] < 0.015 and float((a.max(axis=2) > 0.98).mean()) < 0.03,
+                    "white=%.5f maxch>0.98=%.4f" % (met["blown"], float((a.max(axis=2) > 0.98).mean())))
+        SUITE.check(tid, "bloom + lens flare + god rays contribute to final frame", float(diff.mean()) > 0.0002,
+                    "mean|diff|=%.5f" % float(diff.mean()))
+        baseline_check(tid, "sunset preset1 mean luminance stable", "sun_p1_mean", met["mean"], 0.06)
+        baseline_check(tid, "sunset preset1 contrast stable", "sun_p1_std", met["std"], 0.04)
+
+    # ---- quality tiers are live hooks
+    for q in (0, 2):
+        rq = run_exe("quality_%d" % q, ["--shot", rel_out("quality_%d.png" % q), "--preset", "1",
+                                        "--width", "640", "--height", "360", "--warmup", "5",
+                                        "--exec", "set render.quality %d" % q])
+        common_run_checks(tid, rq, expect_wrote=0, require_sim=False)
+        qgot = rq["perf"]["quality"] if rq["perf"] else None
+        SUITE.check(tid, "render.quality %d tier active and logs perf breakdown" % q, qgot == q,
+                    "quality=%s gpu_total=%s" % (qgot, rq["perf"]["total"] if rq["perf"] else None))
+
+
+def test_shore_seam():
+    tid = "T12-shore-seam"
+    rsrc = open(os.path.join(ROOT, "src", "render", "renderer.cpp"), encoding="utf-8", errors="replace").read()
+    ocean = open(os.path.join(ROOT, "shaders", "ocean.slang"), encoding="utf-8", errors="replace").read()
+    terr = open(os.path.join(ROOT, "shaders", "terrain.slang"), encoding="utf-8", errors="replace").read()
+    common = open(os.path.join(ROOT, "shaders", "common.slang"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "shoreline band refinement <=0.6 m on both terrain and ocean meshes",
+                "-136.0f, 136.0f, 0.50f" in rsrc and "-28.0f, 48.0f, 0.55f" in rsrc and
+                "-140.0f, 140.0f, 1.00f" in rsrc and "-72.0f, 20.0f, 0.70f" in rsrc, "")
+    SUITE.check(tid, "ocean drape continuous (bilinear) + soft alpha handoff + shared haze/fog",
+                "saturate(g - fl)" in ocean and "smoothstep(0.02, 0.34, depthEff)" in ocean and
+                "hazeFadeFactor" in ocean and "hazeFadeFactor" in terr and "hazeFadeFactor" in common, "")
+    SUITE.check(tid, "terrain capillary damp band + footprint-AA wet sheen removed 1.36 m polygon seam",
+                "sea + 0.070" in terr and "roughDist" in terr and "noiseAA(pixFoot, 3.1)" in terr, "")
+
+    name = "seam_p1"
+    shot = rel_out(name + ".png")
+    r = run_exe(name, ["--shot", shot, "--preset", "1", "--width", "1280", "--height", "720", "--warmup", "30"])
+    common_run_checks(tid, r, expect_wrote=0, require_sim=False)
+    img = check_shot(tid, name, os.path.join(ROOT, shot))
+    if r["mesh"]:
+        m = r["mesh"]
+        SUITE.check(tid, "preset1 mesh budget within performance envelope", m["terrain"] <= 320000 and m["ocean"] <= 320000 and
+                    (m["terrain"] + m["ocean"] + m["rocks"]) <= 700000,
+                    "terrain=%d ocean=%d rocks=%d" % (m["terrain"], m["ocean"], m["rocks"]))
+    if img is not None:
+        met = image_metrics(img)
+        if met:
+            SUITE.check(tid, "no horizontal or vertical seam/grid step in beauty frame",
+                        met["rowmax"] < 0.10 and met["colmax"] < 0.12,
+                        "row_max_jump=%.4f col_max_jump=%.4f" % (met["rowmax"], met["colmax"]))
+            SUITE.check(tid, "no isolated speckle pixels in beauty frame", met["iso"] < 0.001,
+                        "iso=%.5f" % met["iso"])
+            baseline_check(tid, "shore seam frame mean luminance stable", "seam_p1_mean", met["mean"], 0.06)
+            baseline_check(tid, "shore seam frame contrast stable", "seam_p1_std", met["std"], 0.04)
+
+
 def write_report(elapsed, quiet=False):
     os.makedirs(OUT, exist_ok=True)
     summary = SUITE.summary()
@@ -1194,7 +1489,10 @@ def main():
     ap.add_argument("--only", default="", help="comma-separated test ids / prefixes to run (e.g. T3,T9)")
     ap.add_argument("--resume", action="store_true", help="load existing results.json and skip groups that already PASS/WARN (explicit --only groups are re-run)")
     ap.add_argument("--fast-timing", action="store_true", help="1 timing run instead of 3")
+    ap.add_argument("--update-baselines", action="store_true", help="rewrite tests/baselines/render_quality.json from this run")
     args = ap.parse_args()
+    global UPDATE_BASELINES
+    UPDATE_BASELINES = bool(args.update_baselines)
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(LOGS, exist_ok=True)
     res_path = os.path.join(OUT, "results.json")
@@ -1295,6 +1593,27 @@ def main():
         if not skip_if_done("T9-runtime-edit"):
             reset_group("T9-runtime-edit"); test_runtime_edits()
             save_partial()
+    if SUITE.should_run(args.only, "T10"):
+        mark("T10")
+        if not skip_if_done("T10-world"):
+            reset_group("T10-world"); test_world_quality()
+            save_partial()
+    if SUITE.should_run(args.only, "T11"):
+        mark("T11")
+        if not skip_if_done("T11-clouds-sun"):
+            reset_group("T11-clouds-sun"); test_clouds_sun()
+            save_partial()
+    if SUITE.should_run(args.only, "T12"):
+        mark("T12")
+        if not skip_if_done("T12-shore-seam"):
+            reset_group("T12-shore-seam"); test_shore_seam()
+            save_partial()
+    if UPDATE_BASELINES:
+        os.makedirs(os.path.dirname(BASELINE_FILE), exist_ok=True)
+        with open(BASELINE_FILE, "w", encoding="utf-8") as f:
+            json.dump(baseline_data(), f, indent=1, sort_keys=True)
+            f.write("\n")
+        print("[suite] baselines updated -> %s (%d metrics)" % (BASELINE_FILE, len(baseline_data())))
     n_fail = write_report(time.time() - t0)
     return 1 if n_fail else 0
 

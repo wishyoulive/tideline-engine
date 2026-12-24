@@ -12,16 +12,21 @@ void bloom_pre_main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= W || id.y >= H) return;
     float2 uv = (float2(id.xy) + 0.5) / float2(float(W), float(H));
     float3 c = srcTex.SampleLevel(sampClamp, uv, 0.0).rgb;
-    // soft-knee bright extraction (HDR values above ~0.85 contribute)
-    float br = max(max(c.r, c.g), c.b);
-    float knee = 0.75;
-    float soft = clamp(br - 0.85 + knee, 0.0, 2.0 * knee);
+    // Energy-aware soft-knee bright extraction (threshold/knee from quality params): only true
+    // HDR highlights (sun, glints, lit foam) feed the bloom chain; sky/cloud midtones stay out.
+    float threshold = max(u.p14.z, 0.05);
+    float knee = max(u.p14.w, 0.01);
+    float br = max(c.r, max(c.g, c.b));
+    float soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
     soft = soft * soft / (4.0 * knee + 1e-4);
-    float contrib = max(soft, br - 0.85) / max(br, 1e-4);
+    float contrib = max(soft, br - threshold) / max(br, 1e-4);
     c *= max(contrib, 0.0);
-    // tame ultra-bright sun disc so bloom is a smooth glow, not a giant white sheet
+    // Highlight energy roll-off: compress ultra-bright sun/glint cores before blurring so the
+    // bloom is a compact glow rather than a giant white sheet (energy-aware, not a hard clip).
     float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
-    c *= 1.0 / (1.0 + lum * 0.02);
+    c *= 1.0 / (1.0 + lum * 0.055);
+    float maxC = max(c.r, max(c.g, c.b));
+    c *= min(1.0, 9.0 / max(maxC, 1e-4));
     dstImg[id.xy] = float4(c, 1.0);
 }
 

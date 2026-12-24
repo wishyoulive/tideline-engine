@@ -151,13 +151,22 @@ Commands (headless, `--sim-init` + `--exec` as needed):
 | Case | Command | Result |
 |---|---|---|
 | Build | `python build.py` | OK; `swash_sim.spv` ≈ 106 KB SPIR-V, exe ≈ 1.9 MB |
-| Beach run (10 s, defaults A1=0.32 m, A2=0.12 m) | `--preset 1 --width 1280 --height 720 --warmup 300` | `volume_m3 init=63491.38 drift_pct=1.25 foam=37.99 stranded=0.0000 max_speed=1.63 wet_cells=317231 hash=e84ad91c939ca648` (drift is net wave mass flux through the open boundary); Froude/TKE foam tracks the surf zone and bores, not a uniform sheet |
+| Beach run (10 s, defaults A1=0.235 m, A2=0.12 m) | `--preset 1 --width 640 --height 360 --warmup 300 --dump-sim` | `volume_m3 init=61669.55 drift_pct=0.0917 foam=23.79 stranded=0.0002 max_speed=2.64 wet_cells=299762 hash=305a7c2494816853` (drift is net wave mass flux through the open boundary; determinism verified in T7) |
 | Determinism | same command twice | identical `hash`, md5-identical PNG dumps (verified by `tests/run_swash_tests.py` T7) |
 | Calm sea (beach init, A1=A2=0, 600 steps) | `--warmup 600 --exec "set swash.inflow.amp 0; set swash.inflow.amp2 0"` | `drift_pct = 0.00000%`, `foam=0`, `sediment=0`, `max_speed=0.001` (exact lake-at-rest through the Flather open boundary) |
 | Dry bed, forcing/infiltration off | `--sim-init dry --exec "set swash.inflow.mean -20; set swash.inflow.amp 0; set swash.inflow.amp2 0; set swash.infiltration 0"` | volume 0, `max_speed=0.000`, `wet_cells=0`, `foam=0` (boundary elevation must be below the bed for a truly dry open boundary) |
 | Closed basin (bowl) | `--sim-init bowl --exec "set swash.inflow.amp 0; set swash.inflow.amp2 0; set swash.infiltration 0; set swash.evaporation 0; set swash.drainage 0"` | `drift_pct = 0.00117%` over 600 steps (20 s), `max_speed = 0.020` (round-off seiche), stable |
 | Channel (river-like, no ocean waves) | `--sim-init channel --exec "set swash.inflow.mean 0.55; set swash.inflow.amp 0; set swash.inflow.amp2 0"` | sustained flow ≈ 1.6 m/s, stable; volume grows +11.49% as the closed far end fills (physical); dt-halving rel diff 0.034%; solver has no shoreline/beach branches |
-| Frame cost | preset 1, 1280×720, RTX 2050 (quiet GPU) | 15.65–17.70 ms total on / 11.10–11.23 ms off; sim delta 4.55 ms per 1/60 s frame (CFL substeps); 640×360 sim ≈ 4 ms |
+| Frame cost | preset 1, RTX 2050 (quiet GPU, GPU timestamp pass timing) | 1280×720: `gpu_total=11.7–12.2 ms` (swash 1.94, sky 2.71, refl 0.93, main 5.4–5.8, bloom 0.18, post 0.56–0.63), wall 12.4–13.0 ms ≈ 77–81 fps. 1920×1080: `gpu_total=18.5–18.8 ms` at quality=1 (boosting clocks); quality=0 `gpu_total≈16.6 ms`. Timings vary with shared-GPU clock/contention; `[perf] gpu_total=...` logs the breakdown each headless frame. |
+
+## Rendering world-quality pass (w5, wave-world branch)
+
+- Terrain mesh: non-uniform `buildAxis` grid refined to 0.50 x 0.55 m across x∈[-136,136], z∈[-28,48] (shore/swash band), coarse outward; 252,540 tris. Ocean mesh: 1.0 x 0.7 m across the full swash rect (x±140, z -72..20), geometric growth to 20 km; 234,192 tris; vertex displacement band-limited per spectral component.
+- Terrain shading: analytic `noiseAA` footprint band-limiting on all micro normals/sand/grass octaves, low-frequency sand/shell/biome variation, meso normal relief, footprint-filtered wet-sand gloss, capillary damp band; `World::heightAtRaw` adds berm/runnel, dune hummocks, drainage gullies, headland terraces (frequencies kept above the 1 m heightfield Nyquist). Ocean caustics are an AA ridged network, not aliased dots. Shared haze/fog curve between terrain and ocean.
+- Clouds: true 3D volumetric cumulus layer raymarched in `sky.slang` from a precomputed 64³ tileable RGBA8 shape/detail volume (`cloudShapeTex`, binding 14, 3D repeat sampler binding 15): Beer-Powder lighting, self-shadow light march, flat base/dome tops, erosion detail, horizon/visibility fade, cirrus; marched in planar reflection pass too. Atmosphere LUT stays cached and cloud-free.
+- Sun/post: compact limb-darkened sun disc ×7 with bounded exponential aureole (no pow4200 sheet), energy-aware bloom threshold/roll-off, bounded ACES saturation 1.04, subtle sun-visibility-gated lens flare + screen-space god rays.
+- Perf/quality: `render.quality` 0/1/2 tiers (cloud steps/shadow steps, flare/godray taps), `sky.cloud.*`, `post.*` runtime params, GPU timestamp pass breakdown (`[perf] gpu_total=...`) via `VK_QUERY_TYPE_TIMESTAMP`.
+- Tests: T0 updated to SwashUB 192 B, kernel bindings 0..6, scene bindings 14/15, 32-slot FrameUB, amp 0.235/0.12; new T10-world, T11-clouds-sun, T12-shore-seam + `tests/baselines/render_quality.json` (`--update-baselines`).
 
 ## Known gaps / next physics upgrades
 

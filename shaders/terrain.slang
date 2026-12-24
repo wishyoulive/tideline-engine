@@ -74,12 +74,22 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // submerged seabed is always water-saturated, inside or outside the swash solver domain
     wet = max(wet, saturate((sea - wp.y) * 2.5));
     wet = max(wet, fpWet * 0.85);                  // wet sand pressed up by footprints
+    // capillary damp band above the waterline: continuous wet->dry transition beyond mesh
+    // resolution so the waterline never reads as a hard polygon edge.
+    wet = max(wet, saturate((sea + 0.070 + 0.025 * (patchN - 0.5) - wp.y) * 3.2) * 0.92);
     float sedTint = saturate(sed * 20.0);          // bed.g [kg/m^2], cap 0.2
     float sheetCover = smoothstep(SWASH_DRY_EPS, 0.004, h);
 
-    // ---------------- bed geometry normal + wind bedform micro relief
+    // pixel footprint in world metres (used for analytic AA of all procedural detail)
+    float2 dpx = ddx(p); float2 dpy = ddy(p);
+    float pix = max(0.5 * (length(dpx) + length(dpy)), 1e-5);
+
+    // ---------------- bed geometry normal + meso relief + wind bedform micro relief
     float2 g = heightGrad(heightTex, sampClamp, p);
     float3 Ns = normalize(float3(-g.x, 1.0, -g.y));
+    float2 mg1; noiseGrad2(p * 0.55 + float2(1.7, 5.3), 425u, mg1);
+    float2 mesoG = mg1 * (0.060 * noiseAA(pix, 0.55)) * (1.0 - 0.45 * wet);
+    Ns = normalize(Ns + float3(-mesoG.x, 0.0, -mesoG.y));
     float ripWarp = 3.0 * fbm2(p * 0.085 + float2(2.0, 7.0), 3, 411u) + 1.5 * fbm2(p * 0.36 + float2(5.0, 1.0), 2, 412u);
     float ripPatch = smoothstep(0.30, 0.72, fbm2(p * 0.17 + float2(8.1, 3.3), 3, 413u));
     float ripPhase = p.x * 9.5 + p.y * 3.8 + ripWarp + 0.5 * fbm2(p * 1.9, 2, 414u);
@@ -90,11 +100,18 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float2 ripGrad = float2(9.5, 3.8) * cos(ripPhase) * 0.0095 * ripAmp;
     float ripPhase2 = p.x * 3.1 - p.y * 5.6 + ripWarp * 1.7 + 0.4 * fbm2(p * 0.9 + float2(1.0, 4.0), 2, 415u);
     ripGrad += float2(3.1, -5.6) * cos(ripPhase2) * 0.0045 * ripAmp * (0.5 + 0.5 * (1.0 - wet));
-    float2 ng1; noiseGrad2(p * 3.9, 421u, ng1);
-    float2 ng2; noiseGrad2(p * 17.0, 422u, ng2);
-    float2 ng3; noiseGrad2(p * 64.0, 423u, ng3);
+    float aaN1 = noiseAA(pix, 3.9);
+    float aaN2 = noiseAA(pix, 17.0);
+    float aaN3 = noiseAA(pix, 64.0);
+    float2 ng1 = float2(0.0, 0.0);
+    if (aaN1 > 0.02) noiseGrad2(p * 3.9, 421u, ng1);
+    float2 ng2 = float2(0.0, 0.0);
+    if (aaN2 > 0.02) noiseGrad2(p * 17.0, 422u, ng2);
+    float2 ng3 = float2(0.0, 0.0);
+    if (aaN3 > 0.02) noiseGrad2(p * 64.0, 423u, ng3);
     float roughMicro = lerp(0.070, 0.035, saturate(wet + 0.5 * saturate(h / 0.2))) * (1.0 + 0.6 * wet);
-    float2 microG = (ng1 * 0.12 + ng2 * 0.20 + ng3 * 0.16) * roughMicro;
+    // band-limit every micro-normal octave by pixel footprint -> no aerial speckle/shimmer
+    float2 microG = (ng1 * 0.10 * aaN1 + ng2 * 0.15 * aaN2 + ng3 * 0.08 * aaN3) * roughMicro;
     Ns = normalize(Ns + float3(-(ripGrad.x + microG.x), 0.0, -(ripGrad.y + microG.y)));
     // footprint relief: depressed sole + raised rim from the deformation map gradient
     if (fpIn && (fpDep > 0.002 || fpRim > 0.002)) {
@@ -110,35 +127,45 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     }
 
     // ---------------- sand albedo: multi-scale mineral grains (anti-aliased by pixel footprint)
-    float2 dpx = ddx(p); float2 dpy = ddy(p);
-    float pix = max(0.5 * (length(dpx) + length(dpy)), 1e-5);
     float aaM = exp(-pix * pix * 70.0 * 70.0 * 2.2);
     float aa2 = exp(-pix * pix * 180.0 * 180.0 * 2.2);
     float aa3 = exp(-pix * pix * 420.0 * 420.0 * 2.2);
     float aa4 = exp(-pix * pix * 900.0 * 900.0 * 2.2);
-    float vCoarse = vnoise2(p * 13.0, 430u);
-    float vMott = vnoise2(p * 70.0, 431u);
-    float vGrain = vnoise2(p * 180.0 + float2(3.1, 7.7), 432u);
-    float vFine = vnoise2(p * 420.0 + float2(11.3, 2.4), 433u);
-    float vMicro = vnoise2(p * 900.0 + float2(5.7, 9.1), 434u);
-    float vMid = vnoise2(p * 34.0 + float2(1.7, 4.2), 436u);
+    float aaMid = noiseAA(pix, 34.0);
+    float aaCoarse = noiseAA(pix, 13.0);
+    // Only evaluate octaves the pixel footprint can actually resolve (saves hash work on
+    // distant pixels; at aerial footprints all sub-10 cm mineral octaves are band-limited out).
+    float vCoarse = 0.5, vMott = 0.5, vGrain = 0.5, vFine = 0.5, vMicro = 0.5, vMid = 0.5;
+    if (aaCoarse > 0.02) vCoarse = vnoise2(p * 13.0, 430u);
+    if (aaM > 0.02) vMott = vnoise2(p * 70.0, 431u);
+    if (aa2 > 0.02) vGrain = vnoise2(p * 180.0 + float2(3.1, 7.7), 432u);
+    if (aa3 > 0.02) vFine = vnoise2(p * 420.0 + float2(11.3, 2.4), 433u);
+    if (aa4 > 0.02) vMicro = vnoise2(p * 900.0 + float2(5.7, 9.1), 434u);
+    if (aaMid > 0.02) vMid = vnoise2(p * 34.0 + float2(1.7, 4.2), 436u);
     float3 sand = sandBaseColor(p, wet * 0.92);
-    float microVar = (vCoarse - 0.5) * 0.18 + (vMott - 0.5) * 0.28 * aaM
-                   + (vGrain - 0.5) * 0.34 * aa2 + (vFine - 0.5) * 0.38 * aa3 + (vMicro - 0.5) * 0.30 * aa4;
+    float microVar = (vCoarse - 0.5) * 0.14 * aaCoarse + (vMott - 0.5) * 0.24 * aaM
+                   + (vGrain - 0.5) * 0.28 * aa2 + (vFine - 0.5) * 0.30 * aa3 + (vMicro - 0.5) * 0.22 * aa4;
     sand *= 1.0 + microVar;
+    // distance-stable low-frequency mineral / shell-lag / dampness variation (never aliases)
+    // reuse the already-computed wet patch noise + one low-frequency fbm (no extra taps)
+    float broad = patchN;
+    float broad2 = fbm2(p * 0.045 + float2(1.3, 5.0), 2, 435u);
+    sand *= 0.88 + 0.20 * broad2 + 0.10 * broad;
+    float shellLag = smoothstep(0.62, 0.86, broad2 * 0.68 + broad * 0.50);
+    sand = lerp(sand, float3(0.82, 0.78, 0.70) * (0.74 + 0.26 * (1.0 - wet)), shellLag * 0.15 * (1.0 - 0.6 * wet));
     // dark heavy-mineral grains and pale shell/quartz fragments, resolved only where pixels can hold them
-    float darkSpeck = smoothstep(0.64, 0.84, vMid) * 0.20 + smoothstep(0.74, 0.90, vGrain) * aa2 * 0.30
-                    + smoothstep(0.72, 0.88, vFine) * aa3 * 0.42;
+    float darkSpeck = smoothstep(0.64, 0.84, vMid) * 0.16 * aaMid + smoothstep(0.74, 0.90, vGrain) * aa2 * 0.24
+                    + smoothstep(0.72, 0.88, vFine) * aa3 * 0.30;
     sand *= 1.0 - darkSpeck * (0.85 - 0.35 * wet);
-    float shellSpeck = smoothstep(0.78, 0.92, vMott) * 0.26 + smoothstep(0.82, 0.95, vMicro) * aa4 * 0.55
-                     + smoothstep(0.88, 0.97, vFine) * aa3 * 0.32;
+    float shellSpeck = smoothstep(0.78, 0.92, vMott) * 0.22 * aaM + smoothstep(0.82, 0.95, vMicro) * aa4 * 0.42
+                     + smoothstep(0.88, 0.97, vFine) * aa3 * 0.24;
     sand = lerp(sand, float3(0.84, 0.80, 0.72) * (0.70 + 0.30 * (1.0 - wet)), shellSpeck * 0.60);
     // suspended sediment tints damp substrate slightly ochre
     sand = lerp(sand, sand * float3(0.84, 0.76, 0.64) + float3(0.020, 0.016, 0.010), sedTint * 0.35);
     // footprint compaction darkens damp sand; displaced rim sand is slightly paler and loose
     sand *= 1.0 - 0.20 * fpComp * (1.0 - 0.30 * wet);
     sand = lerp(sand, sand * 1.10 + float3(0.012, 0.010, 0.008), fpRim * 0.22);
-    sand *= 0.92 + 0.16 * fbm2(p * 0.045, 3, 435u);
+    sand *= 0.92 + 0.16 * broad2;
 
     // ---------------- lighting
     float3 L = u.sunDir.xyz;
@@ -186,16 +213,24 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         rockMask = max(rockSlope * smoothstep(0.35, 1.3, elevAbove), rockHigh);
         float dryInland = smoothstep(0.65, 1.6, elevAbove) * smoothstep(0.22, 0.60, nBio1 + nBio2 * 0.5 - 0.35);
         grassMask = saturate(grassMask + 0.55 * dryInland * (1.0 - rockMask));
-        float3 grassA = lerp(float3(0.080, 0.125, 0.038), float3(0.200, 0.240, 0.085), nBio2);
-        float3 thatch = float3(0.285, 0.240, 0.125);
-        float3 grassC = lerp(grassA, thatch, smoothstep(0.48, 0.78, nBio3) * 0.45);
-        float bladeN = vnoise2(p * 9.0 + float2(0.7, 2.1), 407u);
-        grassC *= 0.62 + 0.62 * nBio3 + 0.34 * bladeN;
-        grassC *= 0.86 + 0.24 * vnoise2(p * 23.0, 408u);
+        float3 grassA = lerp(float3(0.062, 0.108, 0.032), float3(0.185, 0.232, 0.078), nBio2);
+        float3 thatch = float3(0.285, 0.238, 0.120);
+        float grassClump = fbm2(p * 0.046 + float2(4.0, 7.0), 3, 414u);
+        float3 grassC = lerp(grassA, thatch, smoothstep(0.46, 0.80, nBio3 + 0.25 * (grassClump - 0.5)) * 0.48);
+        float aaBlade = noiseAA(pix, 9.0);
+        float aaBlade2 = noiseAA(pix, 23.0);
+        float bladeN = lerp(0.5, vnoise2(p * 9.0 + float2(0.7, 2.1), 407u), aaBlade);
+        grassC *= 0.66 + 0.44 * nBio3 + 0.26 * bladeN + 0.16 * (grassClump - 0.5);
+        float fineBlade = lerp(0.5, vnoise2(p * 23.0, 408u), aaBlade2);
+        grassC *= 0.86 + 0.22 * fineBlade;
+        // low-frequency sward tonal patches (stable at aerial distance)
+        grassC *= 0.86 + 0.26 * fbm2(p * 0.018 + float2(9.0, 3.0), 2, 415u);
         float3 rockA = lerp(float3(0.115, 0.108, 0.098), float3(0.310, 0.285, 0.250), fbm2(p * 0.58 + wp.y * 0.27, 3, 409u));
         float strata = 0.84 + 0.16 * sin(wp.y * 2.6 + 5.0 * fbm2(p * 0.30, 2, 410u));
         rockA *= strata * (0.78 + 0.45 * fbm2(p * 2.4, 2, 411u) * aa2);
-        float ndlG = saturate(dot(normalize(Ns + float3((vnoise2(p*7.0,412u)-0.5)*0.35, 0.0, (vnoise2(p*7.0+3.7,413u)-0.5)*0.35)), L));
+        float aaG7 = noiseAA(pix, 7.0);
+        float2 gg = float2(vnoise2(p * 7.0, 412u) - 0.5, vnoise2(p * 7.0 + 3.7, 413u) - 0.5) * (0.28 * aaG7);
+        float ndlG = saturate(dot(normalize(Ns + float3(gg.x, 0.0, gg.y)), L));
         float ndlR = saturate(dot(Ns, L));
         grassLit = grassC * (sunRad * ndlG * sh * 1.45 + amb * 3.20);
         rockLit = rockA * (sunRad * ndlR * sh * 1.25 + amb * 2.40) * 1.15;
@@ -221,7 +256,11 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     sandCol = lerp(sandCol, grassLit, grassMask);
     sandCol = lerp(sandCol, rockLit, rockMask * (1.0 - 0.45 * grassMask));
     wet *= 1.0 - saturate(grassMask + rockMask * 0.85);
+    // footprint-filtered wet-sand gloss: unresolved ripple slopes broaden the microfacet lobe
+    // instead of sparkling into aliased dots at aerial/grazing distances.
     float roughSand = lerp(0.42, 0.075, saturate(wet + 0.35 * wetIndent));
+    float roughDist = saturate(pix * 12.0);
+    roughSand = lerp(roughSand, 0.42, roughDist);
     float specS = ggxSpec(Ns, L, V, roughSand);
     sandCol += sunRad * specS * saturate(dot(Ns, L)) * sh * wet * 1.4;
     float aaSpark = exp(-pix * pix * 180.0 * 180.0 * 2.2);
@@ -239,8 +278,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float2 w1; noiseGrad2(p * 3.1 + vel * t * 1.4, 611u, w1);
         float2 w2; noiseGrad2(p * 7.3 - vel * t * 1.9 + float2(2.7, 1.3), 612u, w2);
         float pixFoot = dist * (2.0 * u.camRight.w / max(u.p0.y, 1.0)) / max(V.y, 0.07);
-        float aaW1 = exp(-pow(pixFoot / 0.32, 1.6) * 1.2);
-        float aaW2 = exp(-pow(pixFoot / 0.14, 1.6) * 1.2);
+        float aaW1 = noiseAA(pixFoot, 3.1);
+        float aaW2 = noiseAA(pixFoot, 7.3);
         float microAmp = (0.018 + 0.045 * saturate(spd / 2.0)) * saturate(h / 0.03);
         float2 waterMicro = (w1 * 0.6 * aaW1 + w2 * 0.4 * aaW2) * microAmp;
         float3 Nw = normalize(float3(-(hg.x + waterMicro.x), 1.0, -(hg.y + waterMicro.y)));
@@ -262,14 +301,14 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         col = lerp(col, scumCol, rd * (1.0 - 0.55 * sheetCover));
     }
 
-    // ---------------- aerial haze / distance fog toward horizon sky (or underwater fog)
+    // ---------------- aerial haze / distance fog toward horizon sky (shared with ocean)
     float3 vdir = normalize(wp - cam);
     if (camUnder) {
         col = applyUnderwaterFog(col, cam, wp, sunRadFull, skyAmbientUp(skyTex, sampSky));
     } else {
-        float3 hazeCol = sampleSky(skyTex, sampSky, normalize(float3(vdir.x, 0.03 + max(vdir.y, -0.02), vdir.z)));
-        float fog = 1.0 - exp(-dist * 0.0022);
-        col = lerp(col, hazeCol * 0.95, fog * 0.85);
+        float3 hazeCol = hazeColor(skyTex, sampSky, vdir);
+        float fog = hazeFadeFactor(dist);
+        col = lerp(col, hazeCol * 0.98, fog);
     }
 
     if (dbg > 0.5) {

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <chrono>
 #include <algorithm>
 #include <map>
 
@@ -15,7 +16,7 @@ enum {
     U_CLIP0=0, U_CLIP1, U_CLIP2, U_CLIP3, U_CAMPOS, U_CAMRIGHT, U_CAMUP, U_CAMFWD,
     U_SUNDIR, U_SUNCOLOR, U_SUNVP0, U_SUNVP1, U_SUNVP2, U_SUNVP3,
     U_P0, U_P1, U_P2, U_P3, U_P4, U_P5, U_P6, U_P7, U_P8, U_P9, U_P10, U_P11, U_P12,
-    U_P13, U_P14, U_P15, U_P16, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE
+    U_P13, U_P14, U_P15, U_P16, U_P17, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE, U_P18 = U_WAVE + 23
 };
 static inline void set4(UboData& d, int idx, float x, float y, float z, float w){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=w; }
 static inline void setRows(UboData& d, int base, const float rows[4][4]){
@@ -182,7 +183,9 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT)
         .add(11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(12, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(14, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(15, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT).b);
     simLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -240,8 +243,28 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     waveUbo = g.createBuffer(sizeof(WaveUboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
 
     uploadHeightmap();
+    uploadCloudVolumes();
     generateMeshes();
     initParticles();
+
+    // GPU timestamp query pool for per-pass perf diagnostics (best effort).
+    {
+        uint32_t qfCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &qfCount, nullptr);
+        std::vector<VkQueueFamilyProperties> qf(qfCount);
+        if(qfCount) vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &qfCount, qf.data());
+        if(g.queueFamily < qfCount && qf[g.queueFamily].timestampValidBits > 0){
+            tsBits = qf[g.queueFamily].timestampValidBits;
+            tsPeriodNs = g.props.limits.timestampPeriod;
+            VkQueryPoolCreateInfo qci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+            qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qci.queryCount = 8;
+            if(vkCreateQueryPool(g.device, &qci, nullptr, &tsPool) == VK_SUCCESS){
+                tsValid = true;
+                fprintf(stderr, "[perf] GPU timestamp queries enabled (%u bits, %.3f ns/tick)\n", tsBits, tsPeriodNs);
+            }
+        }
+    }
 
     descPool = g.createPool(32, {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 32},
@@ -282,7 +305,7 @@ void Renderer::destroyImages(){
     auto& g = *gpu;
     destroySizeDependentImages();
     auto di=[&](Img& i){ g.destroyImage(i); };
-    di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex);
+    di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex); di(cloudShapeTex);
     for(int k=0;k<2;k++){ di(swashTex[k]); di(bedTex[k]); }
     g.destroyBuffer(footprintStaging);
     g.destroyBuffer(swReadBuf);
@@ -300,7 +323,8 @@ void Renderer::shutdown(){
     for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
     for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
-    for(auto s:{sampClamp,sampSky}) if(s) vkDestroySampler(gpu->device,s,nullptr);
+    if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
+    for(auto s:{sampClamp,sampSky,sampNoise}) if(s) vkDestroySampler(gpu->device,s,nullptr);
     for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&waveUbo})
         gpu->destroyBuffer(*b);
     destroyImages();
@@ -431,8 +455,12 @@ void Renderer::createImages(int width, int height){
     swReadBuf = g.createBuffer((VkDeviceSize)SWASH_NX * SWASH_NZ * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
     footprintCpu.assign((size_t)2048 * 2048 * 4, 0);
     if(footprintStaging.mapped) memset(footprintStaging.mapped, 0, (size_t)2048 * 2048 * 4);
+    // 3D tileable cloud shape/detail volume (64^3 RGBA8): R=base fbm, G=mid fbm/billow,
+    // B=inverted 3D Worley puffs, A=high-frequency erosion detail. Generated once on CPU.
+    cloudShapeTex = g.createImage3D(64, 64, 64, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     sampClamp = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     sampSky = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+    sampNoise = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT, 0.0f, VK_SAMPLER_ADDRESS_MODE_REPEAT);
 
     // upload zeros into dummy8 (transparent UI) and transition all dummies to sampled
     uint8_t zero8[4] = {0,0,0,0};
@@ -485,6 +513,102 @@ void Renderer::uploadHeightmap(){
     g.destroyBuffer(stg);
 }
 
+// Precompute the tileable 3D cloud shape/detail volume once. 64^3 RGBA8 = 1 MB:
+//   R low-frequency fbm (large weather/shape columns)
+//   G mid-frequency fbm billows
+//   B inverted 3D Worley cellular puffs (rounded cumulus cores)
+//   A high-frequency fbm detail (edge erosion)
+static inline float cloudHash3f(int x, int y, int z, uint32_t seed){
+    uint32_t h = (uint32_t)x * 0x9E3779B1u ^ (uint32_t)y * 0x85EBCA77u ^ (uint32_t)z * 0xC2B2AE3Du ^ seed * 0x27D4EB2Fu;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return (float)(h & 0xFFFFFFu) * (1.0f / 16777216.0f);
+}
+void Renderer::uploadCloudVolumes(){
+    auto& g = *gpu;
+    auto t0 = std::chrono::high_resolution_clock::now();
+    const int N = 64;
+    auto wrap = [](int a, int n){ a %= n; if(a < 0) a += n; return a; };
+    auto vnoiseT = [&](float u, float v, float w, int cells, uint32_t seed)->float {
+        float fx = u * (float)cells, fy = v * (float)cells, fz = w * (float)cells;
+        int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy), z0 = (int)std::floor(fz);
+        float tx = fx - (float)x0, ty = fy - (float)y0, tz = fz - (float)z0;
+        tx = tx*tx*(3.0f-2.0f*tx); ty = ty*ty*(3.0f-2.0f*ty); tz = tz*tz*(3.0f-2.0f*tz);
+        int xa = wrap(x0, cells), xb = wrap(x0 + 1, cells);
+        int ya = wrap(y0, cells), yb = wrap(y0 + 1, cells);
+        int za = wrap(z0, cells), zb = wrap(z0 + 1, cells);
+        float n000 = cloudHash3f(xa, ya, za, seed), n100 = cloudHash3f(xb, ya, za, seed);
+        float n010 = cloudHash3f(xa, yb, za, seed), n110 = cloudHash3f(xb, yb, za, seed);
+        float n001 = cloudHash3f(xa, ya, zb, seed), n101 = cloudHash3f(xb, ya, zb, seed);
+        float n011 = cloudHash3f(xa, yb, zb, seed), n111 = cloudHash3f(xb, yb, zb, seed);
+        float x00 = n000 + (n100 - n000) * tx, x10 = n010 + (n110 - n010) * tx;
+        float x01 = n001 + (n101 - n001) * tx, x11 = n011 + (n111 - n011) * tx;
+        float y0v = x00 + (x10 - x00) * ty, y1v = x01 + (x11 - x01) * ty;
+        return y0v + (y1v - y0v) * tz;
+    };
+    auto fbmT = [&](float u, float v, float w, int cells, int oct, uint32_t seed)->float {
+        float sum = 0.0f, amp = 1.0f, norm = 0.0f; int c = cells;
+        for(int o = 0; o < oct; o++){
+            sum += amp * vnoiseT(u, v, w, c, seed + (uint32_t)o * 131u);
+            norm += amp; amp *= 0.5f; c *= 2;
+        }
+        return sum / norm;
+    };
+    auto worleyT = [&](float u, float v, float w, int cells, uint32_t seed)->float {
+        float fx = u * (float)cells, fy = v * (float)cells, fz = w * (float)cells;
+        int ix = (int)std::floor(fx), iy = (int)std::floor(fy), iz = (int)std::floor(fz);
+        float best = 1e9f;
+        for(int dz = -1; dz <= 1; dz++) for(int dy = -1; dy <= 1; dy++) for(int dx = -1; dx <= 1; dx++){
+            int cx = ix + dx, cy = iy + dy, cz = iz + dz;
+            int wx = wrap(cx, cells), wy = wrap(cy, cells), wz = wrap(cz, cells);
+            float px = (float)cx + cloudHash3f(wx, wy, wz, seed);
+            float py = (float)cy + cloudHash3f(wx, wy, wz, seed + 977u);
+            float pz = (float)cz + cloudHash3f(wx, wy, wz, seed + 1861u);
+            float ddx = px - fx, ddy = py - fy, ddz = pz - fz;
+            float d2 = ddx*ddx + ddy*ddy + ddz*ddz;
+            if(d2 < best) best = d2;
+        }
+        return std::min(1.0f, std::sqrt(best));
+    };
+    std::vector<uint8_t> data((size_t)N * N * N * 4u);
+    auto to8 = [](float t)->uint8_t { t = std::min(1.0f, std::max(0.0f, t)); return (uint8_t)(t * 255.0f + 0.5f); };
+    const float invN = 1.0f / (float)N;
+    for(int z = 0; z < N; z++){
+        float w = ((float)z + 0.5f) * invN;
+        for(int y = 0; y < N; y++){
+            float v = ((float)y + 0.5f) * invN;
+            for(int x = 0; x < N; x++){
+                float u = ((float)x + 0.5f) * invN;
+                float r = fbmT(u, v, w, 4, 3, 101u);
+                float gr = fbmT(u, v, w, 7, 2, 211u);
+                float puff = 1.0f - worleyT(u, v, w, 5, 307u);
+                float det = vnoiseT(u, v, w, 18, 401u);
+                uint8_t* p = &data[((size_t)z * N * N + (size_t)y * N + (size_t)x) * 4u];
+                p[0] = to8((r - 0.5f) * 1.55f + 0.5f);
+                p[1] = to8((gr - 0.5f) * 1.55f + 0.5f);
+                p[2] = to8(std::min(1.0f, std::max(0.0f, (puff - 0.10f) * 1.35f)));
+                p[3] = to8((det - 0.5f) * 1.60f + 0.5f);
+            }
+        }
+    }
+    Buf stg = g.createBuffer((VkDeviceSize)data.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    if(stg.mapped) memcpy(stg.mapped, data.data(), data.size());
+    g.immediateSubmit([&](VkCommandBuffer cmd){
+        g.transition(cmd, cloudShapeTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        VkBufferImageCopy c{};
+        c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.imageExtent = {(uint32_t)N, (uint32_t)N, (uint32_t)N};
+        vkCmdCopyBufferToImage(cmd, stg.handle, cloudShapeTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        g.transition(cmd, cloudShapeTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    });
+    g.destroyBuffer(stg);
+    auto t1 = std::chrono::high_resolution_clock::now();
+    fprintf(stderr, "[tideline] cloudShapeTex 64^3 RGBA8 generated in %.1f ms\n",
+            std::chrono::duration<double, std::milli>(t1 - t0).count());
+}
+
 // ---------------------------------------------------------------- procedural geometry
 namespace {
 struct IcoCache {
@@ -535,18 +659,46 @@ void Renderer::generateMeshes(){
         g.uploadToBuffer(vb, vdata.data(), vbBytes);
         g.uploadToBuffer(ib, idata.data(), ibBytes);
     };
-    // ---- terrain grid (x in [-300,300], z in [-140,300])
-    {
-        int NX=440, NZ=330;
-        std::vector<float> v; v.reserve(NX*NZ*2);
-        for(int j=0;j<NZ;j++){
-            float z = -140.0f + (float)j/(NZ-1)*440.0f;
-            for(int i=0;i<NX;i++){
-                float x = -300.0f + (float)i/(NX-1)*600.0f;
-                v.push_back(x); v.push_back(z);
+    // Non-uniform axis: fine dense spacing across the active shore/swash band, then geometrically
+    // growing cells toward the horizon. Keeps triangle count in budget while giving the waterline
+    // sub-metre polygons over the whole simulation domain.
+    auto buildAxis = [](float lo, float hi, float dLo, float dHi, float dStep, float growth, float maxStep){
+        std::vector<float> a;
+        int nd = std::max(1, (int)std::ceil((dHi - dLo) / dStep));
+        std::vector<float> dense; dense.reserve(nd + 1);
+        for(int i = 0; i <= nd; i++) dense.push_back(dLo + (dHi - dLo) * (float)i / (float)nd);
+        auto grow = [&](float start, float end, float dir){
+            std::vector<float> seg; float cur = start, step = dStep;
+            while(true){
+                step = std::min(step * growth, maxStep);
+                float nxt = cur + dir * step;
+                if(dir < 0.0f ? nxt <= end : nxt >= end) break;
+                seg.push_back(nxt); cur = nxt;
             }
+            return seg;
+        };
+        std::vector<float> left = (dLo > lo + 1e-4f) ? grow(dLo, lo, -1.0f) : std::vector<float>{};
+        std::reverse(left.begin(), left.end());
+        if(left.empty() && dLo > lo + 1e-4f) left.push_back(lo);
+        else if(dLo > lo + 1e-4f && left.front() > lo + 1e-4f) left.insert(left.begin(), lo);
+        a.insert(a.end(), left.begin(), left.end());
+        a.insert(a.end(), dense.begin(), dense.end());
+        if(dHi < hi - 1e-4f){
+            std::vector<float> right = grow(dHi, hi, 1.0f);
+            a.insert(a.end(), right.begin(), right.end());
+            if(a.back() < hi - 1e-4f) a.push_back(hi);
         }
-        std::vector<uint32_t> idx; idx.reserve((NX-1)*(NZ-1)*6);
+        return a;
+    };
+    // ---- terrain grid (x in [-300,300], z in [-140,300]), refined to 0.5x0.55 m across the
+    // whole swash/shoreline band so the piecewise-linear shoreline is no longer 1.36 m faceted.
+    {
+        std::vector<float> xs = buildAxis(-300.0f, 300.0f, -136.0f, 136.0f, 0.50f, 1.16f, 8.0f);
+        std::vector<float> zs = buildAxis(-140.0f, 300.0f, -28.0f, 48.0f, 0.55f, 1.17f, 8.0f);
+        int NX = (int)xs.size(), NZ = (int)zs.size();
+        std::vector<float> v; v.reserve((size_t)NX*NZ*2);
+        for(int j=0;j<NZ;j++) for(int i=0;i<NX;i++){ v.push_back(xs[i]); v.push_back(zs[j]); }
+        std::vector<uint32_t> idx; idx.reserve((size_t)(NX-1)*(NZ-1)*6);
         for(int j=0;j<NZ-1;j++) for(int i=0;i<NX-1;i++){
             uint32_t a=j*NX+i, b=a+1, c=a+NX, d=c+1;
             idx.push_back(a); idx.push_back(b); idx.push_back(c);
@@ -555,15 +707,11 @@ void Renderer::generateMeshes(){
         terrainIndexCount=(uint32_t)idx.size();
         uploadMesh(terrainVB, terrainIB, v, idx);
     }
-    // ---- ocean nonuniform grid (dense near shore/camera, logarithmic to horizon)
+    // ---- ocean nonuniform grid: 0.8x0.55 m cells across the full swash rect shoreline
+    // (x +-140, z -72..20), geometric growth to 1500 m then coarse horizon rings to 20 km.
     {
-        std::vector<float> xs, zs;
-        for(float x=-70.0f; x<=70.001f; x+=0.42f) xs.push_back(x);
-        for(int i=1;i<=44;i++){ float d=70.0f*std::pow(6500.0f/70.0f, (float)i/44.0f); xs.push_back(d); xs.push_back(-d); }
-        std::sort(xs.begin(), xs.end());
-        for(float z=-48.0f; z<=16.001f; z+=0.28f) zs.push_back(z);
-        for(int i=1;i<=64;i++){ float d=48.0f*std::pow(16000.0f/48.0f, (float)i/64.0f); zs.push_back(-d); }
-        std::sort(zs.begin(), zs.end());
+        std::vector<float> xs = buildAxis(-20000.0f, 20000.0f, -140.0f, 140.0f, 1.00f, 1.07f, 1500.0f);
+        std::vector<float> zs = buildAxis(-20000.0f, 20.0f, -72.0f, 20.0f, 0.70f, 1.075f, 1500.0f);
         int NX=(int)xs.size(), NZ=(int)zs.size();
         std::vector<float> v; v.reserve(NX*NZ*2);
         for(int j=0;j<NZ;j++) for(int i=0;i<NX;i++){ v.push_back(xs[i]); v.push_back(zs[j]); }
@@ -732,6 +880,8 @@ void Renderer::writeDescriptors(){
         writeSsbo(g, ds, 10, particlesBuf, VK_WHOLE_SIZE);
         writeImg(g, ds, 11, footprintImg.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 13, cloudNoiseTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, ds, 14, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeSampler(g, ds, 15, sampNoise);
     };
     writeScene(dsetShadow, uboShadow, dummy16.view);
     writeScene(dsetReflect, uboReflect, dummy16.view);
@@ -850,7 +1000,7 @@ void Renderer::buildClipMatrices(const CameraState& cam){
     V3 fwd, right, up; World::cameraBasis(cam.yawDeg, cam.pitchDeg, fwd, right, up);
     float fov = radians(cam.fovDeg);
     float aspect = (float)W/(float)H;
-    M4 proj = perspective(fov, aspect, 0.1f, 22000.0f);
+    M4 proj = perspective(fov, aspect, 0.15f, 30000.0f);
     M4 view = lookAt(cam.pos, cam.pos + fwd, up);
     M4 clip = proj * view;
     matRows(clip, clipMain);
@@ -1170,7 +1320,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
         lastCamUnder = camUnderFlag > 0.5f;
         lastCamDepth = std::max(0.0f, camSurf - cam.pos.y);
     }
-    set4(d, U_P6, 0.1f, 22000.0f, (float)P.get("debug.view", 0.0), camUnderFlag);
+    set4(d, U_P6, 0.15f, 30000.0f, (float)P.get("debug.view", 0.0), camUnderFlag);
     set4(d, U_P7, (float)P.get("shadow.bias", 0.0012), 1.0f/(float)SH, 0.0045f, 0.0f);
     {
         float tr[3];
@@ -1184,15 +1334,62 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     set4(d, U_P10, playerFeet.x, playerFeet.y, playerFeet.z, playerSpeed);
     set4(d, U_P11, playerVel.x, playerVel.y, playerVel.z, playerFootImpulse);
     set4(d, U_P12, std::sin(wa), std::cos(wa), 0.0f, (float)P.get("core.gravity", 9.81));
-    // water optics parameters (clarity/visibility defaults; physical constants live in common.slang)
-    set4(d, U_P13, 0.35f, 0.0f, 0.0f, 0.0f);
-    set4(d, U_P14, 0.0f, 0.0f, 0.0f, 0.0f);
-    set4(d, U_P15, 0.0f, 0.0f, 0.0f, 0.0f);
-    set4(d, U_P16, 0.0f, 0.0f, 0.0f, 0.0f);
+    // Render quality / volumetric cloud slab / post-processing controls (w5).
+    int quality = resolvedQuality();
+    double cloudSteps = P.get("sky.cloud.steps", 0.0);
+    if(cloudSteps < 1.0) cloudSteps = (quality <= 0) ? 14.0 : (quality == 1 ? 24.0 : 34.0);
+    double shadowSteps = P.get("sky.cloud.shadowSteps", 0.0);
+    if(shadowSteps < 1.0) shadowSteps = (quality <= 0) ? 2.0 : (quality == 1 ? 3.0 : 4.0);
+    set4(d, U_P13, (float)quality, (float)cloudSteps, (float)P.get("sky.cloud.scale", 1.0), (float)shadowSteps);
+    set4(d, U_P14, (float)P.get("post.flare", 0.40), (float)P.get("post.godrays", 0.35),
+            (float)P.get("post.bloomThreshold", 0.95), (float)P.get("post.bloomKnee", 0.45));
+    set4(d, U_P15, (float)P.get("sky.cloud.base", 1250.0), (float)P.get("sky.cloud.top", 2900.0),
+            (float)P.get("sky.cloud.windX", 5.0), (float)P.get("sky.cloud.windZ", 1.8));
+    set4(d, U_P16, (float)P.get("sky.cloud.density", 0.010), (float)P.get("sky.cloud.phase", 0.68),
+            (float)P.get("post.saturation", 1.04), (float)P.get("sky.cloud.ambient", 0.85));
+    set4(d, U_P17, renderScale, (float)P.get("ocean.lod", 1.0), (float)P.get("terrain.detail", 1.0),
+            (float)P.get("perf.log", 1.0));
+    // W1 water optics clarity -> p18 slot 59
+    set4(d, U_P18, 0.35f, 0.0f, 0.0f, 0.0f);
     // reflection camera VP rows (mirrored view-projection) for wave-plane projective lookup
     setRows(d, U_REFLVP0, clipRefl);
-    // shared WaveUB (23 float4 = 368 B) embedded in FrameUB tail slots 35..57
+    // shared WaveUB (23 float4 = 368 B) embedded in FrameUB tail slots 36..58
     for(int i=0;i<23;i++) for(int c=0;c<4;c++) d.f[U_WAVE+i][c] = waveData.f[i][c];
+}
+
+int Renderer::resolvedQuality() const {
+    int q = (int)std::lround(Params::I().get("render.quality", 1.0));
+    return std::max(0, std::min(2, q));
+}
+
+void Renderer::tsWrite(VkCommandBuffer cmd, uint32_t idx){
+    if(!tsValid || !tsPool) return;
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsPool, idx);
+}
+
+void Renderer::tsReadback(){
+    if(!tsValid || !tsPool) return;
+    uint64_t q[8]{};
+    VkResult r = vkGetQueryPoolResults(gpu->device, tsPool, 0, 7, sizeof(q), q, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+    if(r != VK_SUCCESS) return;
+    auto dt = [&](int a, int b)->double {
+        if(q[b] < q[a]) return 0.0;
+        return (double)(q[b] - q[a]) * (double)tsPeriodNs * 1e-6;
+    };
+    lastPassMs[0] = dt(0, 1);
+    lastPassMs[1] = dt(1, 2);
+    lastPassMs[2] = dt(2, 3);
+    lastPassMs[3] = dt(3, 4);
+    lastPassMs[4] = dt(4, 5);
+    lastPassMs[5] = dt(5, 6);
+    lastPassMs[6] = dt(0, 6);
+    lastGpuMs = lastPassMs[6];
+    bool logIt = Params::I().get("perf.log", 1.0) > 0.5 && (headless || (++perfFrameCounter % 120 == 0));
+    if(logIt){
+        fprintf(stderr, "[perf] gpu_total=%.2f ms swash=%.2f sky=%.2f refl=%.2f main=%.2f bloom=%.2f post=%.2f quality=%d\n",
+                lastPassMs[6], lastPassMs[0], lastPassMs[1], lastPassMs[2], lastPassMs[3],
+                lastPassMs[4], lastPassMs[5], resolvedQuality());
+    }
 }
 
 void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
@@ -1460,13 +1657,16 @@ void Renderer::consumeSwashReadback(){
 
 void Renderer::computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget){
     cmdBloom(cmd);
+    tsWrite(cmd, 5);
     if(!swapchainTarget) cmdPostLdr(cmd);
+    tsWrite(cmd, 6);
 }
 
 void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time, float dt, bool advanceParticles){
     (void)cam;
     if(skyDirty){ cmdGenerateSky(cmd); skyDirty = false; }
     if(advanceParticles) cmdParticles(cmd, true, time, dt);
+    tsWrite(cmd, 2);
 
     // ---- shadow map pass (cached; static sun + static rocks => only update on light change)
     if(shadowDirty) {
@@ -1517,6 +1717,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         reflImg.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         reflDepth.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     }
+    tsWrite(cmd, 3);
     // ---- main HDR pass
     {
         VkClearValue cv[2]{};
@@ -1553,6 +1754,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         hdr.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         depthImg.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     }
+    tsWrite(cmd, 4);
 }
 
 bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels){
@@ -1563,6 +1765,10 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
     VkCommandBuffer cmd = g.beginCmd();
+    if(tsValid){
+        vkCmdResetQueryPool(cmd, tsPool, 0, 8);
+        tsWrite(cmd, 0);
+    }
     if(advanceParticles){
         int nsub = swashSubstepsFor(dt);
         if(nsub > 0){
@@ -1570,9 +1776,11 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
             writeSceneSwashDescriptors();
         }
     }
+    tsWrite(cmd, 1);
     cmdScene(cmd, cam, time, dt, advanceParticles);
     computeBloomAndPost(cmd, false);
     g.submitCmd(cmd, true);
+    if(tsValid) tsReadback();
     return true;
 }
 
@@ -2141,6 +2349,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     swapOutOfDate = false;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
     if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
+    if(tsPending){ tsReadback(); tsPending = false; }
     consumeSwashReadback();
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);
@@ -2175,6 +2384,10 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if(vkBeginCommandBuffer(frameCmd, &bi) != VK_SUCCESS) return false;
+    if(tsValid){
+        vkCmdResetQueryPool(frameCmd, tsPool, 0, 8);
+        tsWrite(frameCmd, 0);
+    }
     if(advanceParticles){
         int nsub = swashSubstepsFor(dt);
         if(nsub > 0){
@@ -2182,14 +2395,17 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
             writeSceneSwashDescriptors();
         }
     }
+    tsWrite(frameCmd, 1);
     cmdUploadUi(frameCmd);
     cmdScene(frameCmd, cam, time, dt, advanceParticles);
     // NOTE: GPU->mapped-host swash readback stalls the queue on this driver; audio uses the
     // physical forcing proxy until a compute-downsampled async reduction replaces it.
     // if(++swReadCounter >= 10){ swReadCounter = 0; cmdSwashReadback(frameCmd); }
     cmdBloom(frameCmd);
+    tsWrite(frameCmd, 5);
     if(!pendingShotPath.empty()) cmdPostLdr(frameCmd);
     cmdPostSwap(frameCmd, img);
+    tsWrite(frameCmd, 6);
     if(vkEndCommandBuffer(frameCmd) != VK_SUCCESS) return false;
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -2199,6 +2415,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     si.signalSemaphoreCount = 1; si.pSignalSemaphores = &semRender;
     r = vkQueueSubmit(g.queue, 1, &si, fence);
     if(r != VK_SUCCESS){ fprintf(stderr, "[vk] present vkQueueSubmit failed: %s\n", vkResultStr(r)); return false; }
+    tsPending = tsValid;
 
     VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &semRender;

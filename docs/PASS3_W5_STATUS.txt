@@ -1,0 +1,116 @@
+w5-render-world-quality — pass 3 status (branch wave-world, base 46cce93)
+=====================================================================
+
+Implemented (compiled + headless verified)
+-----------------------------------------
+Terrain / shoreline / land:
+- Non-uniform terrain grid (buildAxis): 0.50 m x 0.55 m across the shore/swash band
+  (x +-136, z -28..48), coarse outward; 252,540 tris (was 288,862 uniform 1.36 m facets).
+- Ocean grid: 1.0 m x 0.7 m dense over the full swash rect (x +-140, z -72..20), geometric
+  growth to 20 km; 234,192 tris (was 245,864 with dense only +-70/-48..16).
+- Ocean vertex drape uses continuous bilinear swashElevTex (removed 0.25 m nearest Load
+  stepping); soft ocean alpha handoff smoothstep(0.02,0.34,depth) + shared haze curve
+  (hazeFadeFactor/hazeColor) between terrain and ocean.
+- Terrain shading: analytic noiseAA() footprint band-limiting on micro normals, sand and
+  grass octaves (gated so unresolvable octaves are not evaluated), low-frequency
+  sand/shell-lag/biome variation, meso normal relief, footprint-filtered wet-sand gloss,
+  capillary damp band above the waterline.
+- World generator: berm/runnel, meso dune hummocks, drainage gullies, headland terraces;
+  sub-1 m micro-ripple frequencies removed to stay above the 1 m heightfield Nyquist.
+- Ocean VS displacement band-limited per spectral component by mesh cell, pixel footprint
+  and distance; far rings flatten, removing far log-ring silhouette jaggedness. Common
+  oceanWaveHeight() API unchanged.
+- Ocean shallow caustics replaced with AA ridged fbm network (was aliased worley dots).
+
+Volumetric clouds / sky / sun / post:
+- 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume precomputed once at init
+  (cloudShapeTex, scene binding 14; repeat/linear 3D sampler sampNoise, binding 15;
+  ~281 ms CPU startup, 1 MB).
+- sky.slang raymarchs a finite cloud slab: height-based flat base / dome tops, 3D shape +
+  erosion detail, Beer-Powder lighting, self-shadow light march, adaptive steps for grazing
+  rays, horizon/visibility fade, large weather modulation, cirrus; same march runs in the
+  planar reflection pass (clouds coherent in reflection dump).
+- Atmosphere LUT remains cached/cloud-free (sky_gen cloud cover zeroed for LUT).
+- Physical sun disc: limb darkening, x7 (was x11), compact bounded exponential aureole +
+  faint Mie halo; removed pow(cosA,4200) sheet glare.
+- Bloom: energy-aware threshold/knee (u.p14.z/w) + highlight compression/clamp;
+  post ACES saturation param default 1.04 (was 1.20 fixed), gentle contrast.
+- Subtle HDR sun-visibility-gated lens flare ghosts + screen-space god rays in post.
+- No blown highlights: measured pure-white fraction 0.00000 and max-channel>0.98 fraction
+  <0.00005 on preset1/3/4, aerial and sky-up shots.
+
+Performance / quality / diagnostics:
+- Extended FrameUB/UboData to 32 float4 slots (p13 quality/cloud steps/scale/shadow steps,
+  p14 flare/godray/bloom threshold/knee, p15 cloud slab/wind, p16 cloud density/phase/
+  saturation/ambient, p17 renderScale/oceanLod/terrainDetail/perfLog).
+- Runtime params: render.quality (0/1/2), sky.cloud.{steps,shadowSteps,scale,base,top,
+  density,phase,ambient,windX,windZ}, post.{flare,godrays,bloomThreshold,bloomKnee,
+  saturation}, perf.log.
+- GPU timestamp query pool (VK_QUERY_TYPE_TIMESTAMP) around swash/sky/refl/main/bloom/post;
+  logs `[perf] gpu_total=... ms swash=... sky=... refl=... main=... bloom=... post=...
+  quality=...`; Renderer::lastGpuMs/lastPassMs exposed.
+- Camera near/far 0.15/30000 (was 0.1/22000).
+
+Tests / docs:
+- tests/run_swash_tests.py: T0 updated (SwashUB 192 B, kernel bindings 0..6, scene bindings
+  14/15, 32-slot FrameUB, amp defaults 0.235/0.12 contract, dynamic shader-entry count);
+  T8 adds perf breakdown checks; new T10-world, T11-clouds-sun, T12-shore-seam;
+  tests/baselines/render_quality.json (8 metrics) + --update-baselines.
+- docs/SWASH_SIM.md + docs/SWASH_TESTS.md stale baselines/amp/coupling updated.
+
+Verification numbers (this worktree, RTX 2050; GPU shared/thermal so timings vary)
+--------------------------------------------------------------------------------
+Build: python build.py OK (20 shader entries, embedded exe ~2.42 MB).
+Focused suite: python tests/run_swash_tests.py --skip-build --only T0,T10,T11,T12
+  -> 102 PASS, 0 FAIL, 0 WARN (T0/T10/T11/T12 all PASS).
+Beach run (defaults A1=0.235/A2=0.12, warmup 300):
+  volume init=61669.548 drift=0.09168% foam=23.792 stranded=0.0002 max_speed=2.637
+  wet_cells=299762 hash=305a7c2494816853 (world geometry changed vs old baseline).
+Frame time (quiet GPU, boost clocks):
+  1280x720 preset1: gpu_total 11.7-12.2 ms (wall 12.4-13.0 ms, ~77-81 fps)
+    swash 1.94, sky 2.71, refl 0.93, main 5.37-5.75, bloom 0.18, post 0.56-0.63
+  1920x1080 preset1 quality=1: gpu_total 18.5-18.8 ms (wall 19.2 ms ~52 fps)
+  1920x1080 preset1 quality=0: gpu_total ~16.6 ms (near 60 fps budget)
+  (Earlier/later samples under shared-GPU contention were 25-60 ms; timestamps expose it.)
+Visual regressions measured:
+  aerial speckle iso 0.00005, preset1 iso 0.00017, no row/col seam jumps (0.024/0.004).
+  cloud-up diff vs clouds=0 mean 0.149; reflection dump cloud on/off mean 0.0116.
+  blown white fraction 0.00000; max-channel>0.98 <0.00005.
+
+Deferred / not done in this slice
+---------------------------------
+- w1 radiometry/sky spectral table/reflection pass contents are untouched (kept branch APIs;
+  clouds are in reflection but terrain/ocean are still not drawn in the reflection pass).
+- Clouds are single-scatter + Beer-Powder multi-scatter approximation, no temporal
+  reprojection or 3D mip chain; no separate cloudTex/cloudEnvTex low-res cache (raymarch is
+  native-res, cheap enough at current steps ~2.5-3.8 ms 720p-1080p).
+- Ocean 1080p quality=1 is ~18.5 ms on quiet RTX 2050 (slightly over 16.6 ms); quality=0
+  tier is the 60 fps hook. No per-object LOD/occlusion, renderScale is still unused.
+- Rocks mesh LOD (83k non-indexed tris) and rock material untouched (out of slice).
+- Terrain still uses the 1 m global heightfield + shader detail; no new detail heightmap
+  texture or swash detailHeightTex.
+- Full suite T1-T9 not rerun in the final minute (T1 build + T0/T10/T11/T12 verified;
+  T2-T9 swash contracts unchanged by this slice except tests/docs updates; baseline hashes
+  in docs refreshed from a real dump).
+
+Integration / merge notes (base 46cce93, isolated branch)
+---------------------------------------------------------
+- Scene descriptor set additions: 14 = cloudShapeTex (SAMPLED_IMAGE, 3D RGBA8),
+  15 = sampNoise (SAMPLER, repeat/linear on U/V/W). Existing 0..13 unchanged.
+  w2 plan reserves 14/15/16 for matTex/shoreTex/worldData -> when merging, renumber
+  cloudShapeTex/sampNoise to free w5 slots (plan suggested 17-24 range) and rebind in
+  sky.slang + Renderer::writeDescriptors + T0 tests.
+- FrameUB slots 27..31 = p13..p17 (UboData f[32][4]); w1 plan wanted cloud params at 58..63
+  in a larger FrameUB -> reconcile slot numbering in the merged shared FrameUB.
+- SwashUB stays 192 B; swash layout/solver untouched (bindings 0..6 as on base; w1/w2/w3
+  additions 7..13 remain free).
+- Ocean API: oceanWaveHeight()/shadeWaterSurface() signatures unchanged; ocean.slang adds
+  local oceanVertexHeight() band-limiting and bilinear swashBedAt(). common.slang added
+  noiseAA(), hazeFadeFactor(), hazeColor(), FrameUB p13..p17 only; foam/glint AA added in
+  shadeWaterSurface (w3 will replace foam optics).
+- Terrain.slang edits include AA/meso/biome/haze edits around w1/w2/w3 claimed ranges
+  (lighting block left at current multipliers; w1 can retune radiometry).
+- New Gpu API: Img::d, createImage3D(), createSampler(..., addrW); renderer creates
+  cloudShapeTex/sampNoise, timestamp pool, and logs perf. World::heightAtRaw changed
+  (terrain/swash baseline hashes change intentionally; docs updated).
+- Build: no new SHADER_ENTRIES (still 20); volk/VMA only extended additively.

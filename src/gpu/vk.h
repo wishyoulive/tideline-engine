@@ -21,7 +21,7 @@ struct Img {
     VmaAllocation alloc = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
-    uint32_t w = 1, h = 1;
+    uint32_t w = 1, h = 1, d = 1;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 };
 
@@ -56,10 +56,12 @@ struct Gpu {
     Img createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
                     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT,
                     uint32_t mipLevels = 1, VkImageCreateFlags flags = 0);
+    Img createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat fmt, VkImageUsageFlags usage, uint32_t mipLevels = 1);
     void destroyImage(Img& im);
 
     VkSampler createSampler(VkFilter filter, VkSamplerAddressMode addr, VkSamplerMipmapMode mip = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-                            VkSamplerAddressMode addrV = VK_SAMPLER_ADDRESS_MODE_REPEAT, float maxLod = 0.0f);
+                            VkSamplerAddressMode addrV = VK_SAMPLER_ADDRESS_MODE_REPEAT, float maxLod = 0.0f,
+                            VkSamplerAddressMode addrW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
 
     // Shaders & pipelines
     VkShaderModule createShader(const uint32_t* words, uint32_t count);
