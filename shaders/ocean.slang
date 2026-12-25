@@ -164,15 +164,13 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     if (simW > 0.98 && simH <= SWASH_DRY_EPS) discard;
 
     float wdepth = tide - bed;
-    float windW = u.wave.hdr[0].w;
-    bool windWhitecaps = windW > 0.003;
     float2 grad = float2(0.0, 0.0);
     float crest = 0.0;
     float foamBreak = 0.0;
-    // Analytic wave slope is needed outside the sim domain, in the 18 m handoff band, and
-    // wherever wind whitecaps are active (keeps the analytic whitecap field continuous across
-    // the swash-domain boundary instead of cutting off at z=-72).
-    if (simW < 0.999 || windWhitecaps) {
+    // Always evaluate the shared analytic spectral wave field: its slope/crest/breaking gate is
+    // required for the blended surface normal and breaking whitecaps both inside and outside the
+    // simulated swash band.
+    {
         float wh = oceanWaveField(p, t, wdepth, max(pixFoot, 0.0), grad, crest, foamBreak);
         (void)wh;
     }
@@ -240,7 +238,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     // ---- foam: population optics blended across the 18 m sim-domain band, or legacy lattice
     float popOn = u.p7.w;
     float slopeMag = length(grad);
-    float steepBreak = smoothstep(0.020, 0.095, slopeMag) * smoothstep(0.015, 0.25, wdepth);
+    float steepBreak = smoothstep(0.006, 0.050, slopeMag) * smoothstep(0.015, 0.25, wdepth);
     float breakSignal = saturate(max(steepBreak, foamBreak));
     float bubbleLace = 0.0;
     float whiteCap = 0.0;
@@ -257,7 +255,11 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
                                           u.p1.w, depthGate, whiteCapFar, pixFoot);
             foamDerive(foamFar);
         }
-        foamBlend = blendFoamSamples(foamFar, foamSim, simW);
+        // Prefer the simulated foam when it exists; otherwise allow analytic breaking-crest
+        // foam from the same WaveUB field to show through inside the sim band as well.
+        float foamSimStrength = saturate((foamSim.Ft + foamSim.Fr) / 0.0012);
+        float wSimFoam = simW * saturate(0.40 + 0.60 * foamSimStrength);
+        foamBlend = blendFoamSamples(foamFar, foamSim, wSimFoam);
         whiteCap = whiteCapFar * (1.0 - simW);
         foamRaw = saturate((foamBlend.Ft + foamBlend.Fr) / 0.015);
     } else if (simW < 0.98) {
