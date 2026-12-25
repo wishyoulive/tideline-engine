@@ -238,7 +238,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     // ---- foam: population optics blended across the 18 m sim-domain band, or legacy lattice
     float popOn = u.p7.w;
     float slopeMag = length(grad);
-    float steepBreak = smoothstep(0.055, 0.22, slopeMag) * smoothstep(0.015, 0.25, wdepth);
+    float steepBreak = smoothstep(0.004, 0.030, slopeMag) * smoothstep(0.015, 0.25, wdepth);
     float breakSignal = saturate(max(steepBreak, foamBreak));
     float bubbleLace = 0.0;
     float whiteCap = 0.0;
@@ -292,17 +292,14 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
 
     // Foam coverage [0..1]: population coverage from sampled layered state (sim + far blend)
     // or legacy simF gate when swash.foam.population=0.
-    float foamCoverage;
-    float foam = 0.0;
-    if (popOn > 0.5) {
-        foamCoverage = foamCoverageOf(foamBlend);
-        foam = foamCoverage;
-    } else {
-        foamCoverage = lerp(whiteCap, simFoamOpacity(simF), simW);
-        foamCoverage *= smoothstep(0.004, 0.030, depthEff);
-        foam = foamCoverage;
-        foamRaw = lerp(breakSignal * bubbleLace, simFoamOpacity(simF), simW);
-    }
+    // Hybrid foam: physics comes from the new engine population state (legacyF in swashTex.a
+    // derived from Ft/Fr by the solver), while the look uses the restored procedural bubble-lace
+    // shading (never the archived population slab experiment).
+    float simCoverage = simFoamOpacity(simF);
+    float foamCoverage = lerp(whiteCap, max(simCoverage, whiteCap * 0.65), simW);
+    foamCoverage *= smoothstep(0.004, 0.030, depthEff);
+    float foam = foamCoverage;
+    foamRaw = lerp(breakSignal * bubbleLace, max(simCoverage, whiteCap), simW);
     if (dbg > 24.5 && dbg < 27.5) {
         return foamDebugView(dbg, foamBlend.Ft, foamBlend.Fr, foamBlend.Gb, foamBlend.age, foamBlend.dx, foamBlend.dz, foamBlend.a_s, foamBlend.a_b, depthEff, V.y);
     }
@@ -326,7 +323,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 col = shadeWaterSurfaceCore(p, wp, N, V, dist, depthEff, velS, foamCoverage, sedTint, t,
                                        sandBed, sunRad, skyAmb, L, sh, 1.0, uvS,
                                        skyTex, sampSky, reflTex, sampClamp,
-                                       foamBlend, foamBubbles, popOn, pixFoot);
+                                       foamBlend, foamBubbles, 0.0, pixFoot);
     // simulated shallow-water sediment plume tint (resuspended sand from the solver)
     col = lerp(col, col * float3(0.95, 0.88, 0.76), sedTint * 0.25 * (1.0 - exp(-depthEff * 0.8)));
 

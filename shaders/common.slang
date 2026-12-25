@@ -489,7 +489,7 @@ float oceanWaveField(float2 p, float t, float depth, float pixFoot,
     crest = cr;
     float steep = length(g);
     float depthGate = (1.0 - smoothstep(0.35, 3.2, depth)) * smoothstep(0.015, 0.25, depth);
-    foamBreak = smoothstep(0.055, 0.22, steep) * depthGate;
+    foamBreak = smoothstep(0.004, 0.030, steep) * depthGate;
     return h;
 }
 float oceanWaveHeight(float2 p, float t, float swell, float depth,

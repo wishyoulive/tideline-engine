@@ -63,8 +63,8 @@ void CoastWorldSim::readParams() {
     p.foamKRaft = P.getf("swash.foam.kRaft", 0.12f);
     p.foamRaftYield = P.getf("swash.foam.raftYield", 0.012f);
     p.foamSubFrac = P.getf("swash.foam.subFrac", 0.35f);
-    p.foamCBrk = P.getf("swash.foam.C_brk", 0.0009f);
-    p.foamCTke = P.getf("swash.foam.C_tke", 0.00015f);
+    p.foamCBrk = P.getf("swash.foam.C_brk", 1.2f);
+    p.foamCTke = P.getf("swash.foam.C_tke", 0.010f);
     p.foamAInjSub = P.getf("swash.foam.aInjSub", 1.5e-4f);
     p.foamAInjSurf = P.getf("swash.foam.aInjSurf", 5.0e-4f);
     p.foamKEp = P.getf("swash.foam.K_ep", 2e-12f);

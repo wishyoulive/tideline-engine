@@ -304,7 +304,7 @@ void CoastalSim::setInitialState(int mode, double seaLevelIn, double capillary) 
             grid->Ns[k] = ns; grid->foamAge[k] = std::max(0.0, params.foamInitAge);
         }
     }
-    for (size_t k = 0; k < n; ++k) grid->foam[k] = clampd((grid->Ft[k] + 0.5 * grid->Fr[k]) / 0.010, 0.0, 1.0);
+    for (size_t k = 0; k < n; ++k) grid->foam[k] = clampd((grid->Ft[k] + grid->Fr[k]) / 0.0015, 0.0, 1.0);
     initialVolume = volume();
     simTime_ = 0.0;
     grid->simTime = 0.0;
@@ -652,8 +652,8 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 const double slX = ((zR + hR) - (zL + hL)) / (2.0 * dx);
                 const double slZ = ((zU + hU) - (zD + hD)) / (2.0 * dx);
                 const double slopeEta = std::sqrt(slX * slX + slZ * slZ);
-                const double steepBreak = sstep(0.10, 0.38, slopeEta) * (1.0 - sstep(1.8, 3.8, hc)) * sstep(0.06, 0.28, hc);
-                breakInt_[k] = saturate(sstep(0.42, 1.05, Fr) * saturate(speed / 0.70) + conv * 0.45 + steepBreak * 0.85);
+                const double steepBreak = sstep(0.045, 0.22, slopeEta) * (1.0 - sstep(1.8, 3.8, hc)) * sstep(0.04, 0.22, hc);
+                breakInt_[k] = saturate(sstep(0.28, 0.85, Fr) * saturate(speed / 0.50) + conv * 0.55 + steepBreak * 0.90);
                 theta_[k] = (manning * manning * speed * speed) /
                             std::max(SPEC_GRAV_MINUS1 * mat[k].d50 * std::max(h13, 1e-5), 1e-9);
             }
@@ -918,7 +918,7 @@ void CoastalSim::updateFoamAndStranding(double dt) {
     const double invDx = 1.0 / cell;
     if (params.foamPopulation) {
         // sync new-engine foam population parameters
-        g.foamCBrk = 0.25 * std::max(0.0, params.foamCBrk * std::max(params.foamGen, 0.0));
+        g.foamCBrk = std::max(0.0, params.foamCBrk);
         g.foamKThick = std::max(0.0, params.foamKThick0);
         g.foamKRaft = std::max(0.0, params.foamKRaft);
         g.foamRaftYield = clampd(params.foamRaftYield, 0.0, 1.0);
@@ -990,7 +990,7 @@ void CoastalSim::updateFoamAndStranding(double dt) {
             Nb = clampd(safeVal(Nb), 0.0, g.foamNSMax);
             Ns = clampd(safeVal(Ns), 0.0, g.foamNSMax);
             g.Ft[k] = Ft; g.Fr[k] = Fr; g.Gb[k] = Gb; g.Nb[k] = Nb; g.Ns[k] = Ns;
-            g.foam[k] = clampd((Ft + 0.5 * Fr) / 0.010, 0.0, 1.0);
+            g.foam[k] = clampd((Ft + Fr) / 0.0015, 0.0, 1.0);
             stranded[k] = strandNew;
             // Keep the procedural material label world-anchored; naively integrating u*dt without
             // spatial transport produced divergent lens/contour artifacts in the foam shader.

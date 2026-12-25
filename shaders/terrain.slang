@@ -329,7 +329,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float3 waterCol = shadeWaterSurfaceCore(p, wp, Nw, V, dist, h, vel, simFoamOpacity(foamF), sedTint, t,
                                                 litSand, sunRad, skyAmb, L, sh, 0.78, uvS,
                                                 skyTex, sampSky, reflTex, sampClamp,
-                                                foamState, foamBubbles, popOn, pixFoot);
+                                                foamState, foamBubbles, 0.0, pixFoot);
         col = lerp(col, waterCol, sheetCover);
     }
 

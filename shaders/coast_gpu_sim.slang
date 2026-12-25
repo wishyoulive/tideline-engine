@@ -698,7 +698,9 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float k
 
     fc.q = float4(Ft, Fr, Gb, Nb);
     fc.aux = float4(dx, dz, Ns, age);
-    legacyF = saturate((Ft + 0.5 * Fr) / 0.010);
+    // Map new-engine surface bubble gas (Ft/Fr, metres of gas column) to the legacy procedural
+    // foam coverage scalar: thick breaker foam ~0.5-1 mm gas column -> visible coverage.
+    legacyF = saturate((Ft + Fr) / 0.0015);
 }
 
 // Shared-memory face cache: each cell computes only its +x and +z face HLLC fluxes; the
@@ -1070,8 +1072,35 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         float slX = ((cR1.z + cR1.h) - (cL1.z + cL1.h)) / (2.0 * cell);
         float slZ = ((cU1.z + cU1.h) - (cD1.z + cD1.h)) / (2.0 * cell);
         float slopeEta = sqrt(slX * slX + slZ * slZ);
-        float steepBreak = sstep(0.10, 0.38, slopeEta) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.06, 0.28, h);
-        breakInt = saturate(sstep(0.42, 1.05, Fr) * saturate(speed / 0.70) + conv * 0.45 + steepBreak * 0.85);
+        float steepBreak = sstep(0.045, 0.22, slopeEta) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.04, 0.22, h);
+        breakInt = saturate(sstep(0.28, 0.85, Fr) * saturate(speed / 0.50) + conv * 0.55 + steepBreak * 0.90);
+        // Depth-limited breaking from the shared spectral WaveUB slope (same field as the ocean
+        // shader): shoaling steep crests in the surf zone entrain bubbles in the population model.
+        {
+            float depthS = max(h, 0.02);
+            float fadeS = sstep(0.0, 0.55, depthS) * sstep(-0.02, 0.22, depthS);
+            float sgx = 0.0, sgz = 0.0;
+            float xc = x0 + (float(i) + 0.5) * cell;
+            float zc = z0 + (float(j) + 0.5) * cell;
+            int nCompS = int(wv.hdr[0].x + 0.5);
+            for (int ci2 = 0; ci2 < 10; ci2++) {
+                if (ci2 >= nCompS) break;
+                float4 A2 = wv.compA[ci2];
+                if (A2.w <= 1e-4) continue;
+                float4 B2 = wv.compB[ci2];
+                if (B2.w >= 3.5) continue;
+                float ks2;
+                float kl2 = swWaveDispersionShoal(A2.z, depthS, ks2);
+                float aE2 = A2.w * ks2 * fadeS;
+                float ph2 = B2.x * time - kl2 * (A2.x * xc + A2.y * (zc - z0)) + B2.y;
+                float c2 = cos(ph2);
+                sgx += -aE2 * kl2 * A2.x * c2;
+                sgz += -aE2 * kl2 * A2.y * c2;
+            }
+            float waveSlopeS = sqrt(sgx * sgx + sgz * sgz);
+            float waveBreakS = sstep(0.005, 0.035, waveSlopeS) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.01, 0.16, h);
+            breakInt = saturate(breakInt + 0.85 * waveBreakS);
+        }
         theta = (manningCell * manningCell * speed * speed) /
                 max(SPEC_GRAV_MINUS1 * GRAIN_D50 * max(h13, 1e-5), 1e-9);
         float pShear = 3.0 * nuT * strainMag * strainMag;

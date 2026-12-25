@@ -96,13 +96,13 @@ static void defineParams(){
     P.define("swash.sediment.settling", 0.01, "m/s", "Sediment settling velocity", 0.0, 1.0);
     P.define("swash.wind.drag", 0.0012, "1", "Surface wind shear drag coefficient", 0.0, 0.1);
     // ---- w3-foam-population: layered sea foam population state + optics ----
-    P.define("swash.foam.population", 0.0, "1", "Foam model: 0 = legacy procedural scalar F (default restored look), 1 = archived population/bubble experiment", 0.0, 1.0);
+    P.define("swash.foam.population", 1.0, "1", "Foam model: 1 = new engine bubble-population physics driving restored procedural foam look (default), 0 = legacy scalar physics", 0.0, 1.0);
     P.define("swash.foam.kThick0", 0.8, "1/s", "Fresh thick whitecap bursting decay rate (a_s=aRef)", 0.0, 20.0);
     P.define("swash.foam.kRaft", 0.12, "1/s", "Stabilised floating raft decay rate", 0.0, 5.0);
     P.define("swash.foam.raftYield", 0.012, "1", "Fraction of burst thick foam converted to persistent raft", 0.0, 1.0);
     P.define("swash.foam.subFrac", 0.35, "1", "Fraction of entrained air injected as submerged bubbles", 0.0, 1.0);
-    P.define("swash.foam.C_brk", 0.0009, "m", "Air entrainment length scale from breaking indicator", 0.0, 5.0);
-    P.define("swash.foam.C_tke", 0.00015, "m", "Air entrainment scale from TKE", 0.0, 1.0);
+    P.define("swash.foam.C_brk", 1.2, "m", "Air entrainment scale from breaking indicator (matches legacy 1.2*breakInt source inside foamGen)", 0.0, 5.0);
+    P.define("swash.foam.C_tke", 0.010, "m", "Air entrainment scale from TKE (matches legacy 0.01*sqrt(TKE) source inside foamGen)", 0.0, 1.0);
     P.define("swash.foam.aInjSub", 1.5e-4, "m", "Injected submerged bubble radius", 1e-5, 2e-3);
     P.define("swash.foam.aInjSurf", 5.0e-4, "m", "Injected surface bubble radius", 2e-5, 4e-3);
     P.define("swash.foam.K_ep", 2.0e-12, "m^2/s", "Epstein-Plesset bubble dissolution coefficient", 0.0, 1e-8);

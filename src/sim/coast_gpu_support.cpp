@@ -60,8 +60,8 @@ SwashParams readSwashParams() {
     p.foamKRaft      = P.getf("swash.foam.kRaft", 0.06);
     p.foamRaftYield  = P.getf("swash.foam.raftYield", 0.06);
     p.foamSubFrac    = P.getf("swash.foam.subFrac", 0.35);
-    p.foamCBrk       = P.getf("swash.foam.C_brk", 0.060);
-    p.foamCTke       = P.getf("swash.foam.C_tke", 0.006);
+    p.foamCBrk       = P.getf("swash.foam.C_brk", 1.2);
+    p.foamCTke       = P.getf("swash.foam.C_tke", 0.010);
     p.foamAInjSub    = P.getf("swash.foam.aInjSub", 1.5e-4);
     p.foamAInjSurf   = P.getf("swash.foam.aInjSurf", 5.0e-4);
     p.foamKEp        = P.getf("swash.foam.K_ep", 2.0e-12);
