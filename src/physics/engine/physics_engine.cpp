@@ -201,6 +201,20 @@ const FDTDGrid2D* PhysicsEngine::emGrid(int index) const {
     return (index >= 0 && index < (int)emGrids_.size()) ? &emGrids_[(size_t)index] : nullptr;
 }
 
+int PhysicsEngine::addEcosystem(int nx, int nz, double x0, double z0, double cellSize, const EcosystemParams& params,
+                                double initialNutrient, double initialOxygen) {
+    Ecosystem2D e;
+    e.init(nx, nz, x0, z0, cellSize, params, initialNutrient, initialOxygen);
+    ecosystems_.push_back(std::move(e));
+    return (int)ecosystems_.size() - 1;
+}
+Ecosystem2D* PhysicsEngine::ecosystem(int index) {
+    return (index >= 0 && index < (int)ecosystems_.size()) ? &ecosystems_[(size_t)index] : nullptr;
+}
+const Ecosystem2D* PhysicsEngine::ecosystem(int index) const {
+    return (index >= 0 && index < (int)ecosystems_.size()) ? &ecosystems_[(size_t)index] : nullptr;
+}
+
 int PhysicsEngine::addField(const std::string& name, int nx, int ny, double x0, double y0, double cell, double initial) {
     ScalarField2D f;
     f.name = name; f.nx = std::max(1, nx); f.ny = std::max(1, ny);
@@ -393,6 +407,12 @@ void PhysicsEngine::stepOnce(double dt) {
             if(eg.nx > 0 && eg.ny > 0 && eg.dt > 0.0) {
                 int n = std::clamp((int)std::ceil(dt / eg.dt), 1, 64);
                 for(int s = 0; s < n; s++) eg.step();
+            }
+        }
+        if(config.enableBiology) {
+            const FluidGrid2D* fptr = fluids_.empty() ? nullptr : &fluids_[0];
+            for(auto& ec : ecosystems_) {
+                if(ec.nx > 0 && ec.nz > 0) ec.step(dt, fptr);
             }
         }
         computeForces(dt);

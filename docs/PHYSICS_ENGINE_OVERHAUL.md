@@ -203,3 +203,21 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
 - PhysicsEngine owns FDTD grids (addEMGrid/emGrid), advancing Maxwell steps with CFL substeps each
   physics substep; engine has zero renderer/audio/platform includes.
 - electromagnetism_test.cpp: 0 FAIL; all prior suites re-run 0 FAIL. exe rebuilt.
+
+## Cellular biology / genetics / evolution layer landed
+- src/physics/engine/biology.{h,cpp}: CellGenome (10 continuous genes: uptake, yield, motility,
+  division mass, lifespan, tempOpt, tempTol, mutation rate, photosynthesis, half-saturation) with
+  heterotroph/phototroph defaults; Cell (mass, energy, age, genome, lineage, generation, radius).
+- Metabolism: Monod nutrient uptake, Q10+thermal-tolerance temperature response, oxygen limitation,
+  maintenance energy burn -> detritus, yield conversion nutrient -> biomass + waste detritus;
+  mass conserved across nutrient/biomass/detritus fields.
+- Life cycle: growth, binary division with genome mutation (gene-scaled Gaussian), division cost
+  to detritus, lifespan/toxin/starvation death returning biomass to detritus; chemotaxis up
+  nutrient gradient + Motility/Brownian jitter.
+- Ecosystem2D: diffusing nutrient/oxygen/toxin fields, detritus remineralisation, oxygen supply,
+  nutrient decay->detritus, conservative upwind advection via FluidGrid2D; sampling/bilinear
+  deposition; mass diagnostics.
+- PhysicsEngine owns ecosystems (addEcosystem/ecosystem), steps with fluid advection in substeps.
+- biology_test.cpp: cell radius/mass, temp/Monod curves, growth+division with mass conservation,
+  mutation on/off, competitive selection (fast lineage dominates 3996 vs 4), starvation/toxin death
+  mass conservation, field advection/diffusion conservation. 0 FAIL.

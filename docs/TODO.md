@@ -5,6 +5,9 @@
 - New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
   spawn, solar-system gravity sources, mutual gravity, drag/buoyancy, universal pair kernels,
   tracked force comparison, snapshots, fields) + engine_core_test PASS.
+- DONE: cellular biology/genetics/evolution layer: genome->phenotype, Monod/Q10/O2 metabolism,
+  mass-conserving growth/division/mutation/death/decay, chemotaxis, nutrient/oxygen/toxin fields
+  with diffusion+advection, selection verified; biology_test 0 FAIL.
 - DONE: electromagnetism + coherent optics/lasers: broadband complex permittivity (Lorentz/Drude),
   skin depth/plasma reflection, 2D Maxwell FDTD (verified speed c/n), Einstein A/B, cavity threshold/
   lifetime, two-level rate equations with stimulated emission, Gaussian beam, Schatzlow-Townes;

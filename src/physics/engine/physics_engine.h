@@ -8,6 +8,7 @@
 #include "physics/engine/mechanics.h"
 #include "physics/engine/atmosphere.h"
 #include "physics/engine/electromagnetism.h"
+#include "physics/engine/biology.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -47,6 +48,7 @@ struct PhysicsConfig {
     double ambientTempK = 288.15;
     bool enableThermo = true;
     bool enableAtmosphere = true;
+    bool enableBiology = true;
 };
 
 struct BodySnapshot {
@@ -136,6 +138,12 @@ public:
     FDTDGrid2D* emGrid(int index = 0);
     const FDTDGrid2D* emGrid(int index = 0) const;
     int emGridCount() const { return (int)emGrids_.size(); }
+    // ---- ecosystems (cellular metabolism/genetics/evolution) owned by physics ----
+    int addEcosystem(int nx, int nz, double x0, double z0, double cellSize, const EcosystemParams& params,
+                     double initialNutrient = 0.0, double initialOxygen = 0.0);
+    Ecosystem2D* ecosystem(int index = 0);
+    const Ecosystem2D* ecosystem(int index = 0) const;
+    int ecosystemCount() const { return (int)ecosystems_.size(); }
 
     // ---- scalar fields (physics-owned state; renderer samples snapshots) ----
     int addField(const std::string& name, int nx, int ny, double x0, double y0, double cell,
@@ -169,6 +177,7 @@ private:
     std::vector<FractureEvent> fractureEvents_;
     std::vector<AtmosphereGrid2D> atmospheres_;
     std::vector<FDTDGrid2D> emGrids_;
+    std::vector<Ecosystem2D> ecosystems_;
     double simTime_ = 0.0;
     double accumulator = 0.0;
     uint64_t tick_ = 0;
