@@ -65,7 +65,7 @@ static void defineParams(){
     P.define("core.gravity", 9.81, "m/s^2", "Gravitational acceleration at the active world surface", -1e6, 1e6);
 
     // ---- Swash shallow-water simulation (all read fresh every step; see docs/SWASH_SIM.md) ----
-    P.define("swash.enabled", 1.0, "1", "Enable the GPU swash shallow-water simulation stepping", 0.0, 1.0);
+    P.define("swash.enabled", 1.0, "1", "Enable the new physics-engine coastal/shallow-water simulation stepping", 0.0, 1.0);
     P.define("swash.friction", 0.025, "s/m^(1/3)", "Bottom friction: Manning n (semi-implicit drag; 0.025 ~ sand/gravel)", 0.0, 2.0);
     P.define("swash.infiltration", 2e-4, "m/s", "Darcy infiltration rate from water sheet into substrate (scaled by saturate(h/hRef))", 0.0, 1.0);
     P.define("swash.evaporation", 5e-4, "1/s", "Substrate wetness evaporation/drying rate", 0.0, 10.0);
@@ -86,7 +86,7 @@ static void defineParams(){
     P.define("swash.sediment.deposit", 0.02, "1", "Sediment deposition/settling scale", 0.0, 10.0);
     P.define("swash.minDepth", 1e-4, "m", "Dry tolerance / minimum water depth [m]", 0.0, 0.1);
     P.define("swash.maxSpeed", 20.0, "m/s", "Velocity cap for the shallow-water solver", 0.0, 200.0);
-    P.define("swash.substeps", 3.0, "1", "Minimum simulation substeps per frame (CFL may raise it)", 1.0, 64.0);
+    P.define("swash.substeps", 1.0, "1", "Minimum physics-engine substeps per frame (CFL may raise it)", 1.0, 64.0);
     P.define("swash.turb.cs", 0.12, "1", "Turbulence eddy-viscosity closure coefficient (Smagorinsky/mixing length)", 0.0, 2.0);
     P.define("swash.turb.damp", 0.2, "1/s", "Turbulent kinetic energy dissipation rate", 0.0, 10.0);
     P.define("swash.sediment.shieldsCrit", 0.045, "1", "Critical Shields parameter for sediment resuspension", 0.0, 1.0);

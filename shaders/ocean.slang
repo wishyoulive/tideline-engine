@@ -28,12 +28,12 @@ struct VSOut {
 // Continuous bilinear sample of the obstacle-baked swash bed (cell centres at integer texels).
 // Eliminates the 0.25 m nearest-texel stair-step in the ocean vertex drape.
 float swashBedAt(float2 p) {
-    float2 g = (p - float2(-128.0, -72.0)) * 4.0 - 0.5;
-    if (g.x < -0.5 || g.y < -0.5 || g.x > 1023.5 || g.y > 639.5) return -1000.0;
+    float2 g = (p - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL - 0.5;
+    if (g.x < -0.5 || g.y < -0.5 || g.x > float(SWASH_NX) - 0.5 || g.y > float(SWASH_NZ) - 0.5) return -1000.0;
     float2 fl = floor(g);
     float2 t = saturate(g - fl);
     int2 i = int2(fl);
-    int2 mx = int2(1023, 639);
+    int2 mx = int2(SWASH_NX - 1, SWASH_NZ - 1);
     int2 a = clamp(i, int2(0, 0), mx);
     int2 b = clamp(i + int2(1, 0), int2(0, 0), mx);
     int2 c = clamp(i + int2(0, 1), int2(0, 0), mx);
@@ -44,7 +44,7 @@ float swashBedAt(float2 p) {
     float v11 = swashElevTex.Load(int3(d, 0));
     float e = lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
     if (u.p12.z > 0.5) {
-        int2 ci = clamp(int2(floor(g + 0.5)), int2(0, 0), int2(1023, 639));
+        int2 ci = clamp(int2(floor(g + 0.5)), int2(0, 0), int2(SWASH_NX - 1, SWASH_NZ - 1));
         float4 sh = shoreTex.Load(int3(ci, 0));
         e += sh.g;
         float inFp; float4 fp = footprintSample(footprintTex, p, inFp);

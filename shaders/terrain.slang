@@ -12,7 +12,7 @@
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;   // r=h, g=qx, b=qy, a=foam F
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;     // r=wetness, g=suspended sediment, b=stranded foam, a=TKE
 [[vk::binding(11, 0)]] Texture2D<float4> footprintTex; // stateful sand deformation: r=depression, g=compaction, b=wet imprint, a=rim
-[[vk::binding(14, 0)]] Texture2D<float4> matTex;       // canonical material map (RGBA8, 1024x640)
+[[vk::binding(14, 0)]] Texture2D<float4> matTex;       // canonical material map (RGBA8, 384x240)
 [[vk::binding(15, 0)]] Texture2D<float4> shoreTex;     // canonical shore state (RGBA32F): r=wet,g=dz,b=comp,a=armour
 [[vk::binding(12, 0)]] Texture2D<float> swashElevTex;  // solver bed incl. rock obstacles (R32F)
 [[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 foam population: Ft,Fr,Gb,Nb
@@ -69,7 +69,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float4 bd = swashSample(bedTex, p, inDom);
     float inShore;
     float4 shState = shoreSample(shoreTex, p, inShore);
-    int2 matCellI = int2(clamp(floor((p - float2(-128.0, -72.0)) / 0.25), float2(0.0, 0.0), float2(1023.0, 639.0)));
+    int2 matCellI = int2(clamp(floor((p - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL), float2(0.0, 0.0), float2(float(SWASH_NX - 1), float(SWASH_NZ - 1))));
     float4 matCell = matTex.Load(int3(matCellI, 0));
     float h = max(sw.r, 0.0);
     float qx = sw.g, qy = sw.b;

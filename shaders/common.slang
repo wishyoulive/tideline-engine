@@ -240,12 +240,12 @@ float4 sunWorldToClip(float3 p) {
 
 // ---------------------------------------------------------------- swash simulation state
 // Shared grid contract (must match src/sim/swash.h and shaders/swash_sim.slang).
-// World rect x in [-128, 128], z in [-72, 88]; 1024 x 640 cells of 0.25 m; j = 0 seaward.
+// World rect x in [-128, 128], z in [-72, 88]; 384 x 240 cells of 0.666667 m; j = 0 seaward.
 static const float SWASH_X0   = -128.0;
 static const float SWASH_Z0   =  -72.0;
-static const float SWASH_CELL =    0.25;
-static const int   SWASH_NX   = 1024;
-static const int   SWASH_NZ   = 640;
+static const float SWASH_CELL =    0.6666667;
+static const int   SWASH_NX   = 384;
+static const int   SWASH_NZ   = 240;
 static const float SWASH_X1   = SWASH_X0 + float(SWASH_NX) * SWASH_CELL; // 128
 static const float SWASH_Z1   = SWASH_Z0 + float(SWASH_NZ) * SWASH_CELL; // 88
 // Rendering dry tolerance (matches swash.minDepth default; state at or below is dry for visuals).

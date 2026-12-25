@@ -2,7 +2,9 @@
 #include "gpu/vk.h"
 #include "world/world.h"
 #include "core/math.h"
-#include "sim/swash.h"
+#include "sim/coast_contract.h"
+#include "sim/coast_world.h"
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -111,12 +113,10 @@ private:
     Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;
-    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore, uboFoam;
+    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim;
     Buf worldDataBuf;            // SSBO: MaterialRec[32] + RockRec[64]
-    Buf waveUbo;                 // 368 B shared WaveUB for swash boundary (binding 8)
     WaveUboData waveData{};
     float waveKey[8] = {-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f};
-    uint32_t swashUboStride = 256;   // aligned dynamic-Ubo slot stride for batched swash substeps
     VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE, sampNoise = VK_NULL_HANDLE;
     // GPU timestamp query pool (per-pass performance diagnostics; gracefully disabled if unsupported)
     VkQueryPool tsPool = VK_NULL_HANDLE;
@@ -129,6 +129,8 @@ private:
     // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
     Img footprintImg;
     Buf footprintStaging;
+    Buf coastStage[5];             // persistent upload staging: state, bed, foam, foamAux, shore
+    std::unique_ptr<CoastWorldSim> coast;
     Buf swReadBuf;                 // async swash state readback for audio stats (mapped CPU buffer)
     bool swReadPending = false;
     int swReadCounter = 0;
@@ -143,17 +145,14 @@ private:
 
     // descriptor layouts & pipeline layouts
     VkDescriptorSetLayout sceneLayout = VK_NULL_HANDLE, simLayout = VK_NULL_HANDLE, skyGenLayout = VK_NULL_HANDLE,
-                          bloomLayout = VK_NULL_HANDLE, postLayout = VK_NULL_HANDLE, swashLayout = VK_NULL_HANDLE,
-                          shoreLayout = VK_NULL_HANDLE;
+                          bloomLayout = VK_NULL_HANDLE, postLayout = VK_NULL_HANDLE;
     VkPipelineLayout scenePipeLayout = VK_NULL_HANDLE, simPipeLayout = VK_NULL_HANDLE, skyGenPipeLayout = VK_NULL_HANDLE,
-                     bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE,
-                     shorePipeLayout = VK_NULL_HANDLE;
+                     bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
     VkDescriptorSet dsetShadow = VK_NULL_HANDLE, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
                       dsetSim = VK_NULL_HANDLE, dsetSky = VK_NULL_HANDLE,
                       dsetBloomPre = VK_NULL_HANDLE, dsetBloomH = VK_NULL_HANDLE, dsetBloomV = VK_NULL_HANDLE,
-                      dsetPost = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE},
-                      dsetShore[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+                      dsetPost = VK_NULL_HANDLE;
 
     // render passes & framebuffers
     VkRenderPass shadowRP = VK_NULL_HANDLE, reflRP = VK_NULL_HANDLE, mainRP = VK_NULL_HANDLE, ldrRP = VK_NULL_HANDLE;
@@ -163,8 +162,7 @@ private:
     VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE,
                pipeOcean = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,
-               pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE,
-               pipeShore = VK_NULL_HANDLE;
+               pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE;
 
     // swapchain (windowed)
     bool swapchainReady = false;
@@ -231,12 +229,11 @@ private:
     void createPipelines();
     void createDescriptorSets();
     void writeDescriptors();
-    void writeSwashDescriptors();
-    void writeShoreDescriptors();
     void writeSceneSwashDescriptors();
-    void writeFoamSceneDescriptors();   // binds foamTex/foamAuxTex[swashCur] at scene bindings 25/26 (ping-pong safe)
-    void uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed,
-                             const std::vector<float>& foam, const std::vector<float>& foamAux);
+    void writeFoamSceneDescriptors();
+    void fillCoastStaging();
+    void uploadCoastSnapshotImmediate();
+    void recordCoastUpload(VkCommandBuffer cmd);
     void generateMeshes();
     void uploadHeightmap();
     void initParticles();

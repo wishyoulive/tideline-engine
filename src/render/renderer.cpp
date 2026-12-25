@@ -219,40 +219,12 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(7, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
-    swashLayout = g.createSetLayout(DescLayoutBuilder()
-        .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(10, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(13, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(14, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
-    shoreLayout = g.createSetLayout(DescLayoutBuilder()
-        .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
 
     scenePipeLayout = g.createPipeLayout({sceneLayout});
     simPipeLayout = g.createPipeLayout({simLayout});
     skyGenPipeLayout = g.createPipeLayout({skyGenLayout});
     bloomPipeLayout = g.createPipeLayout({bloomLayout});
     postPipeLayout = g.createPipeLayout({postLayout});
-    swashPipeLayout = g.createPipeLayout({swashLayout});
-    shorePipeLayout = g.createPipeLayout({shoreLayout});
 
     // UBO buffers (host visible, mapped)
     uboMain = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
@@ -264,15 +236,6 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     uboBloomH = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
     uboBloomV = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
     uboSim = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
-    {
-        uint32_t align = (uint32_t)std::max<VkDeviceSize>((VkDeviceSize)16, (VkDeviceSize)g.props.limits.minUniformBufferOffsetAlignment);
-        swashUboStride = (uint32_t)(((sizeof(SwashUB) + align - 1) / align) * align);
-        if(swashUboStride < sizeof(SwashUB)) swashUboStride = (uint32_t)sizeof(SwashUB);
-        uboSwash = g.createBuffer((VkDeviceSize)swashUboStride * (VkDeviceSize)SWASH_SUB_MAX, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
-        uboShore = g.createBuffer((VkDeviceSize)swashUboStride * (VkDeviceSize)SWASH_SUB_MAX, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
-    }
-    waveUbo = g.createBuffer(sizeof(WaveUboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
-    uboFoam = g.createBuffer(sizeof(FoamUB), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
 
     uploadHeightmap();
     uploadCloudVolumes();
@@ -340,6 +303,7 @@ void Renderer::destroyImages(){
     di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex); di(cloudShapeTex);
     di(matTex);
     for(int k=0;k<2;k++){ di(swashTex[k]); di(bedTex[k]); di(shoreTex[k]); di(foamTex[k]); di(foamAuxTex[k]); }
+    for(int k=0;k<5;k++) g.destroyBuffer(coastStage[k]);
     g.destroyBuffer(footprintStaging);
     g.destroyBuffer(swReadBuf);
     di(footprintImg);
@@ -349,16 +313,16 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeOcean,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore})
+    for(auto p:{pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeOcean,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
-    for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
-    for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
+    for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
+    for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
     for(auto s:{sampClamp,sampSky,sampNoise}) if(s) vkDestroySampler(gpu->device,s,nullptr);
-    for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&uboShore,&worldDataBuf,&waveUbo,&uboFoam})
+    for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&worldDataBuf})
         gpu->destroyBuffer(*b);
     destroyImages();
     gpu = nullptr;
@@ -514,6 +478,10 @@ void Renderer::createImages(int width, int height){
                                  VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     footprintStaging = g.createBuffer((VkDeviceSize)2048 * 2048 * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
     swReadBuf = g.createBuffer((VkDeviceSize)SWASH_NX * SWASH_NZ * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    {
+        const VkDeviceSize stageBytes = (VkDeviceSize)SWASH_NX * (VkDeviceSize)SWASH_NZ * 16ull;
+        for(int k=0;k<5;k++) coastStage[k] = g.createBuffer(stageBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    }
     footprintCpu.assign((size_t)2048 * 2048 * 4, 0);
     if(footprintStaging.mapped) memset(footprintStaging.mapped, 0, (size_t)2048 * 2048 * 4);
     // 3D tileable cloud shape/detail volume (64^3 RGBA8): R=base fbm, G=mid fbm/billow,
@@ -799,10 +767,6 @@ void Renderer::createDescriptorSets(){
     dsetBloomH = alloc(bloomLayout);
     dsetBloomV = alloc(bloomLayout);
     dsetPost = alloc(postLayout);
-    dsetSwash[0] = alloc(swashLayout);
-    dsetSwash[1] = alloc(swashLayout);
-    dsetShore[0] = alloc(shoreLayout);
-    dsetShore[1] = alloc(shoreLayout);
 }
 
 void Renderer::writeDescriptors(){
@@ -866,79 +830,32 @@ void Renderer::writeDescriptors(){
     writeSampler(g, dsetPost, 7, sampNoise);
     writeImg(g, dsetPost, 8, skyLut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    writeSwashDescriptors();
 }
 
-// Swash compute descriptor sets: two parity sets cover both ping-pong directions.
-// dsetSwash[p] reads swashTex[p]/bedTex[p] and writes swashTex[1-p]/bedTex[1-p].
-void Renderer::writeSwashDescriptors(){
-    auto& g = *gpu;
-    for(int p=0;p<2;p++){
-        VkDescriptorSet ds = dsetSwash[p];
-        writeUbo(g, ds, 0, uboSwash, sizeof(SwashUB), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
-        writeImg(g, ds, 1, heightTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 2, swashTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 3, bedTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 4, swashTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-        writeImg(g, ds, 5, bedTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-        writeImg(g, ds, 6, swashElevTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 7, matTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeUbo(g, ds, 8, waveUbo, sizeof(WaveUboData));
-        writeImg(g, ds, 9, foamTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 10, foamAuxTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 11, foamTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-        writeImg(g, ds, 12, foamAuxTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-        writeUbo(g, ds, 13, uboFoam, sizeof(FoamUB), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-        writeImg(g, ds, 14, shoreTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 15, footprintImg.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
-    writeShoreDescriptors();
-}
-
-// Canonical shore_step descriptor sets: for solver parity p, shore_step reads the newly
-// written state/bed[1-p] and previous shoreTex[p], writing bed[1-p].g in place + shoreTex[1-p].
-void Renderer::writeShoreDescriptors(){
-    auto& g = *gpu;
-    for(int p=0;p<2;p++){
-        VkDescriptorSet ds = dsetShore[p];
-        writeUbo(g, ds, 0, uboShore, sizeof(ShoreUB), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
-        writeImg(g, ds, 1, swashTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-        writeImg(g, ds, 2, bedTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-        writeImg(g, ds, 3, swashElevTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 4, matTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 5, footprintImg.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 6, shoreTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 7, shoreTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-    }
-}
-
-// Rebinds the current parity foam population textures at scene bindings 25/26 (and the
-// reserved ocean foam placeholder at 27). Ping-pong means these must be refreshed each frame
-// whenever swashCur flips, exactly like swashTex/bedTex at bindings 8/9.
+// Active coast state is uploaded from engine-owned CPU snapshots into parity 0 textures.
 void Renderer::writeFoamSceneDescriptors(){
     if(!gpu) return;
     auto& g = *gpu;
     auto upd=[&](VkDescriptorSet ds){
-        writeImg(g, ds, 25, foamTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 26, foamAuxTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, ds, 25, foamTex[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, ds, 26, foamAuxTex[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 27, dummy16.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
     upd(dsetShadow); upd(dsetReflect); upd(dsetMain);
 }
 
-// Scene sets bind the current (read-only) swash state/bed images at bindings 8 and 9.
 void Renderer::writeSceneSwashDescriptors(){
     if(!gpu) return;
     auto& g = *gpu;
     auto upd=[&](VkDescriptorSet ds){
-        writeImg(g, ds, 8, swashTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 9, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 15, shoreTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, ds, 8, swashTex[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, ds, 9, bedTex[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, ds, 15, shoreTex[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
     upd(dsetShadow); upd(dsetReflect); upd(dsetMain);
     writeFoamSceneDescriptors();
-    writeImg(g, dsetSim, 4, swashTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    writeImg(g, dsetSim, 5, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetSim, 4, swashTex[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetSim, 5, bedTex[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 void Renderer::createPipelines(){
@@ -954,13 +871,9 @@ void Renderer::createPipelines(){
     VkShaderModule sPartVS = mod(SPV_particles_vs, SPV_particles_vs_size), sPartFS = mod(SPV_particles_fs, SPV_particles_fs_size);
     VkShaderModule sBloomPre = mod(SPV_bloom_pre, SPV_bloom_pre_size), sBloomH = mod(SPV_bloom_h, SPV_bloom_h_size), sBloomV = mod(SPV_bloom_v, SPV_bloom_v_size);
     VkShaderModule sPostVS = mod(SPV_post_vs, SPV_post_vs_size), sPostFS = mod(SPV_post_fs, SPV_post_fs_size);
-    VkShaderModule sSwash = mod(SPV_swash_sim, SPV_swash_sim_size);
-    VkShaderModule sShore = mod(SPV_shore_step, SPV_shore_step_size);
 
     pipeSkyGen = g.makeCompute(skyGenPipeLayout, sSkyGen, "sky_gen_main");
     pipeSim = g.makeCompute(simPipeLayout, sPartSim, "particles_sim_main");
-    pipeSwash = g.makeCompute(swashPipeLayout, sSwash, "swash_step_main");
-    pipeShore = g.makeCompute(shorePipeLayout, sShore, "shore_step_main");
     pipeBloomPre = g.makeCompute(bloomPipeLayout, sBloomPre, "bloom_pre_main");
     pipeBloomH = g.makeCompute(bloomPipeLayout, sBloomH, "bloom_h_main");
     pipeBloomV = g.makeCompute(bloomPipeLayout, sBloomV, "bloom_v_main");
@@ -988,7 +901,7 @@ void Renderer::createPipelines(){
     pipePost = g.makeGraphics(ldrRP, postPipeLayout, sPostVS, "post_vs_main", sPostFS, "post_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
 
-    for(auto m:{sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sSwash,sShore})
+    for(auto m:{sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS})
         if(m) vkDestroyShaderModule(g.device, m, nullptr);
 }
 
@@ -1256,9 +1169,7 @@ void Renderer::refreshWaveField(){
 }
 
 void Renderer::writeWaveUbo(){
-    if(!gpu || !waveUbo.handle) return;
     refreshWaveField();
-    gpu->writeBuffer(waveUbo, &waveData, sizeof(waveData));
 }
 
 float Renderer::evalWaveHeightCpu(float x, float z, float t, float depth) const {
@@ -1830,104 +1741,87 @@ bool Renderer::saveReflDebugPng(const std::string& path){
 }
 
 
-// ---------------------------------------------------------------- swash simulation
-void Renderer::uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed,
-                                   const std::vector<float>& foam, const std::vector<float>& foamAux){
+// ---------------------------------------------------------------- coast physics (new engine snapshots)
+void Renderer::fillCoastStaging(){
+    if(!coast || !gpu) return;
+    auto& sim = coast->sim;
+    const size_t n = (size_t)SWASH_NX * (size_t)SWASH_NZ;
+    if(n == 0 || !coastStage[0].mapped) return;
+    float* st = (float*)coastStage[0].mapped;
+    float* bd = (float*)coastStage[1].mapped;
+    float* fm = (float*)coastStage[2].mapped;
+    float* fa = (float*)coastStage[3].mapped;
+    float* sh = (float*)coastStage[4].mapped;
+    const auto& g = *sim.grid;
+    for(size_t k=0;k<n;k++){
+        st[k*4+0] = (float)g.h[k];
+        st[k*4+1] = (float)g.qx[k];
+        st[k*4+2] = (float)g.qy[k];
+        st[k*4+3] = (float)g.foam[k];
+        bd[k*4+0] = (float)sim.wetness[k];
+        bd[k*4+1] = (float)sim.sediment[k];
+        bd[k*4+2] = (float)sim.stranded[k];
+        bd[k*4+3] = (float)sim.tke[k];
+        fm[k*4+0] = (float)g.Ft[k];
+        fm[k*4+1] = (float)g.Fr[k];
+        fm[k*4+2] = (float)g.Gb[k];
+        fm[k*4+3] = (float)g.Nb[k];
+        fa[k*4+0] = (float)sim.foamDx[k];
+        fa[k*4+1] = (float)sim.foamDz[k];
+        fa[k*4+2] = (float)g.Ns[k];
+        fa[k*4+3] = (float)g.foamAge[k];
+        sh[k*4+0] = (float)sim.wetness[k];
+        sh[k*4+1] = (float)(g.bed[k] - sim.baseElev[k]);
+        sh[k*4+2] = (float)sim.compaction[k];
+        sh[k*4+3] = (float)sim.armour[k];
+    }
+    auto& vk = *gpu;
+    for(int i=0;i<5;i++) vmaFlushAllocation(vk.allocator, coastStage[i].alloc, 0, VK_WHOLE_SIZE);
+}
+
+void Renderer::recordCoastUpload(VkCommandBuffer cmd){
+    if(!gpu) return;
     auto& g = *gpu;
-    const size_t bytes = (size_t)SWASH_NX * (size_t)SWASH_NZ * 4 * sizeof(float);
-    Buf stState = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    Buf stBed   = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    Buf stFoam  = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    Buf stAux   = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    Buf stZero  = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    memcpy(stState.mapped, state.data(), bytes);
-    memcpy(stBed.mapped, bed.data(), bytes);
-    memcpy(stFoam.mapped, foam.data(), bytes);
-    memcpy(stAux.mapped, foamAux.data(), bytes);
-    if(stZero.mapped) memset(stZero.mapped, 0, bytes);
-    g.immediateSubmit([&](VkCommandBuffer cmd){
-        auto upload = [&](Img& im, const Buf& b){
-            g.transition(cmd, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
-            VkBufferImageCopy c{}; c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
-            c.imageExtent={(uint32_t)SWASH_NX,(uint32_t)SWASH_NZ,1};
-            vkCmdCopyBufferToImage(cmd, b.handle, im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-            g.transition(cmd, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        };
-        upload(swashTex[0], stState);
-        upload(bedTex[0], stBed);
-        upload(foamTex[0], stFoam);
-        upload(foamAuxTex[0], stAux);
-        // parity-1 targets are zero-initialised and start in SHADER_READ_ONLY layout
-        upload(swashTex[1], stZero);
-        upload(bedTex[1], stZero);
-        upload(foamTex[1], stZero);
-        upload(foamAuxTex[1], stZero);
-    });
-    g.destroyBuffer(stState);
-    g.destroyBuffer(stBed);
-    g.destroyBuffer(stFoam);
-    g.destroyBuffer(stAux);
-    g.destroyBuffer(stZero);
+    Img* imgs[5] = { &swashTex[0], &bedTex[0], &foamTex[0], &foamAuxTex[0], &shoreTex[0] };
+    for(int i=0;i<5;i++){
+        Img& im = *imgs[i];
+        g.transition(cmd, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy c{};
+        c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+        c.imageExtent={(uint32_t)SWASH_NX,(uint32_t)SWASH_NZ,1};
+        vkCmdCopyBufferToImage(cmd, coastStage[i].handle, im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        g.transition(cmd, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }
+}
+
+void Renderer::uploadCoastSnapshotImmediate(){
+    if(!gpu) return;
+    fillCoastStaging();
+    auto& g = *gpu;
+    g.immediateSubmit([&](VkCommandBuffer cmd){ recordCoastUpload(cmd); });
 }
 
 void Renderer::initSwash(const std::string& mode, float seaLevel){
     if(!gpu || !world) return;
     refreshWaveField();
-    writeWaveUbo();
     SwashInitMode m = SwashInitMode::Beach;
-    bool ok = parseSwashInitMode(mode, m);
-    if(!ok){
+    if(!parseSwashInitMode(mode, m)){
         fprintf(stderr,"[sim] unknown --sim-init '%s', falling back to beach\n", mode.c_str());
         m = SwashInitMode::Beach;
     }
     swashInitMode = m;
-    SwashParams sp = readSwashParams();
+    coast = std::make_unique<CoastWorldSim>();
+    if(!coast->init(*world, mode, seaLevel, (double)Params::I().get("shore.capillary", 0.2))) return;
+    if(m == SwashInitMode::Beach) coast->applyInitialWaveField(waveData.f);
     const size_t n = (size_t)SWASH_NX * (size_t)SWASH_NZ;
-    std::vector<float> elev(n);
-    for(int j=0;j<SWASH_NZ;j++){
-        float z = SWASH_Z0 + ((float)j + 0.5f) * SWASH_CELL;
-        for(int i=0;i<SWASH_NX;i++){
-            float x = SWASH_X0 + ((float)i + 0.5f) * SWASH_CELL;
-            float e = world->heightAt(x, z);
-            // Canonical rock obstacle: vertical top of the same fracture-clipped solid SDF that
-            // generates the visual mesh (no separate ellipsoid approximation).
-            float rockTop = world->rockTopAt(x, z);
-            if(rockTop > e) e = rockTop;
-            elev[(size_t)j * SWASH_NX + i] = e;
-        }
-    }
-    std::vector<float> state, bed;
-    float hExtra = std::fabs(sp.inflowMean) + std::fabs(sp.inflowAmp) + std::fabs(sp.inflowAmp2) + 0.5f;
-    // Initial hydrostatic column MUST be built on the same obstacle-baked bed the solver sees,
-    // otherwise water sits above raised rock cells and collapses into spurious velocities.
-    SwashInitResult r = buildSwashInitialState(*world, m, seaLevel, sp.inflowMean, hExtra, state, bed, &elev);
-    // w3 foam population initial state: zeros by default; optional uniform wet-cell injection
-    // via swash.foam.initFt/initFr/initGb for validation tests.
-    std::vector<float> foam(n * 4, 0.0f), foamAux(n * 4, 0.0f);
-    {
-        float iFt = std::max(0.0f, sp.foamInitFt);
-        float iFr = std::max(0.0f, sp.foamInitFr);
-        float iGb = std::max(0.0f, sp.foamInitGb);
-        if(iFt > 0.0f || iFr > 0.0f || iGb > 0.0f){
-            float aSub = std::max(1e-5f, sp.foamInitAb);
-            float aSurf = std::max(2e-5f, sp.foamInitAs);
-            const float fourPi3 = 4.18879020478639f;
-            float nb = (iGb > 0.0f) ? iGb / (fourPi3 * aSub * aSub * aSub) : 0.0f;
-            float ns = ((iFt + iFr) > 0.0f) ? (iFt + iFr) / (fourPi3 * aSurf * aSurf * aSurf) : 0.0f;
-            float wetThresh = std::max(sp.minDepth, 1e-3f);
-            for(size_t k = 0; k < n; ++k){
-                if(state[k * 4 + 0] > wetThresh){
-                    foam[k * 4 + 0] = iFt; foam[k * 4 + 1] = iFr;
-                    foam[k * 4 + 2] = iGb; foam[k * 4 + 3] = nb;
-                    foamAux[k * 4 + 0] = 0.0f; foamAux[k * 4 + 1] = 0.0f;
-                    foamAux[k * 4 + 2] = ns; foamAux[k * 4 + 3] = std::max(0.0f, sp.foamInitAge);
-                }
-            }
-        }
-    }
-    uploadSwashTextures(state, bed, foam, foamAux);
     {
         auto& g = *gpu;
+        std::vector<float> elev(n);
+        for(size_t k=0;k<n;k++) elev[k] = (float)coast->sim.baseElev[k];
         Buf stg = g.createBuffer((VkDeviceSize)n * sizeof(float), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
         if(stg.mapped) memcpy(stg.mapped, elev.data(), n * sizeof(float));
         g.immediateSubmit([&](VkCommandBuffer cmd){
@@ -1936,49 +1830,21 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
             c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             c.imageExtent = {(uint32_t)SWASH_NX, (uint32_t)SWASH_NZ, 1};
             vkCmdCopyBufferToImage(cmd, stg.handle, swashElevTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-            g.transition(cmd, swashElevTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+            g.transition(cmd, swashElevTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
         });
         g.destroyBuffer(stg);
     }
-    // Initialize canonical shoreTex[0] from the initial bed wetness + material armouring baseline.
-    {
-        auto& g = *gpu;
-        std::vector<float> sh((size_t)n * 4u);
-        for(size_t k = 0; k < n; k++){
-            float wet = clampf(bed[k*4+0], 0.0f, 1.0f);
-            float armour = 0.0f;
-            if(!world->matTex.empty()){
-                uint8_t flags = world->matTex[k*4u + 1u];
-                if(flags & MF_ROCK) armour = 1.0f;
-                else if(flags & MF_GRAVEL) armour = 0.35f;
-            }
-            sh[k*4+0] = wet;
-            sh[k*4+1] = 0.0f;
-            sh[k*4+2] = 0.0f;
-            sh[k*4+3] = armour;
-        }
-        Buf stShore = g.createBuffer((VkDeviceSize)n * 16ull, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-        if(stShore.mapped) memcpy(stShore.mapped, sh.data(), (size_t)n * 16ull);
-        g.immediateSubmit([&](VkCommandBuffer cmd){
-            g.transition(cmd, shoreTex[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
-            VkBufferImageCopy c{}; c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            c.imageExtent = {(uint32_t)SHORE_NX, (uint32_t)SHORE_NZ, 1};
-            vkCmdCopyBufferToImage(cmd, stShore.handle, shoreTex[0].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-            g.transition(cmd, shoreTex[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-            g.transition(cmd, shoreTex[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, VK_ACCESS_SHADER_READ_BIT);
-        });
-        g.destroyBuffer(stShore);
-    }
+    uploadCoastSnapshotImmediate();
     swashCur = 0;
-    simInitVolume = r.volumeM3;
-    simMinBed = r.minBed;
+    simInitVolume = coast->initialVolume;
+    simMinBed = coast->initialMinBed;
     simFrame = 0;
     swashInited = true;
     swashSubstepWarned = 0;
     writeSceneSwashDescriptors();
-    fprintf(stderr,"[sim] init mode=%s grid=%dx%d cell=%.2f seaLevel=%.3f volume_m3=%.5f min_bed=%.3f max_bed=%.3f max_depth=%.3f hBound=%.2f wet_cells=%d\n",
-            swashInitModeName(m), SWASH_NX, SWASH_NZ, SWASH_CELL, seaLevel, r.volumeM3,
-            r.minBed, r.maxBed, r.maxDepth, r.hBound, r.wetCells);
+    fprintf(stderr,"[sim] init mode=%s grid=%dx%d cell=%.3f seaLevel=%.3f volume_m3=%.5f min_bed=%.3f max_bed=%.3f max_depth=%.3f wet_cells=%d engine=PhysicsEngine/CoastalSim\n",
+            swashInitModeName(m), SWASH_NX, SWASH_NZ, SWASH_CELL, seaLevel, simInitVolume,
+            simMinBed, coast->initialMaxBed, coast->initialMaxDepth, coast->initialWetCells);
 }
 
 int Renderer::swashSubstepsFor(float dt){
@@ -1986,147 +1852,57 @@ int Renderer::swashSubstepsFor(float dt){
     auto& P = Params::I();
     if(P.get("swash.enabled", 1.0) < 0.5) return 0;
     if(!swashInited) initSwash("beach", (float)P.get("ocean.tide", 0.0));
-    if(!(dt > 0.0f)) return 0;
-    SwashParams sp = readSwashParams();
-    int requested = std::max(1, (int)std::lround(sp.substeps));
-    float hBound = std::max(1.0f, sp.seaLevel + std::fabs(sp.inflowMean) + std::fabs(sp.inflowAmp) + std::fabs(sp.inflowAmp2)
-                                 - (float)simMinBed + 0.5f);
-    // CFL bound uses the plausible advective speed, not the solver's safety velocity clamp
-    // (using maxSpeed=20 m/s forced 4-8 sync-submitted substeps per frame and created a
-    //  fps->dt->substeps feedback spiral).
-    float vAdvect = sp.maxSpeed; // stable 4-substep CFL bound (3 substeps shows grid noise)
-    int nsub = swashSubstepCount(dt, requested, sp.gravity, vAdvect, hBound, SWASH_CELL);
-    if(nsub >= SWASH_SUB_MAX && !swashSubstepWarned){
-        fprintf(stderr,"[sim] warning: CFL substep count capped at %d (frameDt=%.4f hBound=%.2f gravity=%.2f vAdvect=%.2f)", SWASH_SUB_MAX, dt, hBound, sp.gravity, vAdvect);
-        fputc(10, stderr);
-        swashSubstepWarned = 1;
-    }
-    return nsub;
+    if(!(dt > 0.0f) || !coast) return 0;
+    return 1;
 }
 
 void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, int nsub){
-    if(!gpu || !world || nsub <= 0) return;
-    nsub = std::min(nsub, SWASH_SUB_MAX);
-    auto& g = *gpu;
-    SwashParams sp = readSwashParams();
+    if(!gpu || !world || !coast || nsub <= 0) return;
+    auto& P = Params::I();
+    if(P.get("swash.enabled", 1.0) < 0.5) return;
+    const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
+    coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse);
+    fillCoastStaging();
+    recordCoastUpload(cmd);
+    ++simFrame;
     {
-        FoamUB fub;
-        fillFoamUB(fub, sp);
-        g.writeBuffer(uboFoam, &fub, sizeof(fub), 0);
-    }
-    float dtSub = dt / (float)nsub;
-    bool canonical = sp.canonical > 0.5f;
-    int cur = swashCur;
-    for(int s=0; s<nsub; ++s){
-        SwashUB ub;
-        fillSwashUB(ub, sp, s, simFrame, (float)(time + (s + 1) * (double)dtSub), dtSub);
-        bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
-        ub.u[10][0] = playerFeet.x; ub.u[10][1] = playerFeet.z; ub.u[10][2] = 0.36f; ub.u[10][3] = wading ? 1.0f : 0.0f;
-        ub.u[11][0] = playerVel.x; ub.u[11][1] = playerVel.z; ub.u[11][2] = playerFootImpulse; ub.u[11][3] = 0.0f;
-        g.writeBuffer(uboSwash, &ub, sizeof(ub), (size_t)s * (size_t)swashUboStride);
-        if(canonical){
-            ShoreUB sh{};
-            memset(&sh, 0, sizeof(sh));
-            sh.u[0][0]=(float)SWASH_NX; sh.u[0][1]=(float)SWASH_NZ; sh.u[0][2]=(float)s; sh.u[0][3]=1.0f;
-            sh.u[1][0]=SWASH_X0; sh.u[1][1]=SWASH_Z0; sh.u[1][2]=SWASH_CELL; sh.u[1][3]=dtSub;
-            sh.u[2][0]=(float)(time + (s + 1) * (double)dtSub); sh.u[2][1]=sp.seaLevel; sh.u[2][2]=sp.gravity; sh.u[2][3]=sp.friction;
-            sh.u[3][0]=sp.capillary; sh.u[3][1]=sp.exnerErode; sh.u[3][2]=sp.exnerDeposit; sh.u[3][3]=sp.rhoBulk;
-            sh.u[4][0]=sp.mobileDepth; sh.u[4][1]=sp.armourRate; sh.u[4][2]=sp.compactRate; sh.u[4][3]=sp.maxDz;
-            sh.u[5][0]=sp.windSpeed; sh.u[5][1]=sp.windAngle; sh.u[5][2]=sp.windDrag; sh.u[5][3]=1.0f;
-            sh.u[6][0]=sp.sedimentErode; sh.u[6][1]=sp.sedimentDeposit; sh.u[6][2]=sp.shoreShieldsCrit; sh.u[6][3]=sp.settling;
-            sh.u[7][0]=sp.dryTau;
-            g.writeBuffer(uboShore, &sh, sizeof(sh), (size_t)s * (size_t)swashUboStride);
+        const auto& sim = coast->sim;
+        const auto& grid = *sim.grid;
+        const size_t n = (size_t)SWASH_NX * (size_t)SWASH_NZ;
+        double sumSpd = 0.0, sumF = 0.0;
+        float maxSpd = 0.0f;
+        size_t wet = 0;
+        for(size_t k=0;k<n;k++){
+            const float h = (float)grid.h[k];
+            if(!(h > 0.01f) || !std::isfinite(h)) continue;
+            const float spd = (float)std::hypot(grid.qx[k], grid.qy[k]) / h;
+            if(!std::isfinite(spd)) continue;
+            maxSpd = std::max(maxSpd, spd);
+            sumSpd += spd;
+            sumF += std::min(std::max((float)grid.foam[k], 0.0f), 1.0f);
+            ++wet;
         }
-        int nxt = 1 - cur;
-        if(swashTex[cur].layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-            g.transition(cmd, swashTex[cur], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        if(bedTex[cur].layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-            g.transition(cmd, bedTex[cur], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        if(canonical && shoreTex[cur].layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-            g.transition(cmd, shoreTex[cur], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        if(foamTex[cur].layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-            g.transition(cmd, foamTex[cur], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        if(foamAuxTex[cur].layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-            g.transition(cmd, foamAuxTex[cur], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        // output images become writable storage images; layout transition creates the WAR barrier
-        g.transition(cmd, swashTex[nxt], VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-        g.transition(cmd, bedTex[nxt], VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-        if(canonical)
-            g.transition(cmd, shoreTex[nxt], VK_IMAGE_LAYOUT_GENERAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-        g.transition(cmd, foamTex[nxt], VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-        g.transition(cmd, foamAuxTex[nxt], VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
-        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeSwash);
-        uint32_t dyn = (uint32_t)s * swashUboStride;
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, swashPipeLayout, 0, 1, &dsetSwash[cur], 1, &dyn);
-        vkCmdDispatch(cmd, (SWASH_NX + 7) / 8, (SWASH_NZ + 7) / 8, 1);
-        if(canonical){
-            // canonical shore state + conservative Exner exchange right after the solver substep
-            VkMemoryBarrier mb2{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
-            mb2.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            mb2.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb2, 0, nullptr, 0, nullptr);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeShore);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, shorePipeLayout, 0, 1, &dsetShore[cur], 1, &dyn);
-            vkCmdDispatch(cmd, (SHORE_NX + 7) / 8, (SHORE_NZ + 7) / 8, 1);
+        if(wet > 0){
+            swAudio.shoreFlow = (float)(sumSpd / (double)wet);
+            const float foamMean = (float)(sumF / (double)wet);
+            swAudio.foam = clampf(foamMean * 28.0f + swAudio.shoreFlow * 0.10f, 0.0f, 1.0f);
+            const float spdBound = std::min(maxSpd, 3.0f);
+            swAudio.waveEnergy = clampf(0.18f + 0.22f * std::min(swAudio.shoreFlow, 4.0f) + 0.20f * spdBound + 0.65f * swAudio.foam, 0.05f, 1.6f);
+            swAudio.valid = true;
         }
-        g.transition(cmd, swashTex[nxt], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        g.transition(cmd, bedTex[nxt], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        if(canonical)
-            g.transition(cmd, shoreTex[nxt], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                         VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        g.transition(cmd, foamTex[nxt], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        g.transition(cmd, foamAuxTex[nxt], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-        cur = nxt;
-        simFrame++;
     }
-    swashCur = cur;
 }
 
 void Renderer::stepSwash(double time, float dt){
+    // Deterministic warmup/headless stepping: advance engine-owned physics without GPU texture
+    // uploads. The next rendered frame uploads the latest immutable snapshot to the scene textures.
     if(!gpu || !world) return;
     refreshWaveField();
-    writeWaveUbo();
     int nsub = swashSubstepsFor(dt);
-    if(nsub <= 0) return;
-    auto& g = *gpu;
-    VkCommandBuffer cmd = g.beginCmd();
-    recordSwashCompute(cmd, time, dt, nsub);
-    writeSceneSwashDescriptors();
-    g.submitCmd(cmd, true);
+    if(nsub <= 0 || !coast) return;
+    const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
+    coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse);
+    ++simFrame;
 }
 
 bool Renderer::dumpSim(const std::string& prefix){
@@ -2151,7 +1927,6 @@ bool Renderer::dumpSim(const std::string& prefix){
     const float* B = (const float*)stB.mapped;
     const float* SH = (const float*)stSh.mapped;
     const double A = swashCellArea();
-    const SwashParams dumpSp = readSwashParams();
     double vol = 0.0, foamMass = 0.0, strandedMass = 0.0, sedimentMass = 0.0;
     float maxSpeed = 0.0f;
     int wetCells = 0;

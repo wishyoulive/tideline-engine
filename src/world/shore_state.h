@@ -60,8 +60,11 @@ static_assert(sizeof(WorldData) == 36864, "WorldData layout must match shaders/s
 struct ShoreUB { float u[8][4]; };
 static_assert(sizeof(ShoreUB) == 128, "ShoreUB must be 128 bytes");
 
-static constexpr int SHORE_NX = 1024;
-static constexpr int SHORE_NZ = 640;
+static constexpr int SHORE_NX = 384;
+static constexpr int SHORE_NZ = 240;
+static constexpr float SHORE_X0 = -128.0f;
+static constexpr float SHORE_Z0 = -72.0f;
+static constexpr float SHORE_CELL = 0.6666667f;
 
 enum MaterialId : int {
     MAT_SAND = 0,

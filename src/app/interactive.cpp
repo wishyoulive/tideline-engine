@@ -293,6 +293,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         }
     }
     double tSim = world.presets[(size_t)presetIdx - 1].time - 3.0 + opt.warmup / 30.0 + 0.016;
+    windowSetTitle(win, "Tideline Engine — new physics engine");
+    consoleAppend(console, "physics: PhysicsEngine/CoastalSim (384x240, engine-owned) drives live scene snapshots", consoleCols(ui));
 
     // Procedural audio pillar: math-synthesized runtime sound fed by wind/camera/swash stats.
     AudioEngine audio;

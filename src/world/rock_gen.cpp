@@ -420,9 +420,9 @@ void buildMaterialTexture(const World& w, std::vector<uint8_t>& out){
         px[3] = (uint8_t)std::lround(nMul / 2.5f * 255.0f);
     };
     for(int j = 0; j < SHORE_NZ; j++){
-        float z = -72.0f + ((float)j + 0.5f) * 0.25f;
+        float z = SHORE_Z0 + ((float)j + 0.5f) * SHORE_CELL;
         for(int i = 0; i < SHORE_NX; i++){
-            float x = -128.0f + ((float)i + 0.5f) * 0.25f;
+            float x = SHORE_X0 + ((float)i + 0.5f) * SHORE_CELL;
             uint8_t* px = &out[((size_t)j * SHORE_NX + i) * 4];
             float h = w.heightAt(x, z);
             int rockIdx = -1;

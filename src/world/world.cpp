@@ -164,8 +164,8 @@ void World::cameraBasis(float yawDeg, float pitchDeg, V3& fwd, V3& right, V3& up
 
 int World::materialIndexAt(float x, float z) const {
     if(matTex.empty()) return MAT_SAND;
-    const float cell = 0.25f;
-    const float x0 = -128.0f, z0 = -72.0f;
+    const float cell = SHORE_CELL;
+    const float x0 = SHORE_X0, z0 = SHORE_Z0;
     float fx = (x - x0) / cell - 0.5f;
     float fz = (z - z0) / cell - 0.5f;
     if(fx < -0.5f || fx > SHORE_NX - 0.5f || fz < -0.5f || fz > SHORE_NZ - 0.5f){
