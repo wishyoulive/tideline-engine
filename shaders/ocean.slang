@@ -240,7 +240,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     // ---- foam: population optics blended across the 18 m sim-domain band, or legacy lattice
     float popOn = u.p7.w;
     float slopeMag = length(grad);
-    float steepBreak = smoothstep(0.055, 0.22, slopeMag) * smoothstep(0.015, 0.25, wdepth);
+    float steepBreak = smoothstep(0.020, 0.095, slopeMag) * smoothstep(0.015, 0.25, wdepth);
     float breakSignal = saturate(max(steepBreak, foamBreak));
     float bubbleLace = 0.0;
     float whiteCap = 0.0;

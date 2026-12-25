@@ -180,18 +180,25 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
     // Thin edges break into bubble rafts and lace; dense cores stay coherent.
     float thinT = saturate(1.0 - A_t * 1.35);
     float thinR = saturate(1.0 - A_r * 1.35);
+    float porous = smoothstep(0.24, 0.62, n_fine * 0.52 + n_fil * 0.48);
     c_t *= lerp(1.0, smoothstep(0.18, 0.62, n_torn * 0.55 + n_fil * 0.45), thinT * 0.75);
     c_r *= lerp(1.0, smoothstep(0.20, 0.66, n_fine * 0.5 + n_fil * 0.5), thinR * 0.8);
+    // Porous bubbly perforation even inside thick whitewater: breaks smooth blobs into foam cells.
+    c_t *= 0.52 + 0.48 * porous;
+    c_r *= 0.55 + 0.45 * porous;
     float covT = saturate(c_t * A_t);
     float covR = saturate(c_r * A_r);
 
     // Discrete bubble field (two parallax scales) for real bubble-scale structure:
     // tiny discs, bright specular caps, dark meniscus rims, hydrated film between them.
     float aS = clamp(fs.a_s, 1.2e-4, 4.0e-3);
-    float bScale = 1.0 / max(4.5 * aS, 0.0018);
+    // Visible bubble/floc clusters (centimetre scale) plus finer micro-bubble layer.
+    float bScale = 1.0 / max(0.035, 18.0 * aS);
+    float bScaleFine = 1.0 / max(0.014, 10.0 * aS);
     float bubbleMask = 0.0, bubbleRim = 0.0, bubbleGlint = 0.0;
     for (int layer = 0; layer < 2; ++layer) {
-        float2 bp = X.xz * bScale * (layer == 0 ? 1.0 : 1.73) + float2(float(layer) * 13.7, float(layer) * 7.1);
+        float scaleL = (layer == 0) ? bScale : bScaleFine;
+        float2 bp = X.xz * scaleL + float2(float(layer) * 13.7, float(layer) * 7.1);
         float2 bf = bp - floor(bp) - 0.5;
         int2 bc = int2(floor(bp));
         float h = hash21(float2(bc), uint(131u + layer));
@@ -201,7 +208,8 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
                             hash21(float2(bc) + float2(23.0, 5.0), 139u)) * 0.28;
         float d = length(bf - off);
         float present = step(0.54 - 0.22 * (covT + covR), h);
-        float aa = 1.0 - saturate((pixFoot * bScale * 4.5) - 0.6);
+        float aa = 1.0 - saturate((pixFoot * scaleL * 3.5) - 0.55);
+        aa = max(aa, 0.25 * (1.0 - farAA));
         float disc = smoothstep(br, br * 0.68, d) * present * aa;
         float rim = smoothstep(br * 1.12, br * 0.94, d) * smoothstep(br * 0.78, br * 0.92, d) * present * aa;
         bubbleMask += disc * (layer == 0 ? 1.0 : 0.62);
@@ -242,8 +250,11 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
     float sunVis = lerp(0.50, 1.0, saturate(sh));
     float skyLum = dot(skyAmb, float3(0.2126, 0.7152, 0.0722));
     float3 ambient = lerp(skyAmb, float3(skyLum), 0.72) * float3(0.96, 0.99, 1.04);
-    float3 foamLight = sunRad * ndl * sunVis * 0.92 + ambient * 1.35 + float3(0.025, 0.027, 0.030);
+    float3 foamLight = sunRad * ndl * sunVis * 1.10 + ambient * 1.05 + float3(0.030, 0.032, 0.035);
     float3 Rlit = R * foamLight;
+    float core = smoothstep(0.45, 0.98, covT + covR) * saturate(A_t * 1.15);
+    float3 whiteLit = sunRad * (ndl * 0.85 + 0.22) * sunVis * 1.15 + ambient * 1.25 + float3(0.045, 0.047, 0.050);
+    Rlit = lerp(Rlit, whiteLit, 0.48 * core);
 
     // Thin edges glow warm from transmitted light; dense cores are bright neutral whitewater.
     float sss = pow(saturate(dot(-V, L) * 0.5 + 0.5), 2.0) * exp(-1.4 * d_tot / max(0.55 * a_m + 0.010, 0.01));
@@ -330,10 +341,12 @@ FoamSample oceanWhitecapSample(float2 p, float t, float swell, float foamParam,
     whiteCapOut = 0.0;
     float U10 = max(windSpeed, 0.0);
     float W = 3.84e-6 * pow(U10, 3.41) * smoothstep(3.0, 5.0, U10);
-    if (W <= 1e-7 || swell <= 0.01 || depthGate <= 1e-4) return f;
+    float brk = saturate(breakSignal);
+    if (swell <= 0.01 || depthGate <= 1e-4 || (W <= 1e-7 && brk <= 0.005)) return f;
     float fscale = 0.6 + 0.4 * saturate(foamParam / 0.85);
-    whiteCapOut = saturate(W * depthGate * fscale);
-    float patchFrac = saturate(W * depthGate * fscale * 1.28);
+    // Far-field whitecaps: wind whitecap probability AND local steepness/breaking crest bands.
+    whiteCapOut = saturate(max(W * depthGate * fscale, brk * depthGate * 0.85));
+    float patchFrac = saturate(max(W * depthGate * fscale * 1.28, brk * depthGate * 0.55));
     if (patchFrac <= 1e-5) return f;
 
     // TODO(w1): dominant component from WaveField/JONSWAP comps. In the current analytic
@@ -370,9 +383,8 @@ FoamSample oceanWhitecapSample(float2 p, float t, float swell, float foamParam,
     if (patch <= 1e-4) return f;
     float detail = 0.70 + 0.45 * foamNoise3D(Xg / 3.2, 773u);
     detail = lerp(detail, 0.925, saturate(pixFoot / 0.8));
-    float amp = 0.90 + 0.10 * saturate(breakSignal);
-
-    float Ft = 0.015 * patch * amp * depthGate * fresh * detail;
+    float amp = 0.82 + 0.18 * brk;
+    float Ft = (0.010 + 0.006 * brk) * patch * amp * depthGate * fresh * detail;
     float Fr = Ft * raft * (0.7 + 0.6 * detail);
     f.Ft = saturate(Ft);
     f.Fr = saturate(Fr);
