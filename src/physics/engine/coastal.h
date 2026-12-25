@@ -146,6 +146,7 @@ public:
     int wetCells() const;
     double foamAirVolume() const;
     double initialVolume = 0.0;
+    uint64_t stabilityClamps = 0;
 
 private:
     std::unique_ptr<CoastalThreadPool> pool_;

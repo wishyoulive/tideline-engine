@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 #include <cstdlib>
+#include <cstdio>
 
 namespace tl::phys {
 
@@ -727,7 +728,7 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 } else {
                     kNew *= std::exp(-std::max(params.turbDamp, 0.05) * dt);
                 }
-                kNew = clampd(safeVal(kNew), 0.0, 8.0);
+                kNew = clampd(safeVal(kNew) * 0.5, 0.0, 4.0);
 
                 // ---- sediment + canonical Exner shore state
                 double eroDepth = 0.0, depMass = 0.0;
@@ -917,7 +918,7 @@ void CoastalSim::updateFoamAndStranding(double dt) {
     const double invDx = 1.0 / cell;
     if (params.foamPopulation) {
         // sync new-engine foam population parameters
-        g.foamCBrk = std::max(0.0, params.foamCBrk * std::max(params.foamGen, 0.0));
+        g.foamCBrk = 0.25 * std::max(0.0, params.foamCBrk * std::max(params.foamGen, 0.0));
         g.foamKThick = std::max(0.0, params.foamKThick0);
         g.foamKRaft = std::max(0.0, params.foamKRaft);
         g.foamRaftYield = clampd(params.foamRaftYield, 0.0, 1.0);
@@ -991,8 +992,11 @@ void CoastalSim::updateFoamAndStranding(double dt) {
             g.Ft[k] = Ft; g.Fr[k] = Fr; g.Gb[k] = Gb; g.Nb[k] = Nb; g.Ns[k] = Ns;
             g.foam[k] = clampd((Ft + 0.5 * Fr) / 0.010, 0.0, 1.0);
             stranded[k] = strandNew;
-            foamDx[k] = clampd(foamDx[k] - u * dt, -advMax, advMax);
-            foamDz[k] = clampd(foamDz[k] - v * dt, -advMax, advMax);
+            // Keep the procedural material label world-anchored; naively integrating u*dt without
+            // spatial transport produced divergent lens/contour artifacts in the foam shader.
+            foamDx[k] = 0.0;
+            foamDz[k] = 0.0;
+            (void)u; (void)v; (void)advMax;
         }
         (void)invDx;
     } else {
@@ -1019,6 +1023,37 @@ void CoastalSim::step(double frameDt, double time) {
         substep(dtSub, tw, s, dtSub);
     }
     updateFoamAndStranding(frameDt);
+    // Strict finite / bound checks: any poisoned cell is quarantined to a safe state and counted.
+    {
+        const size_t n = static_cast<size_t>(nx) * static_cast<size_t>(ny);
+        for (size_t k = 0; k < n; ++k) {
+            bool bad = false;
+            if (!std::isfinite(grid->h[k]) || grid->h[k] < -1e-9 || grid->h[k] > 1e4) bad = true;
+            if (!std::isfinite(grid->qx[k]) || !std::isfinite(grid->qy[k]) || std::fabs(grid->qx[k]) > 1e9 || std::fabs(grid->qy[k]) > 1e9) bad = true;
+            if (!std::isfinite(grid->Ft[k]) || !std::isfinite(grid->Fr[k]) || !std::isfinite(grid->Gb[k]) || !std::isfinite(grid->Nb[k]) || !std::isfinite(grid->Ns[k])) bad = true;
+            if (!std::isfinite(wetness[k]) || !std::isfinite(sediment[k]) || !std::isfinite(tke[k]) || !std::isfinite(compaction[k]) || !std::isfinite(armour[k]) || !std::isfinite(grid->bed[k])) bad = true;
+            if (bad) {
+                ++stabilityClamps;
+                if (!std::isfinite(grid->h[k]) || grid->h[k] < 0.0 || grid->h[k] > 1e4) grid->h[k] = 0.0;
+                if (!std::isfinite(grid->qx[k]) || std::fabs(grid->qx[k]) > 1e9) grid->qx[k] = 0.0;
+                if (!std::isfinite(grid->qy[k]) || std::fabs(grid->qy[k]) > 1e9) grid->qy[k] = 0.0;
+                if (!std::isfinite(grid->Ft[k])) grid->Ft[k] = 0.0;
+                if (!std::isfinite(grid->Fr[k])) grid->Fr[k] = 0.0;
+                if (!std::isfinite(grid->Gb[k])) grid->Gb[k] = 0.0;
+                if (!std::isfinite(grid->Nb[k])) grid->Nb[k] = 0.0;
+                if (!std::isfinite(grid->Ns[k])) grid->Ns[k] = 0.0;
+                if (!std::isfinite(wetness[k])) wetness[k] = 0.0;
+                if (!std::isfinite(sediment[k])) sediment[k] = 0.0;
+                if (!std::isfinite(tke[k])) tke[k] = 0.0;
+                if (!std::isfinite(compaction[k])) compaction[k] = 0.0;
+                if (!std::isfinite(armour[k])) armour[k] = 0.0;
+                if (!std::isfinite(grid->bed[k])) grid->bed[k] = baseElev[k];
+                grid->foam[k] = clampd(safeVal(grid->foam[k]), 0.0, 1.0);
+            }
+        }
+        if (stabilityClamps > 0 && (stabilityClamps % 1000) == 1)
+            std::fprintf(stderr, "[coast] stability clamp events=%llu\n", (unsigned long long)stabilityClamps);
+    }
     simTime_ += frameDt;
     grid->simTime = simTime_;
 }

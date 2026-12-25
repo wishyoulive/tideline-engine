@@ -165,6 +165,10 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
 
     fprintf(stderr,"[dbg] createImages...\n"); fflush(stderr);
     createImages(W, H);
+    if(!swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !matTex.image){
+        fprintf(stderr,"[vk] FATAL: coast texture allocation failed\n"); return false;
+    }
+    for(int i=0;i<5;i++) if(!coastStage[i].handle){ fprintf(stderr,"[vk] FATAL: coast staging allocation failed (%d)\n", i); return false; }
     fprintf(stderr,"[dbg] createRenderPasses...\n"); fflush(stderr);
     createRenderPasses();
 
@@ -1753,27 +1757,28 @@ void Renderer::fillCoastStaging(){
     float* fa = (float*)coastStage[3].mapped;
     float* sh = (float*)coastStage[4].mapped;
     const auto& g = *sim.grid;
+    auto fin = [](double v)->float { return (std::isfinite(v) && std::fabs(v) < 1e12) ? (float)v : 0.0f; };
     for(size_t k=0;k<n;k++){
-        st[k*4+0] = (float)g.h[k];
-        st[k*4+1] = (float)g.qx[k];
-        st[k*4+2] = (float)g.qy[k];
-        st[k*4+3] = (float)g.foam[k];
-        bd[k*4+0] = (float)sim.wetness[k];
-        bd[k*4+1] = (float)sim.sediment[k];
-        bd[k*4+2] = (float)sim.stranded[k];
-        bd[k*4+3] = (float)sim.tke[k];
-        fm[k*4+0] = (float)g.Ft[k];
-        fm[k*4+1] = (float)g.Fr[k];
-        fm[k*4+2] = (float)g.Gb[k];
-        fm[k*4+3] = (float)g.Nb[k];
-        fa[k*4+0] = (float)sim.foamDx[k];
-        fa[k*4+1] = (float)sim.foamDz[k];
-        fa[k*4+2] = (float)g.Ns[k];
-        fa[k*4+3] = (float)g.foamAge[k];
-        sh[k*4+0] = (float)sim.wetness[k];
-        sh[k*4+1] = (float)(g.bed[k] - sim.baseElev[k]);
-        sh[k*4+2] = (float)sim.compaction[k];
-        sh[k*4+3] = (float)sim.armour[k];
+        st[k*4+0] = fin(g.h[k]);
+        st[k*4+1] = fin(g.qx[k]);
+        st[k*4+2] = fin(g.qy[k]);
+        st[k*4+3] = fin(g.foam[k]);
+        bd[k*4+0] = fin(sim.wetness[k]);
+        bd[k*4+1] = fin(sim.sediment[k]);
+        bd[k*4+2] = fin(sim.stranded[k]);
+        bd[k*4+3] = fin(sim.tke[k]);
+        fm[k*4+0] = fin(g.Ft[k]);
+        fm[k*4+1] = fin(g.Fr[k]);
+        fm[k*4+2] = fin(g.Gb[k]);
+        fm[k*4+3] = fin(g.Nb[k]);
+        fa[k*4+0] = fin(sim.foamDx[k]);
+        fa[k*4+1] = fin(sim.foamDz[k]);
+        fa[k*4+2] = fin(g.Ns[k]);
+        fa[k*4+3] = fin(g.foamAge[k]);
+        sh[k*4+0] = fin(sim.wetness[k]);
+        sh[k*4+1] = fin(g.bed[k] - sim.baseElev[k]);
+        sh[k*4+2] = fin(sim.compaction[k]);
+        sh[k*4+3] = fin(sim.armour[k]);
     }
     auto& vk = *gpu;
     for(int i=0;i<5;i++) vmaFlushAllocation(vk.allocator, coastStage[i].alloc, 0, VK_WHOLE_SIZE);

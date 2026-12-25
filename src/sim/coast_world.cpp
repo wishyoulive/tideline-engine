@@ -115,6 +115,10 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
             mats[k] = cm;
         }
     }
+    const size_t expectedMatBytes = (size_t)nx * (size_t)ny * 4u;
+    if (world.matTex.size() != expectedMatBytes) {
+        fprintf(stderr, "[coast] material texture size mismatch: got %zu expected %zu (using fallback material properties)\n", world.matTex.size(), expectedMatBytes);
+    }
     if (!sim.init(nx, ny, SWASH_X0, SWASH_Z0, SWASH_CELL, 9.81, elev, mats, seaLevel)) {
         fprintf(stderr, "[coast] CoastalSim init failed\n");
         return false;
