@@ -76,6 +76,12 @@ void CoastWorldSim::readParams() {
     p.foamStrandScale = P.getf("swash.foam.strandScale", 0.02f);
     p.foamKStrandMul = P.getf("swash.foam.kStrandMul", 0.5f);
     p.foamCWind = P.getf("swash.foam.C_wind", 0.25f);
+    p.foamInitFt = P.getf("swash.foam.initFt", 0.0f);
+    p.foamInitFr = P.getf("swash.foam.initFr", 0.0f);
+    p.foamInitGb = P.getf("swash.foam.initGb", 0.0f);
+    p.foamInitAb = P.getf("swash.foam.initAb", 1.5e-4f);
+    p.foamInitAs = P.getf("swash.foam.initAs", 5.0e-4f);
+    p.foamInitAge = P.getf("swash.foam.initAge", 0.0f);
 }
 
 bool CoastWorldSim::init(const World& world, const std::string& mode, float seaLevel, double capillary) {

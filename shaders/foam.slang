@@ -166,35 +166,32 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
     float n_lace2 = lerp(foamNoise3D(X / 0.21 + float3(3.1, 1.7, 5.3), 74u), 0.5, pixelAA * 0.85);
     float n_thick = foamNoise3D(X / 1.4, 75u);
     float n_thick2 = saturate(0.5 + (n_lace2 - 0.5) * 0.9);
-    float2 wq = X.xz + (float2(foamNoise3D(X / 1.1, 77u), foamNoise3D(X / 1.1 + float3(4.2, 0.6, 2.8), 78u)) - 0.5) * 0.85;
-    float cellsBig = worley2(wq * 2.9 + float2(1.3, 4.1), 771u);
-    float cellsFine = worley2(wq * 6.3 - float2(2.7, 1.1), 773u);
-    float holesBig = smoothstep(0.04, 0.34, cellsBig) * 0.72 + 0.28;
-    float holesFine = smoothstep(0.02, 0.28, cellsFine) * 0.55 + 0.45;
-    float filament = saturate(n_lace * 0.58 + n_lace2 * 0.42);
-
-    // areal thick-foam coverage: sub-linear in thickness so thin rafts form lacy partial
-    // patches and thick cores saturate smoothly (no binary white-patch threshold)
-    float A_t = saturate(pow(max(Ft, 0.0) / 0.006, 0.38));
-    float A_r = saturate(pow(max(Fr, 0.0) / 0.0009, 0.55));
-    float w = 0.040 + 0.050 * saturate(pixFoot * 0.5);
-    float covN = 0.34 * n_cov;
-    // remap the triangular sum of two uniform noises back to uniform (area-proportional lace)
-    float covScoreT = foamUniformFromBell(covN + 0.46 * n_lace + 0.20 * n_lace2, 0.215);
-    float covScoreR = foamUniformFromBell(covN + 0.44 * n_lace2 + 0.22 * n_lace, 0.215);
+    float n_warp = foamNoise3D(X / 0.85 + float3(2.3, 1.1, 4.7), 77u);
+    float filament = saturate(0.55 * foamNoise3D(X / 0.62 + float3(5.1, 0.2, -1.4), 79u)
+                            + 0.45 * n_lace2);
+    // Physical air-thickness coverage: area fraction scales roughly linearly with Ft/Fr so thin
+    // residual foam does not blanket the whole surf zone. Erosion is fractal noise-driven rather
+    // than a fixed cellular/Voronoi lattice cutout (which read as painted lace).
+    float A_t = saturate(Ft / 0.0028);
+    float A_r = saturate(Fr / 0.00018);
+    float w = 0.035 + 0.055 * saturate(pixFoot * 0.5);
+    float covN = 0.30 * n_cov;
+    float covScoreT = foamUniformFromBell(covN + 0.44 * n_lace + 0.26 * (n_warp - 0.5) + 0.26 * n_lace2, 0.25);
+    float covScoreR = foamUniformFromBell(covN + 0.40 * n_lace2 + 0.26 * (n_warp - 0.5) + 0.26 * n_lace, 0.25);
     float c_t = smoothstep(1.0 - A_t - w, 1.0 - A_t + w, covScoreT);
     float c_r = smoothstep(1.0 - A_r - w, 1.0 - A_r + w, covScoreR);
     c_t *= smoothstep(0.0, 0.08, A_t);
     c_r *= smoothstep(0.0, 0.08, A_r);
-    // open bubble cells perforate thin foam into lacy webs; distant pixels blend to mean density
-    float laceT = lerp(holesBig * (0.62 + 0.38 * filament), 0.82, farAA);
-    float laceR = lerp(holesFine * (0.55 + 0.45 * filament), 0.80, farAA);
+    // Soft bubbly erosion: perforate only near patch margins; distance AA fades to mean density.
+    float erode = saturate(0.32 + 0.68 * filament);
+    float laceT = lerp(lerp(0.58, 1.0, erode), 0.86, farAA);
+    float laceR = lerp(lerp(0.48, 1.0, erode), 0.84, farAA);
     c_t *= laceT;
     c_r *= laceR;
     outCover = saturate(c_t * A_t + c_r * A_r);
 
-    float d_t_eff = (Ft / 0.65) * c_t * (0.50 + 0.95 * n_thick) * (0.70 + 0.45 * filament);
-    float d_r_eff = (Fr / 0.75) * c_r * (0.55 + 0.90 * n_thick2) * (0.72 + 0.40 * holesFine);
+    float d_t_eff = (Ft / 0.65) * c_t * (0.55 + 0.85 * n_thick) * (0.70 + 0.45 * filament);
+    float d_r_eff = (Fr / 0.75) * c_r * (0.60 + 0.80 * n_thick2) * (0.70 + 0.40 * erode);
     if (d_t_eff + d_r_eff <= 1e-9) return col;
 
     float a_t = clamp(fs.a_s * exp(0.25 * (n_lace - 0.5)), 1e-4, 4e-3);
