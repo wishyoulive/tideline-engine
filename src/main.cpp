@@ -66,6 +66,7 @@ static void defineParams(){
 
     // ---- Swash shallow-water simulation (all read fresh every step; see docs/SWASH_SIM.md) ----
     P.define("swash.enabled", 1.0, "1", "Enable the new physics-engine coastal/shallow-water simulation stepping", 0.0, 1.0);
+    P.define("physics.gpu", 1.0, "1", "Coastal physics backend: 1 = GPU compute with automatic CPU fallback, 0 = force CPU fallback", 0.0, 1.0);
     P.define("swash.friction", 0.025, "s/m^(1/3)", "Bottom friction: Manning n (semi-implicit drag; 0.025 ~ sand/gravel)", 0.0, 2.0);
     P.define("swash.infiltration", 2e-4, "m/s", "Darcy infiltration rate from water sheet into substrate (scaled by saturate(h/hRef))", 0.0, 1.0);
     P.define("swash.evaporation", 5e-4, "1/s", "Substrate wetness evaporation/drying rate", 0.0, 10.0);

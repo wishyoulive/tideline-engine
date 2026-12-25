@@ -92,15 +92,15 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
     }
     initMode = static_cast<int>(m);
     readParams();
-    const int nx = SWASH_NX, ny = SWASH_NZ;
+    const int nx = COAST_CPU_NX, ny = COAST_CPU_NZ;
     const size_t n = static_cast<size_t>(nx) * static_cast<size_t>(ny);
     std::vector<double> elev(n, 0.0);
     std::vector<tl::phys::CoastalMaterial> mats(n);
     double minB = 1e30, maxB = -1e30;
     for (int j = 0; j < ny; ++j) {
-        const double z = SWASH_Z0 + (j + 0.5) * SWASH_CELL;
+        const double z = SWASH_Z0 + (j + 0.5) * COAST_CPU_CELL;
         for (int i = 0; i < nx; ++i) {
-            const double x = SWASH_X0 + (i + 0.5) * SWASH_CELL;
+            const double x = SWASH_X0 + (i + 0.5) * COAST_CPU_CELL;
             double e = world.heightAt(static_cast<float>(x), static_cast<float>(z));
             const float rockTop = world.rockTopAt(static_cast<float>(x), static_cast<float>(z));
             if (rockTop > e) e = rockTop;
@@ -108,8 +108,11 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
             elev[k] = e;
             minB = std::min(minB, e); maxB = std::max(maxB, e);
             tl::phys::CoastalMaterial cm;
-            if (world.matTex.size() >= (k + 1) * 4u) {
-                const uint8_t* px = &world.matTex[k * 4u];
+            const int gx = std::clamp((int)((x - SWASH_X0) / SHORE_CELL), 0, SHORE_NX - 1);
+            const int gz = std::clamp((int)((z - SWASH_Z0) / SHORE_CELL), 0, SHORE_NZ - 1);
+            const size_t gk = (size_t)gz * (size_t)SHORE_NX + (size_t)gx;
+            if (world.matTex.size() >= (gk + 1) * 4u) {
+                const uint8_t* px = &world.matTex[gk * 4u];
                 const uint32_t flags = px[1];
                 cm.rock = (flags & MF_ROCK) != 0 || (flags & MF_OBSTACLE) != 0 || (flags & MF_CLIFF) != 0;
                 cm.erodible = ((flags & MF_ERODIBLE) != 0) && !cm.rock;
@@ -121,11 +124,11 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
             mats[k] = cm;
         }
     }
-    const size_t expectedMatBytes = (size_t)nx * (size_t)ny * 4u;
-    if (world.matTex.size() != expectedMatBytes) {
-        fprintf(stderr, "[coast] material texture size mismatch: got %zu expected %zu (using fallback material properties)\n", world.matTex.size(), expectedMatBytes);
+    // CPU fallback grid is independent of the full-res material texture.
+    if (world.matTex.empty()) {
+        fprintf(stderr, "[coast] material texture empty (using fallback material properties)\n");
     }
-    if (!sim.init(nx, ny, SWASH_X0, SWASH_Z0, SWASH_CELL, 9.81, elev, mats, seaLevel)) {
+    if (!sim.init(nx, ny, SWASH_X0, SWASH_Z0, COAST_CPU_CELL, 9.81, elev, mats, seaLevel)) {
         fprintf(stderr, "[coast] CoastalSim init failed\n");
         return false;
     }
@@ -136,7 +139,7 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
     initialMaxDepth = static_cast<float>(sim.maxDepth());
     initialWetCells = sim.wetCells();
     fprintf(stderr, "[coast] new physics engine: grid=%dx%d cell=%.4f sea=%.3f vol=%.3f min_bed=%.3f max_bed=%.3f max_depth=%.3f wet=%d\n",
-            nx, ny, SWASH_CELL, seaLevel, initialVolume, minB, maxB, initialMaxDepth, initialWetCells);
+            nx, ny, COAST_CPU_CELL, seaLevel, initialVolume, minB, maxB, initialMaxDepth, initialWetCells);
     return true;
 }
 

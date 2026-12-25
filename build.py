@@ -40,6 +40,8 @@ SHADER_ENTRIES = [
     ("depth_vs",     "rock.slang",       "depth_vs_main",   "vertex"),
     ("depth_fs",     "rock.slang",       "depth_fs_main",   "fragment"),
     ("particles_sim","particles_sim.slang","particles_sim_main","compute"),
+    ("coast_gpu_shore", "coast_gpu_shore.slang", "shore_step_main", "compute"),
+    ("coast_gpu_sim",   "coast_gpu_sim.slang",   "swash_step_main", "compute"),
     ("particles_vs", "particles.slang",  "particles_vs_main","vertex"),
     ("particles_fs", "particles.slang",  "particles_fs_main","fragment"),
     ("bloom_pre",    "bloom.slang",      "bloom_pre_main",  "compute"),

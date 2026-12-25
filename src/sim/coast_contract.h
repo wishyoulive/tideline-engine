@@ -7,14 +7,19 @@
 
 namespace tl {
 
-static constexpr int   SWASH_NX   = 384;
-static constexpr int   SWASH_NZ   = 240;
+static constexpr int   SWASH_NX   = 1024;
+static constexpr int   SWASH_NZ   = 640;
 static constexpr float SWASH_X0   = -128.0f;
 static constexpr float SWASH_Z0   = -72.0f;
-static constexpr float SWASH_CELL = 0.6666667f;
+static constexpr float SWASH_CELL = 0.25f;
 static constexpr int   SWASH_SUB_MAX = 64;
 
 static_assert(SHORE_NX == SWASH_NX && SHORE_NZ == SWASH_NZ, "coast grid must match shore/material texture grid");
+
+// CPU fallback engine grid (upsampled into the full-resolution GPU snapshot textures).
+static constexpr int   COAST_CPU_NX   = 384;
+static constexpr int   COAST_CPU_NZ   = 240;
+static constexpr float COAST_CPU_CELL = 0.6666667f;
 
 inline void swashCellCenter(int i, int j, float& x, float& z) {
     x = SWASH_X0 + (i + 0.5f) * SWASH_CELL;
