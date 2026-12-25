@@ -191,7 +191,7 @@ static void printHelp(){
 
 int main(int argc, char** argv){
     std::string shot;
-    int presetIdx = 1, width = 1600, height = 900, warmup = 100;
+    int presetIdx = 1, width = 3840, height = 2160, warmup = 100;
     std::string execCmds, dumpRefl, dumpSimPrefix, simInit = "beach";
     bool listParams = false;
     // interactive options

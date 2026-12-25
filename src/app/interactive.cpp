@@ -432,6 +432,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     std::string lastHudLine, lastConsoleSig;
     bool fatal = false;
     bool audioStatusLogged = false;
+    double lastEscTime = -10.0;
 
     auto redrawUi = [&](){
         UiCanvas cv;
@@ -599,7 +600,15 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             consoleTick(console, dtReal);
             if(in.keyPressed[VK_ESCAPE]){
                 if(in.mouseCaptured){ windowSetMouseCaptured(win, false); in.clearAll(); }
-                else in.quitRequested = true;
+                else {
+                    const double nowT = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+                    if(nowT - lastEscTime < 0.75){ in.quitRequested = true; }
+                    else {
+                        lastEscTime = nowT;
+                        consoleSetStatus(console, "Esc: mouse released (press Esc again to quit)");
+                        in.clearAll();
+                    }
+                }
             }
             for(int k = 0; k < 4; ++k){
                 if(in.keyPressed['1' + k] && k < (int)world.presets.size()){
@@ -649,7 +658,11 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 float ground = world.heightAt(feet.x, feet.z);
                 float sea = P.getf("ocean.tide", 0.0f);
                 if(ground > sea - 0.30f){
-                    float wetness = ground < sea + 0.40f ? 0.92f : 0.14f;
+                    // Only genuinely wet substrate (below tide or inside the capillary fringe)
+                    // imprints wetness; dry sand footprints stay dry with no water sheen.
+                    float wetness = 0.0f;
+                    if(ground < sea) wetness = 0.95f;
+                    else if(ground < sea + 0.12f) wetness = 0.75f * clampf(1.0f - (ground - sea) / 0.12f, 0.0f, 1.0f);
                     renderer.stampFootprint(feet.x, feet.z, radians(cam.yawDeg), 0.95f, wetness);
                 }
                 if(audioOk && audio.isRunning()){
@@ -665,7 +678,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     fc.contactAreaM2 = 0.009f;
                     fc.grainDiameterM = 0.00035f;
                     fc.grainDensityKgM3 = 2650.0f;
-                    fc.moisture = clampf(1.0f - (ground - sea) / 0.35f, 0.0f, 1.0f);
+                    fc.moisture = clampf(1.0f - (ground - sea) / 0.12f, 0.0f, 1.0f);
                     fc.waterDepthM = std::max(0.0f, sea - ground);
                     fc.compaction = clampf(0.15f + 0.55f * fc.moisture, 0.0f, 1.0f);
                     fc.pan = stepFoot ? 0.22f : -0.22f;
