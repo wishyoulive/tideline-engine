@@ -11,6 +11,7 @@
 #include "ui/settings.h"
 #include "world/world.h"
 #include "audio/audio.h"
+#include "app/live_physics.h"
 
 #include <algorithm>
 #include <chrono>
@@ -333,11 +334,15 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         float wE0 = clampf(0.45f * swell0 * (amp0 / 0.235f) + 0.12f * (acousticWindProxy / 4.5f), 0.05f, 1.5f);
         acousticFoamProxy = clampf(0.22f * wE0, 0.0f, 1.0f);
     }
+    LivePhysicsRuntime livePhysics;
+    bool liveOk = livePhysics.init();
+    if(liveOk) consoleAppend(console, "physics live: " + livePhysics.status, consoleCols(ui));
     auto refreshAcousticScene = [&](){
         if(!audioOk) return;
         const float tide = P.getf("ocean.tide", 0.0f);
         acScene.seaLevel = tide;
-        acScene.airTempC = 20.0f; acScene.humidity = 0.60f;
+        acScene.airTempC = liveOk ? livePhysics.airTempC : 20.0f;
+        acScene.humidity = liveOk ? livePhysics.humidity : 0.60f;
         float swell = std::max(0.0f, P.getf("ocean.swell", 1.0f));
         float amp = std::max(0.0f, P.getf("swash.inflow.amp", 0.235f));
         float windSpeed = acousticWindProxy;
@@ -701,6 +706,24 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
         }
 
+        // ---------------- live physics modules (all engine domains) ----------------
+        if(liveOk && P.get("physics.live", 1.0) > 0.5){
+            livePhysics.step(dtReal, tSim, cam.pos);
+            if(P.get("physics.live.couple", 1.0) > 0.5){
+                auto& PP = Params::I();
+                PP.set("sky.clouds", livePhysics.cloudCover, false);
+                PP.set("sky.cloud.base", livePhysics.cloudBaseM, false);
+                PP.set("sky.cloud.top", livePhysics.cloudTopM, false);
+                PP.set("sky.cloud.windX", livePhysics.cloudWindX, false);
+                PP.set("sky.cloud.windZ", livePhysics.cloudWindZ, false);
+                PP.set("wind.speed", livePhysics.windSpeed, false);
+                PP.set("wind.angle", livePhysics.windAngle, false);
+                PP.set("sun.color.r", livePhysics.sunR, false);
+                PP.set("sun.color.g", livePhysics.sunG, false);
+                PP.set("sun.color.b", livePhysics.sunB, false);
+                renderer.skyDirty = true;
+            }
+        }
         // ---------------- audio physical state feed (per frame)
         if(audioOk){
             float yawR = radians(cam.yawDeg);
@@ -735,7 +758,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             float mv = P.getf("audio.master", 0.8f) * (P.getf("audio.enabled", 1.0f) >= 0.5f ? 1.0f : 0.0f);
             ap.masterVolume = clampf(mv, 0.0f, 1.0f);
             audio.updateParams(ap);
-            acousticFoamProxy = ap.foam;
+            acousticFoamProxy = liveOk ? clampf(0.5f * (ap.foam + livePhysics.acousticFoamCoupling), 0.0f, 1.5f) : ap.foam;
             acousticWindProxy = windSpeed;
             acousticTimer += (double)dtReal;
             if(acousticTimer >= 0.25){
