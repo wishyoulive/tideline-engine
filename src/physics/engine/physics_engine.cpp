@@ -188,6 +188,19 @@ const AtmosphereGrid2D* PhysicsEngine::atmosphereGrid(int index) const {
     return (index >= 0 && index < (int)atmospheres_.size()) ? &atmospheres_[(size_t)index] : nullptr;
 }
 
+int PhysicsEngine::addEMGrid(int nx, int ny, double dx, double courant) {
+    FDTDGrid2D g;
+    g.init(nx, ny, dx, courant);
+    emGrids_.push_back(std::move(g));
+    return (int)emGrids_.size() - 1;
+}
+FDTDGrid2D* PhysicsEngine::emGrid(int index) {
+    return (index >= 0 && index < (int)emGrids_.size()) ? &emGrids_[(size_t)index] : nullptr;
+}
+const FDTDGrid2D* PhysicsEngine::emGrid(int index) const {
+    return (index >= 0 && index < (int)emGrids_.size()) ? &emGrids_[(size_t)index] : nullptr;
+}
+
 int PhysicsEngine::addField(const std::string& name, int nx, int ny, double x0, double y0, double cell, double initial) {
     ScalarField2D f;
     f.name = name; f.nx = std::max(1, nx); f.ny = std::max(1, ny);
@@ -373,6 +386,13 @@ void PhysicsEngine::stepOnce(double dt) {
         if(config.enableAtmosphere) {
             for(auto& ag : atmospheres_) {
                 if(ag.nx > 0 && ag.nz > 0) ag.step(dt, config.windVelocity, true);
+            }
+        }
+        for(auto& eg : emGrids_) {
+            // Maxwell substeps: take ceil(dt / eg.dt) bounded steps to respect EM CFL
+            if(eg.nx > 0 && eg.ny > 0 && eg.dt > 0.0) {
+                int n = std::clamp((int)std::ceil(dt / eg.dt), 1, 64);
+                for(int s = 0; s < n; s++) eg.step();
             }
         }
         computeForces(dt);

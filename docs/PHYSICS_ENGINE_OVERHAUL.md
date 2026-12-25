@@ -184,3 +184,22 @@ read immutable snapshots/events and submit intents (forces/impulses/spawns/mater
     QCD/QFT or general many-electron relativistic quantum chemistry.
 - quantum_chem_test.cpp: 0 FAIL (orbitals, normalization, Boys, STO-3G normalization, H2 SCF,
   HOMO/LUMO, electron density, equilibrium bond length/binding, H2+ energy).
+
+## Electromagnetism + coherent optics / laser layer landed
+- src/physics/engine/electromagnetism.{h,cpp} (engine-owned; no audio/renderer deps):
+  * full EM spectrum region classification (radio/microwave/THz/IR/visible/UV/X-ray/gamma).
+  * broadband material dispersion: complex permittivity from Lorentz oscillators + Drude plasma,
+    complex refractive index, speed in medium, absorption coefficient from extinction k, skin
+    depth, metal reflectivity below/above plasma frequency (verified Cu skin depth 2.06 um @1GHz).
+  * 2D TEz Maxwell FDTD Yee grid with per-cell eps/mu/sigma, PEC boundaries, Gaussian pulse,
+    Poynting/energy diagnostics; verified pulse arrival vacuum 51 steps vs dielectric eps=4 101
+    steps (speed ratio 0.505) and bounded energy.
+  * coherent/laser physics: Einstein A/B relation A/B=hbar*w^3/(pi^2 c^3) with g1 B12=g2 B21;
+    Fabry-Perot cavity photon lifetime + threshold gain (mirror+internal loss); threshold pump
+    density; two-level rate equations with pump/spontaneous/stimulated emission + photon loss
+    (verified population conservation and stimulated depletion of upper level); laser output
+    intensity; Schawlow-Townes linewidth scaling; TEM00 Gaussian beam Rayleigh range, w(z),
+    intensity profile (1/e^2), far-field divergence, peak waist intensity.
+- PhysicsEngine owns FDTD grids (addEMGrid/emGrid), advancing Maxwell steps with CFL substeps each
+  physics substep; engine has zero renderer/audio/platform includes.
+- electromagnetism_test.cpp: 0 FAIL; all prior suites re-run 0 FAIL. exe rebuilt.

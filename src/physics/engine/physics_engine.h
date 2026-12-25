@@ -7,6 +7,7 @@
 #include "physics/engine/thermo_chem.h"
 #include "physics/engine/mechanics.h"
 #include "physics/engine/atmosphere.h"
+#include "physics/engine/electromagnetism.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -130,6 +131,11 @@ public:
     AtmosphereGrid2D* atmosphereGrid(int index = 0);
     const AtmosphereGrid2D* atmosphereGrid(int index = 0) const;
     int atmosphereGridCount() const { return (int)atmospheres_.size(); }
+    // ---- Maxwell FDTD electromagnetic grids owned by physics ----
+    int addEMGrid(int nx, int ny, double dx, double courant = 0.5);
+    FDTDGrid2D* emGrid(int index = 0);
+    const FDTDGrid2D* emGrid(int index = 0) const;
+    int emGridCount() const { return (int)emGrids_.size(); }
 
     // ---- scalar fields (physics-owned state; renderer samples snapshots) ----
     int addField(const std::string& name, int nx, int ny, double x0, double y0, double cell,
@@ -162,6 +168,7 @@ private:
     std::vector<ThermoChemGrid2D> thermos_;
     std::vector<FractureEvent> fractureEvents_;
     std::vector<AtmosphereGrid2D> atmospheres_;
+    std::vector<FDTDGrid2D> emGrids_;
     double simTime_ = 0.0;
     double accumulator = 0.0;
     uint64_t tick_ = 0;

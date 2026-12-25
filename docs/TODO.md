@@ -5,6 +5,10 @@
 - New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
   spawn, solar-system gravity sources, mutual gravity, drag/buoyancy, universal pair kernels,
   tracked force comparison, snapshots, fields) + engine_core_test PASS.
+- DONE: electromagnetism + coherent optics/lasers: broadband complex permittivity (Lorentz/Drude),
+  skin depth/plasma reflection, 2D Maxwell FDTD (verified speed c/n), Einstein A/B, cavity threshold/
+  lifetime, two-level rate equations with stimulated emission, Gaussian beam, Schatzlow-Townes;
+  electromagnetism_test 0 FAIL.
 - DONE: ab-initio atomic/quantum chemistry slice: hydrogenic orbitals, Gaussian integrals,
   STO-3G Hartree-Fock SCF for H2/H2+ (H2 equilibrium 0.714 A, binding 5.02 eV vs STO-3G atoms);
   quantum_chem_test 0 FAIL. Minimal basis/closed-shell RHF only (not general QMC/DFT/QFT).
