@@ -674,8 +674,12 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     float pathLen = dep / vwy;
     float3 trans = exp(-(WATER_KD * dep + WATER_OPT_C * pathLen));
     float3 Ed = sunRad * max(L.y, 0.0) * sh + E_sky * 0.92;
-    float3 L_inf = Ed * WATER_RRS;
+    // Clear coastal water: spectral RRS plus a small depth-dependent volume-scatter term
+    // (Rayleigh/particulate) so shallow water reads turquoise/blue instead of a flat tinted bed.
+    float3 R_inf = WATER_RRS * float3(1.16, 1.12, 1.08) + float3(0.006, 0.026, 0.038);
+    float3 L_inf = Ed * R_inf;
     float3 underwater = bedLit * trans + L_inf * (1.0 - trans);
+    underwater += Ed * float3(0.006, 0.040, 0.048) * (1.0 - exp(-dep * 1.35)) * (0.45 + 0.55 * saturate(N.y));
     // w3 submerged bubble column: extinction + scattering changes the water-column term;
     // exact identity when bubbles.x == 0.
     if (bubbles.x > 1e-12 && bubbles.y > 1e-6) {
@@ -683,7 +687,10 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     }
     // translucent sunlit crests / shallow volume scatter
     float crest = saturate(length(float2(N.x, N.z)) * 2.0) * saturate(0.4 + 0.6 * depth);
-    underwater += sunRad * float3(0.020, 0.040, 0.045) * crest * (0.35 + 0.65 * sh) * 0.20;
+    underwater += sunRad * float3(0.020, 0.085, 0.095) * crest * (0.35 + 0.65 * sh) * 0.32;
+    // Backlit translucent wave crests (subsurface scattering through thin water lips).
+    float backLit = pow(saturate(dot(V, -L) * 0.5 + 0.5), 3.0) * saturate(N.y * 0.4 + 0.4);
+    underwater += sunRad * float3(0.035, 0.13, 0.12) * crest * backLit * 0.25 * sh;
 
     // ---- reflection: physical sky + wave-plane projective planar reflection (6-tap disk)
     float3 R = reflect(-V, N);

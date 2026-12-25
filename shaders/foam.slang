@@ -155,84 +155,119 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float
     outCover = 0.0;
     if (Ft + Fr <= 1e-7) return col;
 
-    // material label X = p + d (d advected by the solver; no flow*time sliding lattice)
-    float3 X = float3(p.x + fs.dx, wp.y * 1.5 + 1.37, p.y + fs.dz);
-    float pixelAA = saturate(pixFoot * 1.5);
-    float farAA = saturate(pixFoot * 2.2);
-    // multi-scale 3D + cellular detail on the advected material label: clumping -> open lace
-    // cells -> fine strands/bubbles. Warping breaks value-noise lattice into irregular tendrils.
-    float n_cov = foamNoise3D(X / 1.25, 72u);
-    float n_lace = lerp(foamNoise3D(X / 0.42 + float3(1.7, 0.3, -2.1), 73u), 0.5, pixelAA * 0.85);
-    float n_lace2 = lerp(foamNoise3D(X / 0.21 + float3(3.1, 1.7, 5.3), 74u), 0.5, pixelAA * 0.85);
-    float n_thick = foamNoise3D(X / 1.4, 75u);
-    float n_thick2 = saturate(0.5 + (n_lace2 - 0.5) * 0.9);
-    float n_warp = foamNoise3D(X / 0.85 + float3(2.3, 1.1, 4.7), 77u);
-    float filament = saturate(0.55 * foamNoise3D(X / 0.62 + float3(5.1, 0.2, -1.4), 79u)
-                            + 0.45 * n_lace2);
-    // Physical air-thickness coverage: area fraction scales roughly linearly with Ft/Fr so thin
-    // residual foam does not blanket the whole surf zone. Erosion is fractal noise-driven rather
-    // than a fixed cellular/Voronoi lattice cutout (which read as painted lace).
-    float A_t = saturate(Ft / 0.0028);
-    float A_r = saturate(Fr / 0.00018);
-    float w = 0.035 + 0.055 * saturate(pixFoot * 0.5);
-    float covN = 0.30 * n_cov;
-    float covScoreT = foamUniformFromBell(covN + 0.44 * n_lace + 0.26 * (n_warp - 0.5) + 0.26 * n_lace2, 0.25);
-    float covScoreR = foamUniformFromBell(covN + 0.40 * n_lace2 + 0.26 * (n_warp - 0.5) + 0.26 * n_lace, 0.25);
-    float c_t = smoothstep(1.0 - A_t - w, 1.0 - A_t + w, covScoreT);
-    float c_r = smoothstep(1.0 - A_r - w, 1.0 - A_r + w, covScoreR);
-    c_t *= smoothstep(0.0, 0.08, A_t);
-    c_r *= smoothstep(0.0, 0.08, A_r);
-    // Soft bubbly erosion: perforate only near patch margins; distance AA fades to mean density.
-    float erode = saturate(0.32 + 0.68 * filament);
-    float laceT = lerp(lerp(0.58, 1.0, erode), 0.86, farAA);
-    float laceR = lerp(lerp(0.48, 1.0, erode), 0.84, farAA);
-    c_t *= laceT;
-    c_r *= laceR;
-    outCover = saturate(c_t * A_t + c_r * A_r);
+    // Advected material label.
+    float3 X = float3(p.x + fs.dx, wp.y * 1.4 + 1.37, p.y + fs.dz);
+    float pixelAA = saturate(pixFoot * 1.4);
+    float farAA = saturate(pixFoot * 2.4);
 
-    float d_t_eff = (Ft / 0.65) * c_t * (0.55 + 0.85 * n_thick) * (0.70 + 0.45 * filament);
-    float d_r_eff = (Fr / 0.75) * c_r * (0.60 + 0.80 * n_thick2) * (0.70 + 0.40 * erode);
-    if (d_t_eff + d_r_eff <= 1e-9) return col;
+    // Multi-scale turbulent breakup: large rafts, torn edges, fine bubbly porosity.
+    float n_cov  = foamNoise3D(X / 0.95, 72u);
+    float n_torn = foamNoise3D(X / 0.43 + float3(1.7, 0.3, -2.1), 73u);
+    float n_fine = foamNoise3D(X / 0.16 + float3(3.1, 1.7, 5.3), 74u);
+    float n_fil  = foamNoise3D(X / 0.075 + float3(-2.3, 4.1, 1.2), 79u);
 
-    float a_t = clamp(fs.a_s * exp(0.25 * (n_lace - 0.5)), 1e-4, 4e-3);
-    float a_r = max(0.55 * a_t, 1e-4);
+    // Coverage from physical air thickness; sublinear enough for thin rafts to show partial area,
+    // but without the old global blanket from tiny residual Ft.
+    float A_t = saturate(pow(max(Ft, 0.0) / 0.0032, 0.72));
+    float A_r = saturate(pow(max(Fr, 0.0) / 0.00016, 0.85));
+    float w = 0.045 + 0.075 * pixelAA;
 
-    float3 R_t, T_t, R_r, T_r;
-    foamKubelkaMunk(d_t_eff, a_t, 0.65, fs.age, 4.0, float3(0.0, 0.0, 0.0), R_t, T_t);
-    foamKubelkaMunk(d_r_eff, a_r, 0.75, fs.age, 4.0, float3(0.0, 0.0, 0.0), R_r, T_r);
+    float covT_ = foamUniformFromBell(0.34 * n_cov + 0.40 * n_torn + 0.26 * n_fine, 0.245);
+    float covR_ = foamUniformFromBell(0.34 * n_cov + 0.36 * n_fine + 0.30 * n_torn, 0.245);
+    float c_t = smoothstep(1.0 - A_t - w, 1.0 - A_t + w, covT_) * smoothstep(0.0, 0.10, A_t);
+    float c_r = smoothstep(1.0 - A_r - w, 1.0 - A_r + w, covR_) * smoothstep(0.0, 0.10, A_r);
 
-    float ndl = saturate(dot(N, L));
-    // Sun: Lambert 1/pi (w1 radiometry-ready). Until w1's calibrated skyIrradiance/shadow path
-    // lands this branch keeps light readable: hemisphere sky irradiance/pi is ~2*skyAmb (skyAmb
-    // is a directional sky-radiance blend), and partial sun through foam uses the legacy
-    // shadow-softening lerp(0.55,1,sh) so a broken/zero shadow term cannot blacken whitewater.
-    float sunVis = lerp(0.55, 1.0, saturate(sh));
-    // Whitewater is a rough highly-scattering slab: low-angle sunlight still reaches tilted
-    // bubble facets (no flat-plate cosine extinction), and sky ambient is partially neutralized
-    // so foam reads white/grey instead of sky-blue paint.
-    float ndlFoam = saturate(ndl * 1.65 + 0.30);
-    float skyLum = dot(skyAmb, float3(0.2126, 0.7152, 0.0722));
-    float3 skyNeut = lerp(skyAmb, float3(skyLum), 0.97) * float3(1.02, 1.0, 0.96);
-    float3 L_irr = sunRad * ndlFoam * sunVis * 2.20 / PI + skyNeut * 1.85 + float3(0.035, 0.034, 0.032);
-    float tau_t = (1.5 * 0.65 / a_t + 0.55) * d_t_eff;
-    float tau_r = (1.5 * 0.75 / a_r + 0.55) * d_r_eff;
-    float sss_t = 0.25 * saturate(dot(-V, L) * 0.5 + 0.5) * exp(-0.4 * tau_t);
-    float sss_r = 0.25 * saturate(dot(-V, L) * 0.5 + 0.5) * exp(-0.4 * tau_r);
+    // Thin edges break into bubble rafts and lace; dense cores stay coherent.
+    float thinT = saturate(1.0 - A_t * 1.35);
+    float thinR = saturate(1.0 - A_r * 1.35);
+    c_t *= lerp(1.0, smoothstep(0.18, 0.62, n_torn * 0.55 + n_fil * 0.45), thinT * 0.75);
+    c_r *= lerp(1.0, smoothstep(0.20, 0.66, n_fine * 0.5 + n_fil * 0.5), thinR * 0.8);
+    float covT = saturate(c_t * A_t);
+    float covR = saturate(c_r * A_r);
 
-    // raft lies under/around the fresh thick whitecap; both are KM slabs over the water color
-    float3 L1 = R_r * L_irr * (1.0 + sss_r) + T_r * col;
-    float3 L2 = R_t * L_irr * (1.0 + sss_t) + T_t * L1;
-
-    // specular wet film sheen + distance-AA sparkle (no unfiltered shimmer)
-    float lumR = saturate(dot(R_t + R_r, float3(0.3333, 0.3333, 0.3333)));
-    if (lumR > 1e-4) {
-        float sheen = ggxSpec(N, L, V, 0.35);
-        L2 += sunRad * sheen * ndl * sh * 0.09 * lumR;
-        float sparkAA = saturate(1.0 - pixFoot * 8.0);
-        float sparkN = hash21(float2(X.x * 1.3 + X.y * 0.7, X.z * 1.3 - X.y * 0.9) * 95.0, 451u);
-        L2 += sunRad * pow(sparkN, 18.0) * ndl * sh * 0.10 * lumR * sparkAA;
+    // Discrete bubble field (two parallax scales) for real bubble-scale structure:
+    // tiny discs, bright specular caps, dark meniscus rims, hydrated film between them.
+    float aS = clamp(fs.a_s, 1.2e-4, 4.0e-3);
+    float bScale = 1.0 / max(4.5 * aS, 0.0018);
+    float bubbleMask = 0.0, bubbleRim = 0.0, bubbleGlint = 0.0;
+    for (int layer = 0; layer < 2; ++layer) {
+        float2 bp = X.xz * bScale * (layer == 0 ? 1.0 : 1.73) + float2(float(layer) * 13.7, float(layer) * 7.1);
+        float2 bf = bp - floor(bp) - 0.5;
+        int2 bc = int2(floor(bp));
+        float h = hash21(float2(bc), uint(131u + layer));
+        float h2 = hash21(float2(bc) + float2(19.0, 7.0), uint(137u + layer));
+        float br = 0.16 + 0.25 * h2;
+        float2 off = float2(hash21(float2(bc) + float2(3.0, 11.0), 133u),
+                            hash21(float2(bc) + float2(23.0, 5.0), 139u)) * 0.28;
+        float d = length(bf - off);
+        float present = step(0.54 - 0.22 * (covT + covR), h);
+        float aa = 1.0 - saturate((pixFoot * bScale * 4.5) - 0.6);
+        float disc = smoothstep(br, br * 0.68, d) * present * aa;
+        float rim = smoothstep(br * 1.12, br * 0.94, d) * smoothstep(br * 0.78, br * 0.92, d) * present * aa;
+        bubbleMask += disc * (layer == 0 ? 1.0 : 0.62);
+        bubbleRim += rim * (layer == 0 ? 1.0 : 0.55);
+        bubbleGlint += pow(saturate(1.0 - d / max(br, 1e-4)), 5.0) * present * aa;
     }
-    L2 = lerp(L2, L2 * float3(0.92, 0.84, 0.72), saturate(sedTint) * 0.25);
+    bubbleMask = saturate(bubbleMask);
+    bubbleRim = saturate(bubbleRim);
+    bubbleGlint = saturate(bubbleGlint);
+
+    // Perturbed foam micro-normal from the noise gradient + bubble relief (gives 3D whitewater).
+    float eps = 0.035;
+    float h0 = foamNoise3D(float3(X.x / 0.42, X.y + 0.3, X.z / 0.42), 75u) * 0.55
+             + foamNoise3D(float3(X.x / 0.16, X.y + 1.1, X.z / 0.16), 76u) * 0.25;
+    float hx = foamNoise3D(float3((X.x + eps) / 0.42, X.y + 0.3, X.z / 0.42), 75u) * 0.55
+             + foamNoise3D(float3((X.x + eps) / 0.16, X.y + 1.1, X.z / 0.16), 76u) * 0.25;
+    float hz = foamNoise3D(float3(X.x / 0.42, X.y + 0.3, (X.z + eps) / 0.42), 75u) * 0.55
+             + foamNoise3D(float3(X.x / 0.16, X.y + 1.1, (X.z + eps) / 0.16), 76u) * 0.25;
+    float bump = lerp(0.22, 0.06, farAA);
+    float3 Nf = normalize(N + float3(-(hx - h0) / eps * bump, 0.0, -(hz - h0) / eps * bump));
+
+    // Effective slab optical thickness (thick whitecaps + thinner rafts).
+    float d_t = (Ft / 0.65) * c_t * covT * (0.62 + 0.65 * n_torn);
+    float d_r = (Fr / 0.75) * c_r * covR * (0.70 + 0.55 * n_fine);
+    float d_tot = d_t + d_r;
+    if (d_tot <= 1e-9) return col;
+
+    float a_m = max(fs.a_s, 1.5e-4);
+    float3 R_t, T_t, R_r, T_r;
+    foamKubelkaMunk(d_t, clamp(a_m, 1e-4, 4e-3), 0.65, fs.age, 3.0, float3(0.0), R_t, T_t);
+    foamKubelkaMunk(d_r, max(0.55 * a_m, 1e-4), 0.75, fs.age, 3.0, float3(0.0), R_r, T_r);
+    float3 R = saturate(R_t + R_r * (1.0 - R_t));
+    float3 T = T_r * T_t;
+
+    // Whitewater shading: sunlit scattering + cool sky fill, shaded by foam micro-normal,
+    // with dark bubble menisci and bright bubble-cap glints.
+    float ndl = saturate(dot(Nf, L));
+    float sunVis = lerp(0.50, 1.0, saturate(sh));
+    float skyLum = dot(skyAmb, float3(0.2126, 0.7152, 0.0722));
+    float3 ambient = lerp(skyAmb, float3(skyLum), 0.72) * float3(0.96, 0.99, 1.04);
+    float3 foamLight = sunRad * ndl * sunVis * 0.92 + ambient * 1.35 + float3(0.025, 0.027, 0.030);
+    float3 Rlit = R * foamLight;
+
+    // Thin edges glow warm from transmitted light; dense cores are bright neutral whitewater.
+    float sss = pow(saturate(dot(-V, L) * 0.5 + 0.5), 2.0) * exp(-1.4 * d_tot / max(0.55 * a_m + 0.010, 0.01));
+    Rlit += sunRad * float3(0.10, 0.14, 0.13) * sss * 0.22 * dot(R, float3(0.3333));
+
+    // Air/water meniscus darkening and bubble-cap highlights.
+    float meniscus = saturate(bubbleRim * (0.4 + 0.6 * covT)) * (1.0 - farAA * 0.65);
+    Rlit *= (1.0 - 0.30 * meniscus);
+    float glint = ggxSpec(Nf, L, V, 0.26) * ndl * sh;
+    float3 specCol = sunRad * (glint * 0.55 + bubbleGlint * (0.08 + 0.22 * glint)) * (0.5 + 0.5 * skyLum);
+    Rlit += specCol * saturate(0.35 + covT + covR);
+
+    // Spray mist / aerated halo around broken thin foam.
+    float mist = smoothstep(0.06, 0.42, covT + covR) * (1.0 - smoothstep(0.35, 0.85, covT + covR));
+    float3 mistCol = (sunRad * saturate(dot(N, L) * 0.6 + 0.4) * sunVis + ambient * 1.6) * (0.05 + 0.08 * n_fine);
+    Rlit += mistCol * mist * 0.6;
+
+    float opacity = saturate((covT + covR) * (1.0 - exp(-d_tot / max(0.55 * a_m + 0.0005, 0.0005))) * 1.15);
+    opacity = saturate(opacity + 0.10 * bubbleMask * saturate(covT + covR));
+    // Preserve underlying water colour on thin translucent edges; dense cores opaque.
+    float3 L1 = Rlit + T * col;
+    float3 L2 = lerp(col, L1, opacity);
+    L2 = lerp(L2, L2 * float3(0.94, 0.88, 0.79), saturate(sedTint) * 0.22);
+    outCover = saturate(covT + covR);
     return L2;
 }
 

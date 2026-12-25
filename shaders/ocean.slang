@@ -194,6 +194,12 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
             aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 4.0; dg += A * aa * k * d * cos(ph); }
         L = 0.27; if (pixFoot < L * 4.5) { A = 0.0034; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.8, 0.6));
             aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 0.9; dg += A * aa * k * d * cos(ph); }
+        L = 0.16; if (pixFoot < L * 4.5) { A = 0.0019; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(-0.62, 0.78));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 2.7; dg += A * aa * k * d * cos(ph); }
+        L = 0.095; if (pixFoot < L * 4.5) { A = 0.0011; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.34, -0.94));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 5.2; dg += A * aa * k * d * cos(ph); }
+        L = 0.055; if (pixFoot < L * 4.5) { A = 0.00065; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.92, 0.39));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 1.4; dg += A * aa * k * d * cos(ph); }
     }
     {
         float2 q1 = p * float2(1.25, 1.9) + float2(0.35, -0.55) * t;
@@ -204,7 +210,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         if (aa1 > 0.02) noiseGrad2(q1, 551u, g1);
         float2 g2 = float2(0.0, 0.0);
         if (aa2 > 0.02) noiseGrad2(q2, 552u, g2);
-        dg += (g1 * 0.085 * aa1 + g2 * 0.048 * aa2) * noiseFade * (0.6 + 0.5 * swell);
+        dg += (g1 * 0.105 * aa1 + g2 * 0.064 * aa2) * noiseFade * (0.6 + 0.5 * swell);
     }
 
     // ---- surface slope: analytic swell outside the domain, simulated free surface inside.
