@@ -101,8 +101,8 @@ static void defineParams(){
     P.define("swash.foam.kRaft", 0.12, "1/s", "Stabilised floating raft decay rate", 0.0, 5.0);
     P.define("swash.foam.raftYield", 0.012, "1", "Fraction of burst thick foam converted to persistent raft", 0.0, 1.0);
     P.define("swash.foam.subFrac", 0.35, "1", "Fraction of entrained air injected as submerged bubbles", 0.0, 1.0);
-    P.define("swash.foam.C_brk", 1.2, "m", "Air entrainment scale from breaking indicator (matches legacy 1.2*breakInt source inside foamGen)", 0.0, 5.0);
-    P.define("swash.foam.C_tke", 0.010, "m", "Air entrainment scale from TKE (matches legacy 0.01*sqrt(TKE) source inside foamGen)", 0.0, 1.0);
+    P.define("swash.foam.C_brk", 1.1, "m", "Air entrainment scale from breaking indicator (calibrated for sparse surf foam)", 0.0, 5.0);
+    P.define("swash.foam.C_tke", 0.010, "m", "Air entrainment scale from TKE", 0.0, 1.0);
     P.define("swash.foam.aInjSub", 1.5e-4, "m", "Injected submerged bubble radius", 1e-5, 2e-3);
     P.define("swash.foam.aInjSurf", 5.0e-4, "m", "Injected surface bubble radius", 2e-5, 4e-3);
     P.define("swash.foam.K_ep", 2.0e-12, "m^2/s", "Epstein-Plesset bubble dissolution coefficient", 0.0, 1e-8);

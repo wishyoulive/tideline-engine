@@ -238,7 +238,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     // ---- foam: population optics blended across the 18 m sim-domain band, or legacy lattice
     float popOn = u.p7.w;
     float slopeMag = length(grad);
-    float steepBreak = smoothstep(0.004, 0.030, slopeMag) * smoothstep(0.015, 0.25, wdepth);
+    float steepBreak = smoothstep(0.055, 0.22, slopeMag) * smoothstep(0.015, 0.25, wdepth);
     float breakSignal = saturate(max(steepBreak, foamBreak));
     float bubbleLace = 0.0;
     float whiteCap = 0.0;
@@ -296,10 +296,10 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     // derived from Ft/Fr by the solver), while the look uses the restored procedural bubble-lace
     // shading (never the archived population slab experiment).
     float simCoverage = simFoamOpacity(simF);
-    float foamCoverage = lerp(whiteCap, max(simCoverage, whiteCap * 0.65), simW);
+    float foamCoverage = lerp(whiteCap, simCoverage, simW);
     foamCoverage *= smoothstep(0.004, 0.030, depthEff);
     float foam = foamCoverage;
-    foamRaw = lerp(breakSignal * bubbleLace, max(simCoverage, whiteCap), simW);
+    foamRaw = lerp(breakSignal * bubbleLace, simCoverage, simW);
     if (dbg > 24.5 && dbg < 27.5) {
         return foamDebugView(dbg, foamBlend.Ft, foamBlend.Fr, foamBlend.Gb, foamBlend.age, foamBlend.dx, foamBlend.dz, foamBlend.a_s, foamBlend.a_b, depthEff, V.y);
     }

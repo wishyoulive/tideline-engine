@@ -79,7 +79,7 @@ struct CoastalParams {
     double foamKRaft = 0.12;
     double foamRaftYield = 0.012;
     double foamSubFrac = 0.35;
-    double foamCBrk = 1.2;
+    double foamCBrk = 1.1;
     double foamCTke = 0.010;
     double foamAInjSub = 1.5e-4;
     double foamAInjSurf = 5.0e-4;

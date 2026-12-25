@@ -700,7 +700,7 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float k
     fc.aux = float4(dx, dz, Ns, age);
     // Map new-engine surface bubble gas (Ft/Fr, metres of gas column) to the legacy procedural
     // foam coverage scalar: thick breaker foam ~0.5-1 mm gas column -> visible coverage.
-    legacyF = saturate((Ft + Fr) / 0.0015);
+    legacyF = saturate((Ft + Fr) / 0.0035);
 }
 
 // Shared-memory face cache: each cell computes only its +x and +z face HLLC fluxes; the
@@ -1072,8 +1072,8 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         float slX = ((cR1.z + cR1.h) - (cL1.z + cL1.h)) / (2.0 * cell);
         float slZ = ((cU1.z + cU1.h) - (cD1.z + cD1.h)) / (2.0 * cell);
         float slopeEta = sqrt(slX * slX + slZ * slZ);
-        float steepBreak = sstep(0.045, 0.22, slopeEta) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.04, 0.22, h);
-        breakInt = saturate(sstep(0.28, 0.85, Fr) * saturate(speed / 0.50) + conv * 0.55 + steepBreak * 0.90);
+        float steepBreak = sstep(0.08, 0.30, slopeEta) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.05, 0.24, h);
+        breakInt = saturate(sstep(0.38, 1.00, Fr) * saturate(speed / 0.65) + conv * 0.45 + steepBreak * 0.85);
         // Depth-limited breaking from the shared spectral WaveUB slope (same field as the ocean
         // shader): shoaling steep crests in the surf zone entrain bubbles in the population model.
         {
@@ -1098,8 +1098,8 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
                 sgz += -aE2 * kl2 * A2.y * c2;
             }
             float waveSlopeS = sqrt(sgx * sgx + sgz * sgz);
-            float waveBreakS = sstep(0.005, 0.035, waveSlopeS) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.01, 0.16, h);
-            breakInt = saturate(breakInt + 0.85 * waveBreakS);
+            float waveBreakS = sstep(0.010, 0.055, waveSlopeS) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.01, 0.16, h);
+            breakInt = saturate(breakInt + 0.40 * waveBreakS);
         }
         theta = (manningCell * manningCell * speed * speed) /
                 max(SPEC_GRAV_MINUS1 * GRAIN_D50 * max(h13, 1e-5), 1e-9);
