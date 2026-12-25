@@ -489,7 +489,7 @@ float oceanWaveField(float2 p, float t, float depth, float pixFoot,
     crest = cr;
     float steep = length(g);
     float depthGate = (1.0 - smoothstep(0.35, 3.2, depth)) * smoothstep(0.015, 0.25, depth);
-    foamBreak = smoothstep(0.006, 0.050, steep) * depthGate;
+    foamBreak = smoothstep(0.055, 0.22, steep) * depthGate;
     return h;
 }
 float oceanWaveHeight(float2 p, float t, float swell, float depth,
@@ -748,14 +748,11 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
         float lace = smoothstep(0.30, 0.68, l1 * 0.56 + l2 * 0.44);
         float str = saturate(lace * 0.54 + bubbles * 0.46);
         float cov = saturate(foamCoverage);
-        // fade high-frequency lace cells into a mean coverage when sub-pixel (no aerial dots)
-        float aaFoam = noiseAA(pixFoot, 5.0);
-        str = lerp(0.30 + 0.35 * cov, str, aaFoam);
         float dens = smoothstep(0.42 - 0.20 * cov, 0.86 - 0.20 * cov, cov * (0.14 + 1.00 * str));
         dens *= saturate(cov * 1.7);
         dens = saturate(dens * 1.02) * 0.92;
         float3 foamCol = float3(0.92, 0.94, 0.95) * (float3(0.20, 0.24, 0.30) + sunRad * (0.09 + 0.16 * ndl) * lerp(0.5, 1.0, sh) + skyAmb * 0.62);
-        foamCol += sunRad * pow(hash21(p * 95.0 + flow * time, 451u), 18.0) * ndl * 0.35 * noiseAA(pixFoot, 95.0);
+        foamCol += sunRad * pow(hash21(p * 95.0 + flow * time, 451u), 18.0) * ndl * 0.35;
         foamCol = lerp(foamCol, foamCol * float3(0.92, 0.84, 0.72), sedTint * 0.35);
         col = lerp(col, foamCol, dens);
     }
