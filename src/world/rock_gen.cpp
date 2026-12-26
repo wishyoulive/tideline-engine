@@ -404,6 +404,101 @@ void generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uin
             base += 3;
         }
     }
+
+    // ---- loose pebbles / gravel scatter on the beach and around boulders (visual only; not swash obstacles) ----
+    if(!w.rocks.empty() && !w.boulders.empty()){
+        const IcoCache& ico0 = getIco(0);
+        const IcoCache& ico1 = getIco(1);
+        auto rnd=[&](uint32_t seed, uint32_t k){ return hashF(seed, k); };
+        int placed = 0;
+        for(uint32_t k = 0; k < 4200 && placed < 680; k++){
+            uint32_t seed = 0x9E3779B9u * (k + 17u) + 0x51ED270Bu;
+            float x = -78.0f + 156.0f * rnd(seed, 1u);
+            float sh = w.shoreZ(x);
+            float sOff = -5.0f + 31.0f * std::pow(rnd(seed, 2u), 1.25f);
+            float z = sh + sOff;
+            float h = w.heightAt(x, z);
+            if(h < -0.12f || h > 2.6f) continue;
+            if(w.slope(x, z) > 0.36f) continue;
+            // patchy density + boulder fringes
+            float patch = 0.5f + 0.5f * std::sin(x * 0.19f + 1.3f) * std::sin(z * 0.23f - 0.7f);
+            // wrack / coarse-lag lines near the swash limit and berm base
+            float wrackA = std::exp(-((sOff - 1.8f) * (sOff - 1.8f)) / 2.6f);
+            float wrackB = std::exp(-((sOff - 8.5f) * (sOff - 8.5f)) / 5.5f);
+            float band = std::max(wrackA, 0.65f * wrackB);
+            int nearId = -1;
+            float nearD = 1e9f;
+            for(size_t ri2 = 0; ri2 < w.rocks.size(); ri2++){
+                const RockRec& R = w.rocks[ri2];
+                float cx = R.centerRad.x, cy = R.centerRad.y, cz = R.centerRad.z;
+                float rx = std::max(0.6f, R.radiiRot.x), rz = std::max(0.6f, R.radiiRot.z);
+                float ddx = (x - cx) / rx, ddz = (z - cz) / rz;
+                float dn = std::sqrt(ddx * ddx + ddz * ddz);
+                float absd = std::abs(dn - 1.0f);
+                if(dn < 0.35f) { nearD = -1.0f; break; } // inside the boulder footprint
+                if(absd < nearD){ nearD = absd; nearId = (int)ri2; }
+            }
+            if(nearD < 0.0f) continue;
+            bool fringe = nearD < 0.85f;
+            if(!fringe && rnd(seed, 3u) > 0.20f + 0.38f * patch + 0.62f * band) continue;
+            float rr = rnd(seed, 4u);
+            float baseR = (rr < 0.58f) ? (0.014f + 0.024f * rnd(seed, 5u))
+                        : (rr < 0.88f) ? (0.038f + 0.032f * rnd(seed, 5u))
+                        : (rr < 0.97f) ? (0.070f + 0.035f * rnd(seed, 5u))
+                        : (0.105f + 0.035f * rnd(seed, 5u));
+            if(fringe) baseR *= 1.18f;
+            if(wrackA > 0.45f) baseR *= 1.12f;
+            float rx = baseR * (0.85f + 0.50f * rnd(seed, 6u));
+            float rz = baseR * (0.72f + 0.42f * rnd(seed, 7u));
+            float ry = baseR * (0.48f + 0.26f * rnd(seed, 8u));
+            float yaw = (rnd(seed, 9u) - 0.5f) * 6.2831853f;
+            float cyw = std::cos(yaw), syw = std::sin(yaw);
+            V3 nrmW = w.normalAt(x, z);
+            // partially buried in the sand slope
+            V3 center{ x + nrmW.x * ry * 0.25f, h + ry * (0.30f + 0.30f * rnd(seed, 10u)), z + nrmW.z * ry * 0.25f };
+            int subdiv = (baseR > 0.044f) ? 1 : 0;
+            const IcoCache& ico = (subdiv == 1) ? ico1 : ico0;
+            float ph[4] = { rnd(seed, 11u) * 6.2831853f, rnd(seed, 12u) * 6.2831853f,
+                            rnd(seed, 13u) * 6.2831853f, rnd(seed, 14u) * 6.2831853f };
+            std::vector<V3> pos(ico.verts.size()), lq(ico.verts.size());
+            for(size_t vi = 0; vi < ico.verts.size(); vi++){
+                V3 d = ico.verts[vi];
+                float lump = 1.0f + 0.13f * std::sin(d.x * 3.1f + ph[0]) + 0.10f * std::sin(d.y * 4.3f + ph[1])
+                                  + 0.09f * std::sin(d.z * 3.7f + ph[2]) + 0.07f * std::sin((d.x + d.z) * 5.1f + ph[3]);
+                V3 q{ d.x * rx * lump, d.y * ry * lump, d.z * rz * lump };
+                lq[vi] = V3{ d.x * 0.55f, d.y * 0.55f, d.z * 0.55f };
+                V3 rp{ q.x * cyw + q.z * syw, q.y, -q.x * syw + q.z * cyw };
+                pos[vi] = center + rp;
+            }
+            std::vector<V3> vnrm(pos.size(), V3{0,0,0});
+            for(size_t fi = 0; fi < ico.faces.size(); fi += 3){
+                uint32_t a = ico.faces[fi], b = ico.faces[fi+1], c = ico.faces[fi+2];
+                V3 fn = cross(pos[b] - pos[a], pos[c] - pos[a]);
+                vnrm[a] += fn; vnrm[b] += fn; vnrm[c] += fn;
+            }
+            float aoV = 0.82f + 0.18f * rnd(seed, 15u);
+            int rid = (nearId >= 0) ? nearId : ((int)(rnd(seed, 16u) * 1000.0f) % (int)w.rocks.size());
+            if(rid >= (int)w.rocks.size()) rid = (int)w.rocks.size() - 1;
+            float base = (float)(v.size() / 12);
+            for(size_t fi = 0; fi < ico.faces.size(); fi += 3){
+                uint32_t tri[3] = { ico.faces[fi], ico.faces[fi+1], ico.faces[fi+2] };
+                V3 fn = normalize(cross(pos[tri[1]] - pos[tri[0]], pos[tri[2]] - pos[tri[0]]));
+                for(int t = 0; t < 3; t++){
+                    uint32_t vi = tri[t];
+                    V3 nn = normalize(fn * 0.82f + normalize(vnrm[vi]) * 0.18f);
+                    v.push_back(pos[vi].x); v.push_back(pos[vi].y); v.push_back(pos[vi].z);
+                    v.push_back(nn.x); v.push_back(nn.y); v.push_back(nn.z);
+                    v.push_back(lq[vi].x); v.push_back(lq[vi].y); v.push_back(lq[vi].z);
+                    v.push_back(aoV);
+                    v.push_back((float)rid);
+                    v.push_back(0.0f);
+                    idx.push_back((uint32_t)base + (uint32_t)t);
+                }
+                base += 3.0f;
+            }
+            placed++;
+        }
+    }
 }
 
 void buildMaterialTexture(const World& w, std::vector<uint8_t>& out){

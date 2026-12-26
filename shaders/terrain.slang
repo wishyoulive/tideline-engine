@@ -27,6 +27,52 @@ struct VSOut {
     [[vk::location(0)]] float3 wp : TEXCOORD0;
 };
 
+
+// Nearest resolved sand grain / grit pebble in a 2x2 jittered cell neighbourhood.
+// Returns coverage, spherical height, contact ring and radial direction for micro-normal tilt.
+struct GrainTap { float mask; float height; float ring; float2 dir; float id; float dn; };
+GrainTap sandGrainTap(float2 p, float gs, float2 seedOff, float presence, float fade) {
+    GrainTap g;
+    g.mask = 0.0; g.height = 0.0; g.ring = 0.0; g.dir = float2(0.0, 0.0); g.id = 0.5; g.dn = 9.0;
+    float2 q = p * gs;
+    float2 base = floor(q - 0.5);
+    float best = 9.0; float2 bdv = float2(0.0, 0.0); float brad = 0.2; float bid = 0.5;
+    for (int oy = 0; oy < 2; oy++) {
+        for (int ox = 0; ox < 2; ox++) {
+            float2 c = base + float2((float)ox, (float)oy);
+            float h1 = hash21(c + seedOff, 461u);
+            float h2 = hash21(c + seedOff + float2(17.3, 5.1), 462u);
+            float h3 = hash21(c + seedOff + float2(3.7, 11.9), 463u);
+            if (h3 < presence) continue;
+            float2 cen = c + float2(0.5, 0.5) + (float2(h1, h2) - 0.5) * 0.58;
+            float rad = 0.22 + 0.24 * frac(h3 * 7.31);
+            float2 dv = q - cen;
+            float dn = length(dv) / max(rad, 1e-3);
+            if (dn < best) { best = dn; bdv = dv; brad = rad; bid = h1; }
+        }
+    }
+    g.dn = best; g.id = bid;
+    if (best < 1.6) {
+        g.mask = smoothstep(1.0, 0.76, best) * fade;
+        g.height = sqrt(max(0.0, 1.0 - min(best, 1.0) * min(best, 1.0))) * fade;
+        g.ring = smoothstep(1.55, 1.02, best) * (1.0 - smoothstep(0.96, 0.80, best)) * fade;
+        g.dir = (bdv / max(brad, 1e-3)) * fade;
+    }
+    return g;
+}
+float3 sandGrainTint(float id, float wet) {
+    float k = frac(id * 7.13 + 0.17);
+    float3 c;
+    if (k < 0.34) c = float3(0.78, 0.73, 0.64);       // quartz
+    else if (k < 0.58) c = float3(0.68, 0.60, 0.48);  // feldspar / ochre
+    else if (k < 0.74) c = float3(0.42, 0.40, 0.36);  // grey lithic
+    else if (k < 0.84) c = float3(0.20, 0.18, 0.16);  // dark heavy mineral
+    else if (k < 0.92) c = float3(0.85, 0.82, 0.74);  // shell fragment
+    else if (k < 0.97) c = float3(0.48, 0.32, 0.22);  // iron-stained grain
+    else c = float3(0.62, 0.59, 0.53);                // pale pebble
+    return c * lerp(1.0, 0.42, wet);
+}
+
 [shader("vertex")]
 VSOut terrain_vs_main(VSIn i) {
     VSOut o;
@@ -205,6 +251,51 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     sand *= 1.0 - 0.20 * fpComp * (1.0 - 0.30 * wet);
     sand = lerp(sand, sand * 1.10 + float3(0.012, 0.010, 0.008), fpRim * 0.22);
     sand *= 0.92 + 0.16 * broad2;
+
+    // ---------------- granular particles: resolved sand grains + sparse small grit/pebbles
+    // (adds real per-grain colour variation, spherical micro-relief and contact shading)
+    float grainFade = exp(-pix * pix * 56.0 * 56.0 * 2.2);
+    if (grainFade > 0.02) {
+        float3 Lg = normalize(float3(u.sunDir.x, max(u.sunDir.y, 0.28), u.sunDir.z));
+        // fine ~0.7 cm grains (closest pixels only)
+        float fineGrainFade = exp(-pix * pix * 105.0 * 105.0 * 2.2);
+        if (fineGrainFade > 0.02) {
+            GrainTap gf = sandGrainTap(p, 165.0, float2(5.9, 9.3), 0.76, fineGrainFade);
+            if (gf.mask > 0.001) {
+                float3 fc = sandGrainTint(gf.id, wet);
+                float fsh = 0.66 + 0.34 * saturate(dot(normalize(float3(gf.dir.x * 1.0, 1.0, gf.dir.y * 1.0)), Lg));
+                sand = lerp(sand, fc * (0.80 + 0.18 * gf.height) * fsh, gf.mask * 0.62);
+                Ns = normalize(Ns + float3(gf.dir.x * 0.42 * gf.mask, 0.0, gf.dir.y * 0.42 * gf.mask));
+            }
+        }
+        // coarse ~1.4 cm grains (most of the visible sand matrix)
+        GrainTap gr = sandGrainTap(p, 104.0, float2(1.3, 4.7), 0.80, grainFade);
+        float grainGap = 0.0;
+        if (gr.mask > 0.001) {
+            float3 gc = sandGrainTint(gr.id, wet);
+            float gsh = 0.62 + 0.38 * saturate(dot(normalize(float3(gr.dir.x * 1.1, 1.0, gr.dir.y * 1.1)), Lg));
+            sand = lerp(sand, gc * (0.80 + 0.20 * gr.height) * gsh, gr.mask * 0.68);
+            Ns = normalize(Ns + float3(gr.dir.x * 0.85 * gr.mask, 0.0, gr.dir.y * 0.85 * gr.mask));
+        } else {
+            grainGap = 1.0;
+        }
+        float gritFade = exp(-pix * pix * 21.0 * 21.0 * 2.2);
+        if (gritFade > 0.02) {
+            GrainTap gr2 = sandGrainTap(p, 28.0, float2(8.1, 2.3), 0.86, gritFade);
+            if (gr2.mask > 0.001 || gr2.ring > 0.001) {
+                float3 pc = sandGrainTint(gr2.id, wet);
+                // slightly larger embedded grit / micro-pebbles: rounded cap, soft contact occlusion
+                float cap = sqrt(max(0.0, 1.0 - min(gr2.dn, 1.0) * min(gr2.dn, 1.0)));
+                float psh = 0.68 + 0.32 * saturate(dot(normalize(float3(gr2.dir.x * 1.2, 1.0, gr2.dir.y * 1.2)), Lg));
+                sand = lerp(sand, pc * (0.78 + 0.26 * cap) * psh, gr2.mask * 0.78);
+                sand *= 1.0 - 0.20 * gr2.ring;
+                Ns = normalize(Ns + float3(gr2.dir.x * 1.30 * gr2.mask, 0.0, gr2.dir.y * 1.30 * gr2.mask));
+                grainGap *= (1.0 - gr2.mask);
+            }
+        }
+        // interstitial micro-shadow between packed grains (no ring outline)
+        sand *= 1.0 - 0.16 * grainGap * grainFade;
+    }
 
     // ---------------- lighting
     float3 L = u.sunDir.xyz;
