@@ -182,9 +182,9 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float windRatio = saturate(u.p1.w / 8.0);
     float gustAmp = 0.72 + 0.42 * windRatio;   // stronger wind builds sharper ripples; calm air relaxes them
     float ripAmp = (0.30 + 0.70 * ripPatch) * (1.0 - 0.25 * wet) * ripDeep * u.p3.y * gustAmp;
-    float2 ripGrad = float2(9.5, 3.8) * cos(ripPhase) * 0.0095 * ripAmp;
+    float2 ripGrad = float2(9.5, 3.8) * cos(ripPhase) * 0.0135 * ripAmp;
     float ripPhase2 = p.x * 3.1 - p.y * 5.6 + ripWarp * 1.7 + 0.4 * fbm2(p * 0.9 + float2(1.0, 4.0), 2, 415u);
-    ripGrad += float2(3.1, -5.6) * cos(ripPhase2) * 0.0045 * ripAmp * (0.5 + 0.5 * (1.0 - wet));
+    ripGrad += float2(3.1, -5.6) * cos(ripPhase2) * 0.0060 * ripAmp * (0.5 + 0.5 * (1.0 - wet));
     float aaN1 = noiseAA(pix, 3.9);
     float aaN2 = noiseAA(pix, 17.0);
     float aaN3 = noiseAA(pix, 64.0);
@@ -218,18 +218,23 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float aa4 = exp(-pix * pix * 900.0 * 900.0 * 2.2);
     float aaMid = noiseAA(pix, 34.0);
     float aaCoarse = noiseAA(pix, 13.0);
+    float aaMid2 = noiseAA(pix, 26.0);
+    float aaFine = noiseAA(pix, 58.0);
     // Only evaluate octaves the pixel footprint can actually resolve (saves hash work on
     // distant pixels; at aerial footprints all sub-10 cm mineral octaves are band-limited out).
-    float vCoarse = 0.5, vMott = 0.5, vGrain = 0.5, vFine = 0.5, vMicro = 0.5, vMid = 0.5;
+    float vCoarse = 0.5, vMott = 0.5, vGrain = 0.5, vFine = 0.5, vMicro = 0.5, vMid = 0.5, vGrainL = 0.5, vSil = 0.5;
     if (aaCoarse > 0.02) vCoarse = vnoise2(p * 13.0, 430u);
     if (aaM > 0.02) vMott = vnoise2(p * 70.0, 431u);
     if (aa2 > 0.02) vGrain = vnoise2(p * 180.0 + float2(3.1, 7.7), 432u);
     if (aa3 > 0.02) vFine = vnoise2(p * 420.0 + float2(11.3, 2.4), 433u);
     if (aa4 > 0.02) vMicro = vnoise2(p * 900.0 + float2(5.7, 9.1), 434u);
     if (aaMid > 0.02) vMid = vnoise2(p * 34.0 + float2(1.7, 4.2), 436u);
+    if (aaMid2 > 0.02) vGrainL = vnoise2(p * 26.0 + float2(6.4, 1.1), 437u);
+    if (aaFine > 0.02) vSil = vnoise2(p * 58.0 + float2(2.8, 8.2), 438u);
     float3 sand = sandBaseColor(p, wet * 0.92);
-    float microVar = (vCoarse - 0.5) * 0.16 * aaCoarse + (vMid - 0.5) * 0.20 * aaMid + (vMott - 0.5) * 0.24 * aaM
-                   + (vGrain - 0.5) * 0.28 * aa2 + (vFine - 0.5) * 0.30 * aa3 + (vMicro - 0.5) * 0.22 * aa4;
+    float microVar = (vCoarse - 0.5) * 0.26 * aaCoarse + (vMid - 0.5) * 0.32 * aaMid
+                   + (vGrainL - 0.5) * 0.38 * aaMid2 + (vSil - 0.5) * 0.34 * aaFine + (vMott - 0.5) * 0.36 * aaM
+                   + (vGrain - 0.5) * 0.42 * aa2 + (vFine - 0.5) * 0.38 * aa3 + (vMicro - 0.5) * 0.28 * aa4;
     sand *= 1.0 + microVar;
     // distance-stable low-frequency mineral / shell-lag / dampness variation (never aliases)
     // reuse the already-computed wet patch noise + one low-frequency fbm (no extra taps)
@@ -239,12 +244,14 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float shellLag = smoothstep(0.62, 0.86, broad2 * 0.68 + broad * 0.50);
     sand = lerp(sand, float3(0.82, 0.78, 0.70) * (0.74 + 0.26 * (1.0 - wet)), shellLag * 0.15 * (1.0 - 0.6 * wet));
     // dark heavy-mineral grains and pale shell/quartz fragments, resolved only where pixels can hold them
-    float darkSpeck = smoothstep(0.64, 0.84, vMid) * 0.16 * aaMid + smoothstep(0.74, 0.90, vGrain) * aa2 * 0.24
-                    + smoothstep(0.72, 0.88, vFine) * aa3 * 0.30;
+    float darkSpeck = smoothstep(0.62, 0.82, vMid) * 0.26 * aaMid + smoothstep(0.68, 0.86, vGrainL) * 0.24 * aaMid2
+                    + smoothstep(0.72, 0.88, vSil) * 0.26 * aaFine
+                    + smoothstep(0.72, 0.88, vGrain) * aa2 * 0.30 + smoothstep(0.70, 0.86, vFine) * aa3 * 0.34;
     sand *= 1.0 - darkSpeck * (0.85 - 0.35 * wet);
-    float shellSpeck = smoothstep(0.78, 0.92, vMott) * 0.22 * aaM + smoothstep(0.82, 0.95, vMicro) * aa4 * 0.42
-                     + smoothstep(0.88, 0.97, vFine) * aa3 * 0.24;
-    sand = lerp(sand, float3(0.84, 0.80, 0.72) * (0.70 + 0.30 * (1.0 - wet)), shellSpeck * 0.60);
+    float shellSpeck = smoothstep(0.76, 0.90, vMott) * 0.30 * aaM + smoothstep(0.80, 0.94, vGrainL) * 0.26 * aaMid2
+                     + smoothstep(0.82, 0.95, vMicro) * aa4 * 0.44 + smoothstep(0.84, 0.95, vFine) * aa3 * 0.34
+                     + smoothstep(0.80, 0.93, vSil) * 0.24 * aaFine;
+    sand = lerp(sand, float3(0.84, 0.80, 0.72) * (0.70 + 0.30 * (1.0 - wet)), shellSpeck * 0.62);
     // suspended sediment tints damp substrate slightly ochre
     sand = lerp(sand, sand * float3(0.84, 0.76, 0.64) + float3(0.020, 0.016, 0.010), sedTint * 0.35);
     // footprint compaction darkens damp sand; displaced rim sand is slightly paler and loose
@@ -337,13 +344,13 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float nBio1 = fbm2(p * 0.0115 + float2(1.3, 4.7), 3, 403u);
         float nBio2 = fbm2(p * 0.047 + float2(8.1, 2.2), 3, 404u);
         float nBio3 = fbm2(p * 0.19 + float2(3.4, 9.1), 3, 405u);
-        float grassZone = smoothstep(0.55, 1.75, elevAbove + 1.25 * (nBio1 - 0.5))
-                        * (1.0 - smoothstep(0.42, 0.85, slopeG));
-        grassMask = smoothstep(0.31, 0.57, nBio1 * 0.52 + nBio2 * 0.48) * grassZone;
-        float rockSlope = smoothstep(0.34, 0.78, slopeG + 0.26 * (nBio2 - 0.5));
-        float rockHigh = smoothstep(8.0, 16.0, elevAbove + 3.0 * (nBio2 - 0.5)) * smoothstep(0.16, 0.42, slopeG + 0.22 * nBio2);
-        rockMask = max(rockSlope * smoothstep(0.35, 1.3, elevAbove), rockHigh);
-        float dryInland = smoothstep(0.65, 1.6, elevAbove) * smoothstep(0.22, 0.60, nBio1 + nBio2 * 0.5 - 0.35);
+        float grassZone = smoothstep(0.95, 2.35, elevAbove + 1.25 * (nBio1 - 0.5))
+                        * (1.0 - smoothstep(0.46, 0.90, slopeG));
+        grassMask = smoothstep(0.34, 0.60, nBio1 * 0.52 + nBio2 * 0.48) * grassZone;
+        float rockSlope = smoothstep(0.40, 0.85, slopeG + 0.26 * (nBio2 - 0.5));
+        float rockHigh = smoothstep(9.0, 17.0, elevAbove + 3.0 * (nBio2 - 0.5)) * smoothstep(0.18, 0.46, slopeG + 0.22 * nBio2);
+        rockMask = max(rockSlope * smoothstep(0.45, 1.5, elevAbove), rockHigh);
+        float dryInland = smoothstep(1.15, 2.4, elevAbove) * smoothstep(0.24, 0.62, nBio1 + nBio2 * 0.5 - 0.35);
         grassMask = saturate(grassMask + 0.55 * dryInland * (1.0 - rockMask));
         float3 grassA = lerp(float3(0.062, 0.108, 0.032), float3(0.185, 0.232, 0.078), nBio2);
         float3 thatch = float3(0.285, 0.238, 0.120);

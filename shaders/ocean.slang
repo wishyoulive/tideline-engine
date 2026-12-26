@@ -306,6 +306,18 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
 
     // Substrate radiance seen through the water column + wave-focused caustics (Lambert 1/pi)
     float3 sandAlb = sandBaseColor(p, 1.0);
+    // granular subaqueous bed: resolved mineral speckle / coarse grains seen through the column
+    {
+        float sandFade = exp(-pixFoot * pixFoot * 55.0 * 55.0 * 2.2);
+        float gy = vnoise2(p * 68.0 + float2(3.3, 8.6), 446u);
+        float gx = vnoise2(p * 29.0 + float2(7.1, 2.4), 447u);
+        float gz = vnoise2(p * 120.0 + float2(1.9, 5.2), 448u);
+        sandAlb *= 1.0 + (gy - 0.5) * 0.42 * sandFade + (gx - 0.5) * 0.30 + (gz - 0.5) * 0.30 * sandFade;
+        float darkG = smoothstep(0.66, 0.85, gx) * 0.24 + smoothstep(0.72, 0.88, gy) * 0.26 * sandFade;
+        sandAlb *= 1.0 - darkG;
+        float shellG = smoothstep(0.80, 0.93, gx) * 0.20 + smoothstep(0.84, 0.95, gz) * 0.30 * sandFade;
+        sandAlb = lerp(sandAlb, float3(0.76, 0.73, 0.66), shellG * 0.55);
+    }
     float3 sandBed = sandAlb * (sunRad * max(L.y, 0.0) * sh + E_sky * 0.92) / PI;
     if (depthEff > 0.03 && depthEff < 1.3 && foamCoverage < 0.05) {
         // Winding ridged caustic network (lines, not isolated dots) with footprint AA so it
