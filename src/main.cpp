@@ -71,8 +71,8 @@ static void defineParams(){
     P.define("physics.live.couple", 1.0, "1", "Couple live physics outputs into sky, wind, audio and optics (0 = simulate only)", 0.0, 1.0);
     P.define("swash.friction", 0.025, "s/m^(1/3)", "Bottom friction: Manning n (semi-implicit drag; 0.025 ~ sand/gravel)", 0.0, 2.0);
     P.define("swash.infiltration", 2e-4, "m/s", "Darcy infiltration rate from water sheet into substrate (scaled by saturate(h/hRef))", 0.0, 1.0);
-    P.define("swash.evaporation", 5e-4, "1/s", "Substrate wetness evaporation/drying rate", 0.0, 10.0);
-    P.define("swash.drainage", 2e-3, "1/s", "Substrate gravity drainage rate (wetness decay)", 0.0, 10.0);
+    P.define("swash.evaporation", 0.004, "1/s", "Substrate wetness evaporation/drying rate", 0.0, 10.0);
+    P.define("swash.drainage", 0.02, "1/s", "Substrate gravity drainage rate (wetness decay)", 0.0, 10.0);
     P.define("swash.foamGen", 0.25, "1", "Foam generation scale where breaking/turbulent dissipation occurs", 0.0, 10.0);
     P.define("swash.foamDecay", 0.65, "1/s", "Suspended foam decay rate", 0.0, 10.0);
     P.define("swash.foamStrand", 0.5, "1", "Rate of foam stranding onto bed when water sheet falls below foamMinDepth", 0.0, 10.0);
@@ -97,8 +97,8 @@ static void defineParams(){
     P.define("swash.wind.drag", 0.0012, "1", "Surface wind shear drag coefficient", 0.0, 0.1);
     // ---- w3-foam-population: layered sea foam population state + optics ----
     P.define("swash.foam.population", 1.0, "1", "Foam model: 1 = new engine bubble-population physics driving restored procedural foam look (default), 0 = legacy scalar physics", 0.0, 1.0);
-    P.define("swash.foam.kThick0", 0.8, "1/s", "Fresh thick whitecap bursting decay rate (a_s=aRef)", 0.0, 20.0);
-    P.define("swash.foam.kRaft", 0.12, "1/s", "Stabilised floating raft decay rate", 0.0, 5.0);
+    P.define("swash.foam.kThick0", 1.4, "1/s", "Fresh thick whitecap bursting decay rate (a_s=aRef)", 0.0, 20.0);
+    P.define("swash.foam.kRaft", 0.30, "1/s", "Stabilised floating raft decay rate", 0.0, 5.0);
     P.define("swash.foam.raftYield", 0.012, "1", "Fraction of burst thick foam converted to persistent raft", 0.0, 1.0);
     P.define("swash.foam.subFrac", 0.35, "1", "Fraction of entrained air injected as submerged bubbles", 0.0, 1.0);
     P.define("swash.foam.C_brk", 1.1, "m", "Air entrainment scale from breaking indicator (calibrated for sparse surf foam)", 0.0, 5.0);
@@ -114,7 +114,7 @@ static void defineParams(){
     P.define("swash.foam.C_brksurf", 0.8, "1/s", "Surface thick-foam turbulent breakup number growth", 0.0, 10.0);
     P.define("swash.foam.C_kb", 0.1, "1", "Submerged turbulent breakup coefficient", 0.0, 5.0);
     P.define("swash.foam.aRef", 1.0e-3, "m", "Reference surface bubble radius for burst decay exponent", 1e-5, 1e-2);
-    P.define("swash.foam.kStrandMul", 0.5, "1", "Stranded foam decay = kStrandMul * kRaft", 0.0, 2.0);
+    P.define("swash.foam.kStrandMul", 1.2, "1", "Stranded foam decay = kStrandMul * kRaft", 0.0, 5.0);
     P.define("swash.foam.strandScale", 0.02, "m", "Gas volume per legacy bed.z stranded inventory unit", 1e-4, 1.0);
     P.define("swash.foam.ageMax", 600.0, "s", "Maximum surface foam age (clamp)", 1.0, 3600.0);
     P.define("swash.foam.FtMax", 0.003, "m", "Thick whitecap air thickness cap", 0.0, 1.0);

@@ -14,8 +14,8 @@ SwashParams readSwashParams() {
     p.enabled      = P.getf("swash.enabled", 1.0);
     p.friction     = P.getf("swash.friction", 0.025);
     p.infiltration = P.getf("swash.infiltration", 2e-4);
-    p.evaporation  = P.getf("swash.evaporation", 5e-4);
-    p.drainage     = P.getf("swash.drainage", 2e-3);
+    p.evaporation  = P.getf("swash.evaporation", 0.004);
+    p.drainage     = P.getf("swash.drainage", 0.02);
     p.foamGen      = P.getf("swash.foamGen", 0.25);
     p.foamDecay    = P.getf("swash.foamDecay", 0.65);
     p.foamStrand   = P.getf("swash.foamStrand", 0.5);
@@ -56,8 +56,8 @@ SwashParams readSwashParams() {
     p.capillary    = 0.2f;
     // ---- w3 foam population parameters ----
     p.foamPopulation = P.getf("swash.foam.population", 1.0);
-    p.foamKThick0    = P.getf("swash.foam.kThick0", 0.55);
-    p.foamKRaft      = P.getf("swash.foam.kRaft", 0.06);
+    p.foamKThick0    = P.getf("swash.foam.kThick0", 1.4);
+    p.foamKRaft      = P.getf("swash.foam.kRaft", 0.30);
     p.foamRaftYield  = P.getf("swash.foam.raftYield", 0.06);
     p.foamSubFrac    = P.getf("swash.foam.subFrac", 0.35);
     p.foamCBrk       = P.getf("swash.foam.C_brk", 1.1);
@@ -73,7 +73,7 @@ SwashParams readSwashParams() {
     p.foamCBrkSurf   = P.getf("swash.foam.C_brksurf", 0.8);
     p.foamCKb        = P.getf("swash.foam.C_kb", 0.1);
     p.foamARef       = P.getf("swash.foam.aRef", 1.0e-3);
-    p.foamKStrandMul = P.getf("swash.foam.kStrandMul", 0.5);
+    p.foamKStrandMul = P.getf("swash.foam.kStrandMul", 1.2);
     p.foamStrandScale= P.getf("swash.foam.strandScale", 0.02);
     p.foamAgeMax     = P.getf("swash.foam.ageMax", 600.0);
     p.foamFtMax      = P.getf("swash.foam.FtMax", 0.08);

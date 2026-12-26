@@ -710,6 +710,16 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                         hc -= infDepth;
                         wetNew = std::min(1.0, wetNew + infDepth / WET_CAP);
                     }
+                    // Capillary film drainage for thin backwash sheets (seconds, not minutes)
+                    if (hc > 0.0 && hc < 0.05) {
+                        const double filmK = 0.70 * saturate(1.0 - hc / 0.05);
+                        const double drain = hc * (1.0 - std::exp(-filmK * dt));
+                        const double room = std::max(0.0, 1.0 - wetNew) * WET_CAP;
+                        const double sink = std::min(drain, room);
+                        hc -= drain; // excess beyond bed storage percolates deeper/returns to groundwater
+                        wetNew = std::min(1.0, wetNew + sink / WET_CAP);
+                        if (hc < 2e-4) hc = 0.0;
+                    }
                 }
                 if (!std::isfinite(wetNew)) wetNew = 0.0;
                 wetNew = clampd(wetNew * std::exp(-(params.drainage + params.evaporation) * dt), 0.0, 1.0);

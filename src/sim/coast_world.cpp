@@ -28,8 +28,8 @@ void CoastWorldSim::readParams() {
     auto& p = sim.params;
     p.friction = P.getf("swash.friction", 0.025f);
     p.infiltration = P.getf("swash.infiltration", 2e-4f);
-    p.evaporation = P.getf("swash.evaporation", 5e-4f);
-    p.drainage = P.getf("swash.drainage", 2e-3f);
+    p.evaporation = P.getf("swash.evaporation", 0.004f);
+    p.drainage = P.getf("swash.drainage", 0.02f);
     p.foamGen = P.getf("swash.foamGen", 0.25f);
     p.foamDecay = P.getf("swash.foamDecay", 0.65f);
     p.foamStrand = P.getf("swash.foamStrand", 0.5f);
@@ -59,8 +59,8 @@ void CoastWorldSim::readParams() {
     p.maxDz = P.getf("shore.maxDz", 0.06f);
     p.dryTau = P.getf("shore.dryTau", 45.0f);
     p.foamPopulation = P.getf("swash.foam.population", 1.0f) > 0.5f;
-    p.foamKThick0 = P.getf("swash.foam.kThick0", 0.8f);
-    p.foamKRaft = P.getf("swash.foam.kRaft", 0.12f);
+    p.foamKThick0 = P.getf("swash.foam.kThick0", 1.4f);
+    p.foamKRaft = P.getf("swash.foam.kRaft", 0.30f);
     p.foamRaftYield = P.getf("swash.foam.raftYield", 0.012f);
     p.foamSubFrac = P.getf("swash.foam.subFrac", 0.35f);
     p.foamCBrk = P.getf("swash.foam.C_brk", 1.1f);
@@ -74,7 +74,7 @@ void CoastWorldSim::readParams() {
     p.foamGBMax = P.getf("swash.foam.GbMax", 0.0002f);
     p.foamNsMax = P.getf("swash.foam.NsMax", 1.0e12f);
     p.foamStrandScale = P.getf("swash.foam.strandScale", 0.02f);
-    p.foamKStrandMul = P.getf("swash.foam.kStrandMul", 0.5f);
+    p.foamKStrandMul = P.getf("swash.foam.kStrandMul", 1.2f);
     p.foamCWind = P.getf("swash.foam.C_wind", 0.25f);
     p.foamInitFt = P.getf("swash.foam.initFt", 0.0f);
     p.foamInitFr = P.getf("swash.foam.initFr", 0.0f);

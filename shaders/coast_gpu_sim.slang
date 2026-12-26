@@ -554,8 +554,12 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float k
     float dFtGen = 0.0;
     float fgen = max(foamGen, 0.0);
     if (fgen > 0.0) {
-        float S_air = fgen * (C_brk * breakInt * saturate(speed / 1.2)
-                            + C_tke * sqrt(max(kNew - 0.02, 0.0)));
+        // Deadband: only genuine breaking events entrain air. Without this gate, the small
+        // convergence/Froude residual of every passing swell slowly seeds foam over the whole
+        // ocean until it accumulates into a permanent sheet over long runs.
+        float brkOn = sstep(0.07, 0.24, breakInt);
+        float S_air = fgen * (C_brk * breakInt * brkOn * saturate(speed / 1.2)
+                            + C_tke * saturate(breakInt * 4.0) * sqrt(max(kNew - 0.05, 0.0)));
         float U10 = max(windSpeed, 0.0);
         float W = 3.84e-6 * pow(U10, 3.41);
         S_air += C_wind * max(W - 0.01, 0.0) * saturate((U10 - 8.0) / 12.0);
@@ -1054,6 +1058,17 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
             wetNew = min(1.0, wetNew + infDepth / WET_CAP);
         }
     }
+    // Capillary film drainage: after backwash a millimetre-to-centimetre sheet must soak in or
+    // drain away within seconds instead of lingering as a permanent thin flood.
+    if (h > 0.0 && h < 0.05) {
+        float filmK = 0.70 * saturate(1.0 - h / 0.05);
+        float drain = h * (1.0 - exp(-filmK * dt));
+        float room = max(0.0, 1.0 - wetNew) * WET_CAP;
+        float sink = min(drain, room);
+        h -= drain; // excess beyond bed storage percolates deeper/returns to groundwater
+        wetNew = min(1.0, wetNew + sink / WET_CAP);
+        if (h < 2e-4) h = 0.0;
+    }
     if (!(wetNew == wetNew)) wetNew = 0.0;
     wetNew = clamp(wetNew * exp(-(drainage + evaporation) * dt), 0.0, 1.0);
     if (!(h > minDepth)) { h = 0.0; qx = 0.0; qy = 0.0; }
@@ -1061,6 +1076,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     // ---- breaking diagnostics, TKE, Shields sediment ----
     float Fr = 0.0;
     float breakInt = 0.0;
+    float foamBrk = 0.0;
     float theta = 0.0;
     float kNew = tkeC;
     if (h > minDepth) {
@@ -1074,33 +1090,9 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         float slopeEta = sqrt(slX * slX + slZ * slZ);
         float steepBreak = sstep(0.08, 0.30, slopeEta) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.05, 0.24, h);
         breakInt = saturate(sstep(0.38, 1.00, Fr) * saturate(speed / 0.65) + conv * 0.45 + steepBreak * 0.85);
-        // Depth-limited breaking from the shared spectral WaveUB slope (same field as the ocean
-        // shader): shoaling steep crests in the surf zone entrain bubbles in the population model.
-        {
-            float depthS = max(h, 0.02);
-            float fadeS = sstep(0.0, 0.55, depthS) * sstep(-0.02, 0.22, depthS);
-            float sgx = 0.0, sgz = 0.0;
-            float xc = x0 + (float(i) + 0.5) * cell;
-            float zc = z0 + (float(j) + 0.5) * cell;
-            int nCompS = int(wv.hdr[0].x + 0.5);
-            for (int ci2 = 0; ci2 < 10; ci2++) {
-                if (ci2 >= nCompS) break;
-                float4 A2 = wv.compA[ci2];
-                if (A2.w <= 1e-4) continue;
-                float4 B2 = wv.compB[ci2];
-                if (B2.w >= 3.5) continue;
-                float ks2;
-                float kl2 = swWaveDispersionShoal(A2.z, depthS, ks2);
-                float aE2 = A2.w * ks2 * fadeS;
-                float ph2 = B2.x * time - kl2 * (A2.x * xc + A2.y * (zc - z0)) + B2.y;
-                float c2 = cos(ph2);
-                sgx += -aE2 * kl2 * A2.x * c2;
-                sgz += -aE2 * kl2 * A2.y * c2;
-            }
-            float waveSlopeS = sqrt(sgx * sgx + sgz * sgz);
-            float waveBreakS = sstep(0.010, 0.055, waveSlopeS) * (1.0 - sstep(1.8, 3.8, h)) * sstep(0.01, 0.16, h);
-            breakInt = saturate(breakInt + 0.40 * waveBreakS);
-        }
+        // Foam entrainment obeys the same Froude supercritical criterion as the CPU new-engine
+        // bubble model: only shallow surf bores aerate, not ordinary deep-water swell convergence.
+        foamBrk = saturate(sstep(0.55, 1.10, Fr)) * sstep(0.02, 0.06, h);
         theta = (manningCell * manningCell * speed * speed) /
                 max(SPEC_GRAV_MINUS1 * GRAIN_D50 * max(h13, 1e-5), 1e-9);
         float pShear = 3.0 * nuT * strainMag * strainMag;
@@ -1133,7 +1125,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float strandNew = strandC;
     if (usePop) {
         float legacyF = 0.0;
-        evolveFoam(fState, h, speed, breakInt, kNew, dt, foamGen, windSpeed, foamStrand, foamMinDepth,
+        evolveFoam(fState, h, speed, foamBrk, kNew, dt, foamGen, windSpeed, foamStrand, foamMinDepth,
                    foamMax, u, v, strandNew, legacyF);
         foam = legacyF;
         foamOut[int2(i, j)] = fState.q;

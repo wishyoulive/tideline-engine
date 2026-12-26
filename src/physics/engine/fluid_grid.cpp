@@ -125,8 +125,11 @@ void FluidGrid2D::stepFoam(double dt) {
         double speed = hh > 1e-7 ? std::sqrt(qx[k]*qx[k] + qy[k]*qy[k]) / hh : 0.0;
         double fr = speed / std::sqrt(gravity * std::max(hh, 1e-4));
         double brk = smooth01(0.55, 1.10, fr);
-        if(foamSources && hh > 0.01 && brk > 0.0) {
-            double S_air = foamCBrk * brk * speed * (0.5 + 0.5 * smooth01(0.01, 0.2, hh));
+        // Only breaking bores with enough depth entrain air; thin-film runup spikes must not
+        // continuously seed foam. Cap entraining speed at a physical bore velocity.
+        if(foamSources && hh > 0.03 && brk > 0.0) {
+            double vgen = std::min(speed, 3.0);
+            double S_air = foamCBrk * brk * vgen * (0.5 + 0.5 * smooth01(0.01, 0.2, hh));
             double dFt = (1.0 - foamSubFrac) * S_air * dt;
             double dGb = foamSubFrac * S_air * dt;
             Ft[k] += dFt; Gb[k] += dGb;

@@ -75,8 +75,8 @@ struct CoastalParams {
     double dryTau = 45.0;
     // foam population controls (passed to FluidGrid2D)
     bool foamPopulation = true;
-    double foamKThick0 = 0.8;
-    double foamKRaft = 0.12;
+    double foamKThick0 = 1.4;
+    double foamKRaft = 0.30;
     double foamRaftYield = 0.012;
     double foamSubFrac = 0.35;
     double foamCBrk = 1.1;
