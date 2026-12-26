@@ -113,10 +113,12 @@ void World::generate(uint32_t s){
         {  27.5f,-3.0f, 1.55f, 1.00f, 1.35f, 1.15f, 1717u, 4 },
     };
     presets = {
-        { "Golden shore",   -1.2f, 15.2f, 1.72f,   -3.0f, -7.5f, 56.0f, 2.3,  -7.0, 10.0 },
-        { "Wet sand",        4.3f,  8.4f, 1.55f,  -62.0f, -8.0f, 58.0f, 1.7, -20.0, 15.0 },
-        { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 1.9,  -3.0, 12.0 },
-        { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 2.5, -14.0, 10.0 },
+        // sun elevation in degrees: keep preset 1 as golden hour (sun above horizon enough for
+        // readable water colour/translucency) and give presets 2-4 real daylight sea states.
+        { "Golden shore",   -1.2f, 15.2f, 1.72f,   -3.0f, -7.5f, 56.0f, 7.5, -22.0, 10.0 },
+        { "Wet sand",        4.3f,  8.4f, 1.55f,  -62.0f, -8.0f, 58.0f, 24.0, -38.0, 15.0 },
+        { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 32.0, -42.0, 12.0 },
+        { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 18.0, -28.0, 10.0 },
     };
     // Canonical multi-phase material/rock state shared by rendering, solver, swash init and audio.
     buildMaterialTable(materials);

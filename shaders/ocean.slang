@@ -198,17 +198,39 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
             aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 5.2; dg += A * aa * k * d * cos(ph); }
         L = 0.055; if (pixFoot < L * 4.5) { A = 0.00065; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.92, 0.39));
             aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 1.4; dg += A * aa * k * d * cos(ph); }
+        // Oblique / cross-shore wind-sea components (different headings & speeds): real sea
+        // surfaces have a 2D directional spread, breaking coherent shore-parallel stripe crests.
+        L = 5.8; if (pixFoot < L * 4.5) { A = 0.058; k = TAU / L; w = sqrt(GRAV * k) * 1.06; d = normalize(float2(0.88, 0.28));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 2.9; dg += A * aa * k * d * cos(ph); }
+        L = 3.4; if (pixFoot < L * 4.5) { A = 0.036; k = TAU / L; w = sqrt(GRAV * k) * 0.95; d = normalize(float2(-0.92, 0.36));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 0.7; dg += A * aa * k * d * cos(ph); }
+        L = 1.25; if (pixFoot < L * 4.5) { A = 0.012; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.22, -0.97));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 3.6; dg += A * aa * k * d * cos(ph); }
+        L = 0.68; if (pixFoot < L * 4.5) { A = 0.0052; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(-0.96, -0.27));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 5.0; dg += A * aa * k * d * cos(ph); }
     }
     {
-        float2 q1 = p * float2(1.25, 1.9) + float2(0.35, -0.55) * t;
-        float2 q2 = p * float2(3.1, 4.4) + float2(-0.5, -1.1) * t;
+        // Multi-scale non-periodic wind chop (cross directions + slow advection): breaks up the
+        // coherent spectral swell into irregular facets instead of parallel stripes.
+        float2 q1 = p * float2(1.25, 1.9) + float2(0.35, -0.55) * t + float2(1.7, 3.1);
+        float2 q2 = p * float2(3.1, 4.4) + float2(-0.5, -1.1) * t + float2(4.2, 0.8);
+        float2 q3 = p * float2(0.58, 0.74) + float2(0.18, 0.29) * t + float2(7.3, 1.4);
+        float2 q4 = p * float2(6.2, 5.1) + float2(1.3, -0.8) * t + float2(2.1, 6.6);
+        float2 q5 = p * float2(11.0, 8.5) + float2(-1.7, 2.2) * t + float2(0.6, 4.9);
         float aa1 = noiseAA(pixFoot, 1.4);
         float aa2 = noiseAA(pixFoot, 3.4);
-        float2 g1 = float2(0.0, 0.0);
-        if (aa1 > 0.02) noiseGrad2(q1, 551u, g1);
-        float2 g2 = float2(0.0, 0.0);
-        if (aa2 > 0.02) noiseGrad2(q2, 552u, g2);
-        dg += (g1 * 0.105 * aa1 + g2 * 0.064 * aa2) * noiseFade * (0.6 + 0.5 * swell);
+        float aa3 = noiseAA(pixFoot, 0.7);
+        float aa4 = noiseAA(pixFoot, 6.5);
+        float aa5 = noiseAA(pixFoot, 10.5);
+        float2 g1 = float2(0.0, 0.0); if (aa1 > 0.02) noiseGrad2(q1, 551u, g1);
+        float2 g2 = float2(0.0, 0.0); if (aa2 > 0.02) noiseGrad2(q2, 552u, g2);
+        float2 g3 = float2(0.0, 0.0); if (aa3 > 0.02) noiseGrad2(q3, 553u, g3);
+        float2 g4 = float2(0.0, 0.0); if (aa4 > 0.02) noiseGrad2(q4, 554u, g4);
+        float2 g5 = float2(0.0, 0.0); if (aa5 > 0.02) noiseGrad2(q5, 555u, g5);
+        // wind patchiness: gust envelopes modulate chop energy spatially
+        float gust = 0.72 + 0.56 * fbm2(p * 0.055 + float2(0.13, -0.07) * t, 2, 556u);
+        dg += (g3 * 0.160 * aa3 + g1 * 0.175 * aa1 + g2 * 0.125 * aa2
+             + g4 * 0.078 * aa4 + g5 * 0.042 * aa5) * noiseFade * gust * (0.55 + 0.50 * swell);
     }
 
     // ---- surface slope: analytic swell outside the domain, simulated free surface inside.

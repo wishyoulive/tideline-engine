@@ -382,15 +382,18 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float hazeFade = 1.0 - exp(-dist * 0.004);
     float cosT = saturate(dot(Ns, V));
     float Fs = FresnelSchlick(cosT, 0.02);
-    float2 refUVs = uvS + float2(Ns.x, -Ns.z) * 0.022 + float2(ripGrad.x, -ripGrad.y) * 0.085;
-    refUVs = clamp(refUVs, float2(0.002, 0.002), float2(0.998, 0.998));
+    float2 refUVsRaw = uvS + float2(Ns.x, -Ns.z) * 0.022 + float2(ripGrad.x, -ripGrad.y) * 0.085;
+    float2 refUVs = clamp(refUVsRaw, float2(0.002, 0.002), float2(0.998, 0.998));
+    float reflEdgeS = smoothstep(0.0, 0.075, refUVsRaw.x) * smoothstep(0.0, 0.075, 1.0 - refUVsRaw.x)
+                    * smoothstep(0.0, 0.075, refUVsRaw.y) * smoothstep(0.0, 0.075, 1.0 - refUVsRaw.y);
     float3 reflPlanarS = reflTex.SampleLevel(sampClamp, refUVs, 0.0).rgb;
     float3 skyReflS = sampleSky(skyTex, sampSky, reflect(-V, Ns));
     if (u.p5.x > 0.5) reflPlanarS = skyReflS;
+    reflPlanarS = lerp(skyReflS, reflPlanarS, reflEdgeS);
     float wetIndent = fpDep * fpWet;
-    float planarMixS = saturate(0.12 + 0.80 * wet) * (1.0 - 0.50 * hazeFade);
+    float planarMixS = saturate(0.12 + 0.80 * wet) * (1.0 - 0.50 * hazeFade) * reflEdgeS;
     float3 reflS = lerp(skyReflS, reflPlanarS, planarMixS);
-    float reflWeight = min(saturate(Fs * (0.28 + 1.25 * wet + 0.55 * wetIndent) + 0.025 * wet), 0.58);
+    float reflWeight = min(saturate(Fs * (0.24 + 1.05 * wet + 0.50 * wetIndent) + 0.018 * wet), 0.46);
     float3 sandCol = lerp(litSand, reflS, reflWeight);
     sandCol = lerp(sandCol, grassLit, grassMask);
     sandCol = lerp(sandCol, rockLit, rockMask * (1.0 - 0.45 * grassMask));
@@ -416,16 +419,28 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float spd = length(vel);
         float2 w1; noiseGrad2(p * 3.1 + vel * t * 1.4, 611u, w1);
         float2 w2; noiseGrad2(p * 7.3 - vel * t * 1.9 + float2(2.7, 1.3), 612u, w2);
+        float2 w3; noiseGrad2(p * 14.5 - vel * t * 2.4 + float2(5.1, 0.4), 613u, w3);
         float pixFoot = dist * (2.0 * u.camRight.w / max(u.p0.y, 1.0)) / max(V.y, 0.07);
         float aaW1 = noiseAA(pixFoot, 3.1);
         float aaW2 = noiseAA(pixFoot, 7.3);
-        float microAmp = (0.018 + 0.045 * saturate(spd / 2.0)) * saturate(h / 0.03);
-        float2 waterMicro = (w1 * 0.6 * aaW1 + w2 * 0.4 * aaW2) * microAmp;
+        float aaW3 = noiseAA(pixFoot, 14.5);
+        float microAmp = (0.032 + 0.075 * saturate(spd / 2.0)) * saturate(h / 0.025);
+        float2 waterMicro = (w1 * 0.52 * aaW1 + w2 * 0.34 * aaW2 + w3 * 0.16 * aaW3) * microAmp;
         float3 Nw = normalize(float3(-(hg.x + waterMicro.x), 1.0, -(hg.y + waterMicro.y)));
         float popOn = u.p7.w;
         float2 foamBubbles = float2(foamState.Gb, foamState.a_b);
+        // Shallow-water caustics on the sandy bed seen through the swash sheet (moving light net)
+        float3 bedCaustic = litSand;
+        if (h > 0.01 && h < 1.4) {
+            float cf1 = fbm2(p * float2(1.15, 1.40) + float2(0.12 * t, -0.09 * t), 3, 593u);
+            float cf2 = fbm2(p * float2(2.30, 2.65) + float2(-0.10 * t, 0.13 * t), 2, 594u);
+            float ridge = abs(cf1 * 1.55 + cf2 * 0.60 - 1.05);
+            float caust = pow(saturate(1.0 - ridge), 3.0) * 2.1 * noiseAA(pixFoot, 1.3);
+            float cFade = exp(-h * 1.7) * smoothstep(0.01, 0.08, h);
+            bedCaustic += litSand * float3(0.70, 0.92, 1.0) * caust * cFade * 0.55 * (0.35 + 0.65 * sh);
+        }
         float3 waterCol = shadeWaterSurfaceCore(p, wp, Nw, V, dist, h, vel, simFoamOpacity(foamF), sedTint, t,
-                                                litSand, sunRad, skyAmb, L, sh, 0.78, uvS,
+                                                bedCaustic, sunRad, skyAmb, L, sh, 0.78, uvS,
                                                 skyTex, sampSky, reflTex, sampClamp,
                                                 foamState, foamBubbles, 0.0, pixFoot);
         col = lerp(col, waterCol, sheetCover);

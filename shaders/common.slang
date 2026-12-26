@@ -676,10 +676,10 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     float3 Ed = sunRad * max(L.y, 0.0) * sh + E_sky * 0.92;
     // Clear coastal water: spectral RRS plus a small depth-dependent volume-scatter term
     // (Rayleigh/particulate) so shallow water reads turquoise/blue instead of a flat tinted bed.
-    float3 R_inf = WATER_RRS * float3(1.16, 1.12, 1.08) + float3(0.006, 0.026, 0.038);
-    float3 L_inf = Ed * R_inf;
+    float3 R_inf = WATER_RRS * float3(1.10, 1.16, 1.24) + float3(0.004, 0.026, 0.046);
+    float3 L_inf = Ed * R_inf * float3(0.88, 1.02, 1.16);
     float3 underwater = bedLit * trans + L_inf * (1.0 - trans);
-    underwater += Ed * float3(0.006, 0.040, 0.048) * (1.0 - exp(-dep * 1.35)) * (0.45 + 0.55 * saturate(N.y));
+    underwater += Ed * float3(0.004, 0.043, 0.060) * (1.0 - exp(-dep * 1.35)) * (0.45 + 0.55 * saturate(N.y));
     // w3 submerged bubble column: extinction + scattering changes the water-column term;
     // exact identity when bubbles.x == 0.
     if (bubbles.x > 1e-12 && bubbles.y > 1e-6) {
@@ -707,7 +707,7 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
         if (base.x > 0.003 && base.x < 0.997 && base.y > 0.003 && base.y < 0.997) {
             float sig = max(u.wave.hdr[1].w, 0.02);
             float roughMul = clamp(u.p2.w / 0.09, 0.3, 4.0);
-            float blur = clamp(0.0020 + 0.020 * sig * roughMul + dist * 0.00005, 0.0015, 0.05);
+            float blur = clamp(0.0009 + 0.0065 * sig * roughMul + dist * 0.000025, 0.0008, 0.018);
             float2 bsc = float2(blur / max(u.camUp.w, 0.1), blur);
             float2 uvC = clamp(base, float2(0.003, 0.003), float2(0.997, 0.997));
             pl = reflTex.SampleLevel(sampClamp, uvC, 0.0).rgb * 0.36;
@@ -719,16 +719,35 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
             }
         }
     }
-    float wPl = planarStrength * (1.0 - 0.22 * (1.0 - exp(-dist * 0.003)));
+    // Planar reflection fades to physical sky reflection near screen edges (avoids clamped
+    // edge smear / vertical strip seams in the planar mirror target).
+    float2 baseEdge = cq.w > 1e-4 ? (cq.xy / cq.w) * 0.5 + 0.5 : float2(-1.0, -1.0);
+    float reflEdge = smoothstep(0.0, 0.08, baseEdge.x) * smoothstep(0.0, 0.08, 1.0 - baseEdge.x)
+                   * smoothstep(0.0, 0.08, baseEdge.y) * smoothstep(0.0, 0.08, 1.0 - baseEdge.y);
+    float wPl = planarStrength * (1.0 - 0.22 * (1.0 - exp(-dist * 0.003))) * reflEdge;
     float3 refl = lerp(skyRefl, pl, saturate(wPl));
     float3 col = lerp(underwater, refl, F);
 
-    // ---- direct sun glint: single GGX with Cox-Munk unresolved slope width (no fudge gain)
+    // ---- direct sun glint: single GGX with Cox-Munk unresolved slope width + fine sparkle
     float ndl = saturate(dot(N, L));
     float roughMulG = clamp(u.p2.w / 0.09, 0.3, 4.0);
     float alphaG = clamp(u.wave.hdr[1].w * roughMulG, 0.02, 0.65);
     float spec = ggxSpecAlpha(N, L, V, alphaG);
     col += sunRad * spec * ndl * sh * F;
+    // sparkling facets: tiny sun-aligned glints riding the resolved wave slope; band-limited by
+    // the water pixel footprint so far field stays clean (no shimmering noise carpet).
+    {
+        float3 Hh = normalize(L + V);
+        float ndh = saturate(dot(N, Hh));
+        float glintFade = exp(-pixFoot * pixFoot * 18.0 * 18.0 * 2.2);
+        if (glintFade > 0.02) {
+            float2 gp = floor(p * 34.0 + float2(0.6, -0.4) * time);
+            float gh = hash21(gp, 671u);
+            float gh2 = hash21(gp + float2(7.3, 2.1), 672u);
+            float gl = pow(ndh, 120.0) * smoothstep(0.55, 0.95, gh) * (0.35 + 0.65 * gh2);
+            col += sunRad * gl * ndl * sh * (0.35 + 0.65 * F) * glintFade * 0.85;
+        }
+    }
 
     // ---- foam: layered population optics (default) or legacy scalar lace (A/B) ----
     if (populationOn > 0.5) {
