@@ -151,9 +151,17 @@
     (local solver wetness turgor & burial senescence tests).
   - terrain grass substrate upgraded to multi-scale clumped sward/soil-gap/blade-streak shading;
     bark/leaf micro-normals, vein hierarchy, base-to-tip gradients, stronger wet gloss/backlight.
-- REMAINING foliage extensions: flowers/fruit/coconuts + consumption later (content tier), more
-  species/ecology succession, GPU instancing/LOD for massive forests, exact leaf collision with
-  terrain/player/rocks (currently wind/player push + droop), cellular secondary growth visual rings.
+- DONE: reproductive/storage tissues built from cells (`Petal`/`Fruit` cell types): shrub flower
+  clusters (palette white/pink/yellow/lavender + yellow centres), dune-grass seed heads (culm +
+  spikelets), coconut clusters on palms, pine cones on coastal pines; rendered by tissue-specific
+  shaders (petal/centre, straw grain, green-brown coconut husk, cone scales) with wet gloss/backlight.
+- DONE: coastal tile readback second stream (shore wetness, bed dz, wet+foam) feeds per-plant local
+  soil moisture, sand burial/erosion stress and salt multiplier; foliage_test 44/0 (adds local
+  wetness/turgor, burial senescence, reproductive tissue checks).
+- REMAINING foliage extensions: harvestable fruit/coconut consumption + tools later (content tier),
+  more species/ecology succession, GPU instancing/LOD for massive forests, exact leaf collision with
+  terrain/player/rocks (currently wind/player push + droop/terrain clamp not done), visual secondary
+  growth rings, GPU thermal throttling optimization.
 
 ## SOON AFTER — Visual/world fidelity
 - Tree/vegetation system (procedural growth, wind response, materials, ecology) — later per user.

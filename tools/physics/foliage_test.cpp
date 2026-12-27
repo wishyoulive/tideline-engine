@@ -51,6 +51,16 @@ int main(){
         chk(ok && p.cells.size()>30 && xylem>5 && pal>5 && root>3 && p.leaves.size()>5, "cellular_tissue_build", n);
         chk(finitePlant(p), "init_finite", n);
         chk(p.meristemDivisions>5, "meristem_divisions", n);
+        int nflower=0, nseed=0, nnut=0, ncone=0;
+        for(const auto& lf:p.leaves){
+            if(lf.shape==LeafShape::FlowerCluster) nflower++;
+            else if(lf.shape==LeafShape::SeedHead) nseed++;
+            else if(lf.shape==LeafShape::CoconutCluster) nnut++;
+            else if(lf.shape==LeafShape::PineCone) ncone++;
+        }
+        char d[160]; snprintf(d,sizeof(d),"si=%d flower=%d seedhead=%d coconut=%d cone=%d", si, nflower, nseed, nnut, ncone);
+        bool reproOk = (si==0 ? nseed>0 : (si==1 ? nflower>0 : (si==2 ? nnut>0 : ncone>0)));
+        chk(reproOk, "reproductive_tissue_built", d);
         double expected = speciesDefaultHeight((Species)si);
         chk(p.height > expected*0.35 && p.height < expected*2.2, "species_height_range", n);
         Plant p2; initPlant(p2, pl, env);

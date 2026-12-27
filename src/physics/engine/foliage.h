@@ -18,10 +18,12 @@ namespace fol {
 enum class Species : uint8_t { DuneGrass = 0, BeachShrub = 1, CoconutPalm = 2, CoastalPine = 3 };
 enum class CellType : uint8_t {
     Meristem = 0, Xylem = 1, Phloem = 2, Bark = 3,
-    Palisade = 4, Spongy = 5, Epidermis = 6, Root = 7, RootHair = 8
+    Palisade = 4, Spongy = 5, Epidermis = 6, Root = 7, RootHair = 8,
+    Petal = 9, Fruit = 10
 };
 enum class NodeKind : uint8_t { Stem = 0, Branch = 1, Root = 2, Leaf = 3 };
-enum class LeafShape : uint8_t { GrassBlade = 0, BroadLeaf = 1, PalmFrond = 2, PineCluster = 3 };
+enum class LeafShape : uint8_t { GrassBlade = 0, BroadLeaf = 1, PalmFrond = 2, PineCluster = 3,
+    FlowerCluster = 4, SeedHead = 5, CoconutCluster = 6, PineCone = 7 };
 
 struct FoliageWeather {
     double windSpeed = 4.5;        // m/s at 10 m

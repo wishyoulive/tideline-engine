@@ -146,7 +146,7 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
     // procedural micro-normal: cell/vein crinkle for leaves, bark ridges for wood
     float2 ng = float2(0.0, 0.0);
     float3 Nf = N;
-    if (tissue > 0.5) {
+    if (tissue > 0.5 && tissue < 4.5) {
         float2 nuv = i.uv * float2(7.0, 18.0) + float2(plantIdx * 2.3, i.extra.x * 0.37);
         noiseGrad2(nuv, 831u, ng);
         float2 nuv2 = wp.xz * 31.0 + wp.y * 17.0;
@@ -174,7 +174,7 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
         float rough = lerp(0.82, 0.38, wet);
         float spec = ggxSpec(Nf, L, V, rough);
         col += sunRad * spec * ndl * sh * (0.06 + 0.22 * wet);
-    } else {
+    } else if (tissue < 4.5) {
         // photosynthetic tissue (leaf / blade / palm frond / needle cluster)
         float3 green;
         float tintId = ps.b.w;
@@ -204,6 +204,63 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
             float glint = pow(saturate(dot(Nf, normalize(L + V))), 90.0) * (0.3 + 0.7 * wet);
             col += sunRad * glint * sh * 0.25;
         }
+    } else {
+        // reproductive / storage tissue: petals + flower centre, grass seed heads, coconuts, cones
+        float wet = saturate(ps.a.z);
+        float health = saturate(ps.b.x);
+        float sen = saturate(ps.a.y);
+        float leafHash = frac(plantIdx * 0.6180339 + floor(wp.x * 1.7 + wp.z * 0.9) * 0.173);
+        float3 alb;
+        float rough = 0.62;
+        if (tissue > 8.5) {
+            alb = float3(0.95, 0.72, 0.12) * (0.75 + 0.25 * health);          // pollen centre
+            alb = lerp(alb, float3(0.35, 0.25, 0.10), sen * 0.7);
+        } else if (tissue > 4.5 && tissue < 5.5) {
+            // petal palette: white / pale pink / warm yellow / lavender
+            float3 c0 = float3(0.88, 0.85, 0.76);
+            float3 c1 = float3(0.82, 0.36, 0.50);
+            float3 c2 = float3(0.92, 0.78, 0.22);
+            float3 c3 = float3(0.58, 0.42, 0.82);
+            if (leafHash < 0.30) alb = c0;
+            else if (leafHash < 0.56) alb = c1;
+            else if (leafHash < 0.80) alb = c2;
+            else alb = c3;
+            alb *= 1.1 - 0.45 * abs(i.uv.x - 0.5) - 0.12 * i.uv.y;
+            alb = lerp(alb, float3(0.40, 0.30, 0.14), sen * 0.6 + (1.0 - health) * 0.35);
+            rough = 0.55;
+        } else if (tissue > 5.5 && tissue < 6.5) {
+            float grain = vnoise2(wp.xz * 75.0 + float2(wp.y * 40.0, i.uv.y * 9.0), 851u);
+            alb = lerp(float3(0.54, 0.45, 0.22), float3(0.74, 0.63, 0.36), grain);
+            alb *= 0.80 + 0.26 * i.uv.y;
+            alb = lerp(alb, float3(0.36, 0.31, 0.18), sen * 0.5);
+            rough = 0.68;
+        } else if (tissue > 6.5 && tissue < 7.5) {
+            // coconut husk: green young fruit to brown mature husk, fibrous ribs
+            float fibre = fbm2(wp.xz * float2(20.0, 5.0) + float2(wp.y * 14.0, 0.0), 2, 852u);
+            float3 young = float3(0.22, 0.30, 0.085);
+            float3 ripe = float3(0.31, 0.215, 0.105);
+            alb = lerp(young, ripe, saturate(0.35 + 0.55 * sen + 0.25 * leafHash));
+            alb *= 0.78 + 0.40 * fibre;
+            if (sen > 0.55) alb = lerp(alb, float3(0.10, 0.075, 0.045), 0.45);
+            alb *= 1.0 - 0.35 * wet;
+            rough = 0.42;
+        } else {
+            // pine cone scales
+            float sc = fbm2(wp.xz * 55.0 + float2(i.uv.y * 12.0, wp.y * 35.0), 2, 853u);
+            alb = lerp(float3(0.20, 0.12, 0.06), float3(0.42, 0.29, 0.15), sc);
+            alb *= 0.82 + 0.26 * i.uv.y;
+            rough = 0.78;
+        }
+        float3 Nf2 = Nf;
+        float ndl2 = saturate(dot(Nf2, L));
+        float3 light = sunRad * ndl2 * sh * (tissue > 7.5 ? 0.95 : 1.05) + amb * (0.72 + 0.40 * ao) * 1.85;
+        col = alb * light;
+        if (tissue < 5.5 || (tissue > 8.5)) {
+            float back = pow(saturate(dot(V, -L)), 1.8);
+            col += sunRad * alb * float3(1.0, 0.92, 0.72) * back * sh * 0.42 * health;
+        }
+        float spec = ggxSpec(Nf2, L, V, lerp(rough, rough * 0.42, wet));
+        col += sunRad * spec * ndl2 * sh * (0.08 + 0.55 * wet + (tissue > 6.5 && tissue < 7.5 ? 0.18 : 0.0));
     }
 
     // atmospheric / underwater fog

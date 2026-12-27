@@ -158,6 +158,21 @@ void addLeafTissueCells(Plant& p, uint32_t leafIdx, LeafShape shape, double area
     Leaf& lf = p.leaves[leafIdx];
     double vol = std::max(area, 1e-5) * std::max(thickness, 4e-4);
     uint32_t first = (uint32_t)p.cells.size();
+    if(shape == LeafShape::FlowerCluster){
+        // petal epidermis cells (pigment) + a few mesophyll/epidermis cells
+        for(int i = 0; i < 3; ++i) addCell(p, CellType::Petal, lf.node, leafIdx, vol * 0.22, 0.18, 0.90, 0.06);
+        addCell(p, CellType::Epidermis, lf.node, leafIdx, vol * 0.12, 0.35, 0.85, 0.04);
+        tagLeafCells(p, leafIdx, first, (uint32_t)p.cells.size() - first);
+        return;
+    }
+    if(shape == LeafShape::SeedHead || shape == LeafShape::CoconutCluster || shape == LeafShape::PineCone){
+        // storage/fruit cells with low chlorophyll + protective epidermis
+        int nf = (shape == LeafShape::CoconutCluster) ? 5 : 3;
+        for(int i = 0; i < nf; ++i) addCell(p, CellType::Fruit, lf.node, leafIdx, vol * (0.85 / (double)nf), 0.42, 0.82, 0.04);
+        addCell(p, CellType::Epidermis, lf.node, leafIdx, vol * 0.12, 0.55, 0.74, 0.02);
+        tagLeafCells(p, leafIdx, first, (uint32_t)p.cells.size() - first);
+        return;
+    }
     double chl = (shape == LeafShape::PineCluster) ? 0.82 : 0.74;
     // palisade (light capture), spongy mesophyll (gas exchange), epidermis (protection/wetness)
     for(int i = 0; i < 2; ++i)
@@ -237,6 +252,12 @@ int addLeaf(Plant& p, int parentNode, LeafShape shape, double length, double wid
     return idx;
 }
 
+int countShape(const Plant& p, LeafShape shape){
+    int n = 0;
+    for(const auto& lf : p.leaves) if(lf.shape == shape) n++;
+    return n;
+}
+
 // ------------------------------------------------------------------------- cellular growth / architecture
 struct GrowthState {
     int stage = 0;
@@ -303,7 +324,21 @@ void buildPalmStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int fro
         }
         return;
     }
-    // mature: occasional new root hair / frond replacement if carbon available
+    if(gs.stage == 2){
+        // handled above: fronds count check moves to stage 3 when full; note stage 2 branch
+        // falls through to here only when fronds >= frondTarget (sets stage = 3 and returns).
+    }
+    if(gs.stage == 3){
+        int nuts = countShape(p, LeafShape::CoconutCluster);
+        if(nuts < 2){
+            double yaw = rng.range(0.0, 6.2831853);
+            int idx = addLeaf(p, gs.stemCursor, LeafShape::CoconutCluster, rng.range(0.38, 0.55), 0.30, 0.004,
+                               rng.range(1.15, 1.48), yaw, 0.70, rng, 0.035);
+            p.leaves[(size_t)idx].chlorophyll = 0.16;
+        } else {
+            gs.stage = 4;
+        }
+    }
 }
 
 void buildPineStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int branchTarget){
@@ -365,6 +400,22 @@ void buildPineStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int bra
             addLeaf(p, gs.stemCursor, LeafShape::PineCluster, cl, cl * 0.74, 0.0014, pitch, yaw, rng.range(0.55, 0.98), rng);
         } else {
             gs.stage = 3;
+        }
+        return;
+    }
+    if(gs.stage == 3){
+        int cones = countShape(p, LeafShape::PineCone);
+        if(cones < 3){
+            int node = gs.stemCursor;
+            for(int tries = 0; tries < 24; ++tries){
+                int cand = (int)(rng.unit() * (double)p.nodes.size()) % (int)p.nodes.size();
+                if(p.nodes[cand].kind == NodeKind::Branch){ node = cand; break; }
+            }
+            int idx = addLeaf(p, node, LeafShape::PineCone, rng.range(0.13, 0.21), 0.095, 0.002,
+                              rng.range(0.55, 1.15), rng.range(0.0, 6.2831853), rng.range(0.55, 0.98), rng, 0.018);
+            p.leaves[(size_t)idx].chlorophyll = 0.12;
+        } else {
+            gs.stage = 4;
         }
     }
 }
@@ -453,6 +504,24 @@ void buildShrubStep(Plant& p, GrowthState& gs, Rng& rng, int stemCount, int leaf
         } else {
             gs.stage = 4;
         }
+        return;
+    }
+    if(gs.stage == 4){
+        int flowers = countShape(p, LeafShape::FlowerCluster);
+        int flowerTarget = 12 + (int)(rng.unit() * 8.0);
+        if(flowers < flowerTarget){
+            int node = 0;
+            for(int tries = 0; tries < 40; ++tries){
+                int cand = (int)(rng.unit() * (double)p.nodes.size()) % (int)p.nodes.size();
+                if(p.nodes[cand].kind == NodeKind::Branch || p.nodes[cand].kind == NodeKind::Stem){ node = cand; break; }
+            }
+            int idx = addLeaf(p, node, LeafShape::FlowerCluster, rng.range(0.075, 0.13), rng.range(0.07, 0.12), 0.0015,
+                              rng.range(0.45, 1.25), rng.range(0.0, 6.2831853), rng.range(0.45, 0.98), rng,
+                              rng.range(0.006, 0.012));
+            p.leaves[(size_t)idx].chlorophyll = 0.10;
+        } else {
+            gs.stage = 5;
+        }
     }
 }
 
@@ -464,11 +533,25 @@ void buildGrassStep(Plant& p, GrowthState& gs, Rng& rng, int bladeTarget){
         gs.stage = 1; gs.stemCursor = base;
         return;
     }
-    int blades = (int)p.leaves.size();
+    int blades = countShape(p, LeafShape::GrassBlade);
+    if(gs.stage >= 2){
+        int heads = countShape(p, LeafShape::SeedHead);
+        int headTarget = 3 + (int)(rng.unit() * 3.0);
+        if(heads < headTarget){
+            int baseNode = gs.stemCursor;
+            if(!gs.branchTips.empty()) baseNode = gs.branchTips[(int)(rng.unit() * gs.branchTips.size()) % (int)gs.branchTips.size()];
+            int idx = addLeaf(p, baseNode, LeafShape::SeedHead, rng.range(0.42, 0.68), 0.030, 0.0012,
+                              rng.range(0.12, 0.42), rng.range(0.0, 6.2831853), 0.55, rng, 0.010);
+            p.leaves[(size_t)idx].chlorophyll = 0.20;
+        } else {
+            gs.stage = 3;
+        }
+        return;
+    }
     if(blades < bladeTarget){
         int baseNode = gs.stemCursor;
         // occasional tiller shoot
-        if(blades > 0 && blades % 4 == 0 && p.nodes.size() < 12){
+        if(blades > 0 && blades % 6 == 0 && p.nodes.size() < 8){
             double az = rng.range(0, 6.2831853);
             double tilt = rng.range(0.18, 0.42);
             V3d dir{std::sin(tilt)*std::cos(az), std::cos(tilt), std::sin(tilt)*std::sin(az)};
@@ -486,6 +569,8 @@ void buildGrassStep(Plant& p, GrowthState& gs, Rng& rng, int bladeTarget){
         double wid = rng.range(0.020, 0.034);
         addLeaf(p, attachNode, LeafShape::GrassBlade, len, wid, 0.0007, pitch, yaw, 0.4, rng);
         p.nodes[p.nodes.size() - 1].dragArea = len * wid * 0.6;
+    } else {
+        gs.stage = 2;
     }
 }
 
@@ -564,7 +649,7 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
     // Architecture growth driven by cell divisions. Each division event must be paid for from
     // photosynthetic carbon accumulated in leaves/cells; number of events differs by species/age.
     int days = (place.ageDays > 0.0) ? (int)std::max(1.0, place.ageDays) :
-               (sp == Species::DuneGrass ? 150 : (sp == Species::BeachShrub ? 320 : (sp == Species::CoconutPalm ? 1800 : 2200)));
+               (sp == Species::DuneGrass ? 240 : (sp == Species::BeachShrub ? 340 : (sp == Species::CoconutPalm ? 1800 : 2200)));
     int steps = std::min(days, 600);
     double lightBaseline = clampd(env.sunIntensity * std::max(0.25, std::sin(env.sunElevationRad)) * (1.0 - 0.45 * env.cloudCover), 0.08, 1.2);
     double tempFactor = smooth(1.0, 8.0, env.airTempC) * (1.0 - 0.8 * smooth(35.0, 45.0, env.airTempC));
@@ -620,10 +705,10 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
             }
             bool mature = false;
             switch(sp){
-                case Species::DuneGrass: mature = p.leaves.size() >= 30; break;
-                case Species::BeachShrub: mature = gs.stage >= 4; break;
-                case Species::CoconutPalm: mature = gs.stage >= 3; break;
-                case Species::CoastalPine: mature = gs.stage >= 3; break;
+                case Species::DuneGrass: mature = gs.stage >= 3; break;
+                case Species::BeachShrub: mature = gs.stage >= 5; break;
+                case Species::CoconutPalm: mature = gs.stage >= 4; break;
+                case Species::CoastalPine: mature = gs.stage >= 4; break;
             }
             if(mature){ p.growthBudget = std::min(p.growthBudget, 0.5); break; }
             (void)days;
@@ -667,7 +752,9 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
                                 (c.type == CellType::Palisade ? 0.82 : 0.55) : 0.04;
             }
         }
-        lf.chlorophyll = 0.78;
+        if(lf.shape == LeafShape::FlowerCluster) lf.chlorophyll = 0.10;
+        else if(lf.shape == LeafShape::SeedHead || lf.shape == LeafShape::CoconutCluster || lf.shape == LeafShape::PineCone) lf.chlorophyll = 0.16;
+        else lf.chlorophyll = 0.78;
         lf.turgor = 1.0; lf.health = 1.0;
     }
     p.ageS = (double)days * 86400.0;
@@ -725,7 +812,8 @@ void updateLeafColors(Plant& p, const FoliageWeather& env){
         (void)rainWet; (void)drying;
         lf.turgor = clampd(p.turgor * (0.85 + 0.15 * lf.health), 0.0, 1.0);
         // senescence / salt necrosis degrade chlorophyll; healthy leaves synthesize it
-        double wantChl = 0.80 * lf.health * (1.0 - 0.75 * lf.saltBurn) * (1.0 - 0.65 * lf.senescence);
+        bool repro = (lf.shape >= LeafShape::FlowerCluster);
+        double wantChl = (repro ? 0.14 : 0.80) * lf.health * (1.0 - 0.75 * lf.saltBurn) * (1.0 - 0.65 * lf.senescence);
         double chlRate = (wantChl > lf.chlorophyll) ? 0.000035 : 0.00010;
         lf.chlorophyll = clampd(lf.chlorophyll + (wantChl - lf.chlorophyll) * chlRate * (1.0 + 20.0 * std::max(0.0, env.rainRate)), 0.0, 1.0);
         lf.droop = clampd((1.0 - lf.turgor) * 1.15 + 0.18 * lf.saltBurn + 0.20 * lf.senescence + 0.10 * env.windSpeed / 20.0, 0.0, 1.0);
@@ -739,6 +827,8 @@ void updateLeafColors(Plant& p, const FoliageWeather& env){
             cell.health = lf.health;
             if(cell.type == CellType::Palisade || cell.type == CellType::Spongy){
                 cell.chlorophyll = clampd(lf.chlorophyll * (cell.type == CellType::Palisade ? 1.08 : 0.72), 0.0, 1.0);
+            } else if(cell.type == CellType::Petal || cell.type == CellType::Fruit){
+                cell.chlorophyll = clampd(lf.chlorophyll, 0.0, 1.0);
             }
             cell.carbon = lf.carbon / std::max(1u, lf.cellCount);
             cell.alive = lf.alive ? 1 : 0;

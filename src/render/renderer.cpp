@@ -1109,7 +1109,7 @@ void Renderer::rebuildFoliageMesh(){
                             addRibbon(bx0, by0, bz0, bx1, by1, bz1, 0.0, 0.28, 0.96, 3.0f, 0.58f, 1.0f);
                         }
                     }
-                } else { // PineCluster needles
+                } else if(lf.shape == phys::fol::LeafShape::PineCluster){
                     int nn = 8;
                     for(int k = 0; k < nn; ++k){
                         double ang = -1.35 + 2.70 * ((double)k / (double)(nn - 1));
@@ -1129,6 +1129,161 @@ void Renderer::rebuildFoliageMesh(){
                             rx[q] = px + sideX * w; ry[q] = py + sideY * w; rz[q] = pz;
                         }
                         addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 4.0f, 0.5f, 1.0f);
+                    }
+                } else if(lf.shape == phys::fol::LeafShape::FlowerCluster){
+                    // small stem + 4-5 open flowers (5 petals + yellow centre disc each)
+                    int ns = 4;
+                    std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
+                    for(int k = 0; k < ns; ++k){
+                        double t = (double)k / (double)(ns - 1);
+                        double w = 0.5 * std::max(0.004, L * 0.045) * (1.0 - 0.5 * t);
+                        lx[k] = -w; ly[k] = t * L; lz[k] = 0.0;
+                        rx[k] = w; ry[k] = t * L; rz[k] = 0.0;
+                    }
+                    addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 1.0f, 0.7f, 1.0f);
+                    int nf = 5;
+                    double fr = std::max(0.028, W * 0.46);
+                    for(int f = 0; f < nf; ++f){
+                        double fa = f * 2.39996323 + L * 17.0;
+                        double fx = std::cos(fa) * W * 0.34;
+                        double fz = std::sin(fa) * W * 0.30 - 0.004;
+                        double fy = L * (0.34 + 0.60 * ((double)f / (double)(nf - 1))) + (f & 1 ? 0.012 : -0.004);
+                        double rr = fr * (0.82 + 0.22 * (double)((f * 7) % 5) / 5.0);
+                        double phase = fa * 1.7;
+                        for(int pidx = 0; pidx < 5; ++pidx){
+                            double ang = phase + pidx * 6.283185307 / 5.0;
+                            double dx = std::cos(ang), dy = std::sin(ang) * 0.92;
+                            double px = -dy, py = dx;
+                            double bx = fx + dx * rr * 0.16, by = fy + dy * rr * 0.16, bz = fz + 0.008;
+                            double wx = rr * 0.20, wy = wx * 0.75;
+                            double mx = fx + dx * rr * 0.62, my = fy + dy * rr * 0.62, mz = fz + 0.016;
+                            double tx = fx + dx * rr, ty = fy + dy * rr, tz = fz + 0.010;
+                            uint32_t vb = addVert(bx - px * wx * 0.6, by - py * wy * 0.6, bz,
+                                                  0.0, 0.0, 1.0, 0.0f, 0.0f, (int)gn, (int)pi, 5.0f, 0.86f);
+                            uint32_t vb2 = addVert(bx + px * wx * 0.6, by + py * wy * 0.6, bz,
+                                                  0.0, 0.0, 1.0, 1.0f, 0.0f, (int)gn, (int)pi, 5.0f, 0.86f);
+                            uint32_t vm = addVert(mx - px * wx, my - py * wy, mz,
+                                                  0.0, 0.0, 1.0, 0.0f, 0.55f, (int)gn, (int)pi, 5.0f, 0.96f);
+                            uint32_t vm2 = addVert(mx + px * wx, my + py * wy, mz,
+                                                  0.0, 0.0, 1.0, 1.0f, 0.55f, (int)gn, (int)pi, 5.0f, 0.96f);
+                            uint32_t vt = addVert(tx - px * wx * 0.18, ty - py * wy * 0.18, tz,
+                                                  0.0, 0.0, 1.0, 0.3f, 1.0f, (int)gn, (int)pi, 5.0f, 1.0f);
+                            uint32_t vt2 = addVert(tx + px * wx * 0.18, ty + py * wy * 0.18, tz,
+                                                  0.0, 0.0, 1.0, 0.7f, 1.0f, (int)gn, (int)pi, 5.0f, 1.0f);
+                            idx.push_back(vb); idx.push_back(vb2); idx.push_back(vm);
+                            idx.push_back(vb2); idx.push_back(vm2); idx.push_back(vm);
+                            idx.push_back(vm); idx.push_back(vm2); idx.push_back(vt);
+                            idx.push_back(vm2); idx.push_back(vt2); idx.push_back(vt);
+                        }
+                        // yellow centre
+                        double cr = rr * 0.24;
+                        double cz = fz + 0.022;
+                        uint32_t c0 = addVert(fx - cr, fy - cr, cz, 0,0,1, 0.25f, 0.25f, (int)gn, (int)pi, 9.0f, 1.0f);
+                        uint32_t c1 = addVert(fx + cr, fy - cr, cz, 0,0,1, 0.75f, 0.25f, (int)gn, (int)pi, 9.0f, 1.0f);
+                        uint32_t c2 = addVert(fx + cr, fy + cr, cz, 0,0,1, 0.75f, 0.75f, (int)gn, (int)pi, 9.0f, 1.0f);
+                        uint32_t c3 = addVert(fx - cr, fy + cr, cz, 0,0,1, 0.25f, 0.75f, (int)gn, (int)pi, 9.0f, 1.0f);
+                        addQuadIdx(c0, c1, c3, c2);
+                    }
+                } else if(lf.shape == phys::fol::LeafShape::SeedHead){
+                    // culm + alternating grain spikelets (sea-oats panicle)
+                    int ns = 5;
+                    std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
+                    for(int k = 0; k < ns; ++k){
+                        double t = (double)k / (double)(ns - 1);
+                        double w = 0.5 * std::max(0.004, W * 0.68) * (1.0 - 0.45 * t);
+                        double yy = t * L;
+                        double zz = -0.10 * L * t * t;
+                        lx[k] = -w; ly[k] = yy; lz[k] = zz;
+                        rx[k] = w; ry[k] = yy; rz[k] = zz;
+                    }
+                    addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 6.0f, 0.6f, 1.0f);
+                    int nsp = 9;
+                    for(int k = 0; k < nsp; ++k){
+                        double t = 0.40 + 0.58 * ((double)k / (double)(nsp - 1));
+                        double side = (k & 1) ? 1.0 : -1.0;
+                        double by = t * L;
+                        double bz = -0.10 * L * t * t;
+                        double sl = L * 0.20 * (0.75 + 0.25 * std::sin(PI * t));
+                        double dx = side * 0.75, dy = 0.45, dz = 0.10;
+                        double dl = std::sqrt(dx*dx + dy*dy + dz*dz); dx/=dl; dy/=dl; dz/=dl;
+                        double px = -dy * side, py = dx * side;
+                        double ww = std::max(0.010, sl * 0.16);
+                        double mx = dx * sl * 0.45, my = by + dy * sl * 0.45, mz = bz + dz * sl * 0.45;
+                        double tx = dx * sl, ty = by + dy * sl, tz = bz + dz * sl;
+                        uint32_t a0 = addVert(0 - px*ww*0.5, by - py*ww*0.5, bz, 0,0,1, 0.0f, 0.0f, (int)gn, (int)pi, 6.0f, 0.75f);
+                        uint32_t a1 = addVert(0 + px*ww*0.5, by + py*ww*0.5, bz, 0,0,1, 1.0f, 0.0f, (int)gn, (int)pi, 6.0f, 0.75f);
+                        uint32_t a2 = addVert(mx - px*ww, my - py*ww, mz, 0,0,1, 0.0f, 0.55f, (int)gn, (int)pi, 6.0f, 0.9f);
+                        uint32_t a3 = addVert(mx + px*ww, my + py*ww, mz, 0,0,1, 1.0f, 0.55f, (int)gn, (int)pi, 6.0f, 0.9f);
+                        uint32_t a4 = addVert(tx, ty, tz, 0,0,1, 0.5f, 1.0f, (int)gn, (int)pi, 6.0f, 1.0f);
+                        idx.push_back(a0); idx.push_back(a1); idx.push_back(a2);
+                        idx.push_back(a1); idx.push_back(a3); idx.push_back(a2);
+                        idx.push_back(a2); idx.push_back(a3); idx.push_back(a4);
+                    }
+                } else if(lf.shape == phys::fol::LeafShape::CoconutCluster){
+                    // short stalk + low-poly coconuts (green/brown husk in shader)
+                    int ns = 4;
+                    std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
+                    for(int k = 0; k < ns; ++k){
+                        double t = (double)k / (double)(ns - 1);
+                        double w = 0.5 * std::max(0.02, L * 0.05) * (1.0 - 0.4 * t);
+                        lx[k] = -w; ly[k] = -t * L * 0.25; lz[k] = 0.0;
+                        rx[k] = w; ry[k] = -t * L * 0.25; rz[k] = 0.0;
+                    }
+                    addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 0.0f, 0.45f, 0.65f);
+                    int nnuts = 4;
+                    double nutR = std::max(0.11, W * 0.44);
+                    for(int n = 0; n < nnuts; ++n){
+                        double ang = n * 1.7 + L * 11.0;
+                        double rr = nutR * (0.82 + 0.20 * ((n * 3) % 4) / 4.0);
+                        double cx = std::cos(ang) * nutR * 0.85;
+                        double cz = std::sin(ang) * nutR * 0.70;
+                        double cy = -L * (0.24 + 0.26 * (double)n / (double)(nnuts - 1)) - rr * 0.65;
+                        int slices = 6, stacks = 4;
+                        uint32_t base = (uint32_t)(v.size() / 12);
+                        for(int st = 0; st <= stacks; ++st){
+                            double th = PI * (double)st / (double)stacks;
+                            double sy = std::cos(th), sr = std::sin(th);
+                            for(int sl = 0; sl <= slices; ++sl){
+                                double ph = 6.283185307 * (double)sl / (double)slices;
+                                double nx = sr * std::cos(ph), ny = sy, nz = sr * std::sin(ph);
+                                addVert(cx + nx * rr, cy + ny * rr * 1.08, cz + nz * rr * 0.90,
+                                        nx, ny, nz, (float)sl / (float)slices, (float)st / (float)stacks,
+                                        (int)gn, (int)pi, 7.0f, 0.58f + 0.38f * (float)st / (float)stacks);
+                            }
+                        }
+                        for(int st = 0; st < stacks; ++st) for(int sl = 0; sl < slices; ++sl){
+                            uint32_t i0 = base + (uint32_t)(st * (slices + 1) + sl);
+                            uint32_t i1 = i0 + 1;
+                            uint32_t i2 = base + (uint32_t)((st + 1) * (slices + 1) + sl);
+                            uint32_t i3 = i2 + 1;
+                            addQuadIdx(i0, i1, i2, i3);
+                        }
+                    }
+                } else if(lf.shape == phys::fol::LeafShape::PineCone){
+                    int ncones = 3;
+                    for(int c = 0; c < ncones; ++c){
+                        double side = (c == 0) ? 0.0 : ((c == 1) ? -1.0 : 1.0);
+                        double cx = side * W * 0.36;
+                        double cy = L * 0.10;
+                        double cz = 0.0;
+                        double cl = L * 0.55;
+                        double cw = std::max(0.028, W * 0.42);
+                        double ph = c * 1.9 + L * 9.0;
+                        int slices = 5;
+                        uint32_t botI = addVert(cx, cy, cz, 0, -1, 0, 0.5f, 0.0f, (int)gn, (int)pi, 8.0f, 0.55f);
+                        uint32_t topI = addVert(cx, cy + cl, cz, 0, 1, 0, 0.5f, 1.0f, (int)gn, (int)pi, 8.0f, 0.95f);
+                        uint32_t ringBase = (uint32_t)(v.size() / 12);
+                        for(int sl = 0; sl <= slices; ++sl){
+                            double ph2 = 6.283185307 * (double)sl / (double)slices + ph;
+                            double nx = std::cos(ph2), nz = std::sin(ph2);
+                            addVert(cx + nx * cw, cy + cl * 0.45, cz + nz * cw, nx, 0.25, nz,
+                                    (float)sl / (float)slices, 0.45f, (int)gn, (int)pi, 8.0f, 0.85f);
+                        }
+                        for(int sl = 0; sl < slices; ++sl){
+                            uint32_t r0 = ringBase + (uint32_t)sl, r1 = r0 + 1;
+                            idx.push_back(botI); idx.push_back(r0); idx.push_back(r1);
+                            idx.push_back(r0); idx.push_back(topI); idx.push_back(r1);
+                        }
                     }
                 }
             }
