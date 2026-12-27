@@ -63,6 +63,9 @@ static void defineParams(){
     P.define("foliage.density", 1.0, "1", "Foliage placement density multiplier (applied at world start)", 0.0, 3.0);
     P.define("foliage.growth", 1.0, "1", "Live foliage growth rate multiplier (meristem division/carbon allocation)", 0.0, 5000.0);
     P.define("foliage.windResponse", 1.0, "1", "Foliage mechanical wind response gain", 0.0, 3.0);
+    P.define("weather.timeScale", 60.0, "1", "Weather model time acceleration relative to wall clock (0 = real time, 60 = 1 min/s)", 0.0, 3600.0);
+    P.define("weather.variability", 1.0, "1", "Synoptic maritime front amplitude (wind gusts, cloud cover, rain, cooling)", 0.0, 2.0);
+    P.define("weather.frontPeriod", 60.0, "s", "Front passage cycle period (wall-clock seconds; front peaks at 1/4 period)", 10.0, 3600.0);
     P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation, 20 canonical shore state (wet,dz,comp,armour), 21 material map, 22 rock cavity/AO, 23 rock strata/lithology, 24 underwater absorption/caustics, 25 foam population (Ft,Fr,Gb,age scaled), 26 bubble radii/column optics, 27 material coords + coverage", 0.0, 27.0);
     // General simulation parameters (exposed for the console/mod experiments; consumed by kernels as they land)
     P.define("player.muscle.punchForce", 850.0, "N", "Peak actuator force of a punch (body mechanics + tissue limits still apply)", 0.0, 1e30);

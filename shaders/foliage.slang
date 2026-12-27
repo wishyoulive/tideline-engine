@@ -53,10 +53,12 @@ VSOut foliage_vs_main(VSIn i) {
         float w = saturate(u.p1.w / 10.0);
         float ph = u.p1.x * (1.8 + 1.3 * frac(nd.posScale.x * 0.37 + nd.posScale.z * 0.21))
                  + i.extra.y * 1.7 + ni * 0.31;
-        float amp = (tissue < 2.5 ? 0.055 : (tissue < 3.5 ? 0.045 : 0.030)) * (0.25 + 0.75 * w);
-        float fl = sin(ph + i.uv.y * 4.0) * amp * i.uv.y * i.uv.y;
+        float amp = (tissue < 2.5 ? 0.085 : (tissue < 3.5 ? 0.070 : 0.085)) * (0.18 + 0.82 * w);
+        float fl = (sin(ph + i.uv.y * 4.5) * 0.72 + sin(ph * 2.37 + i.uv.x * 3.0 + 0.7) * 0.28)
+                 * amp * pow(i.uv.y, 1.35);
         lpos.z += fl;
-        lpos.x += fl * 0.45 * sin(ph * 1.7 + 0.6);
+        lpos.x += fl * 0.65 * sin(ph * 1.7 + 0.6);
+        lpos.y -= abs(fl) * 0.24;
     }
     float4 q = normalize(nd.quat);
     float sc = nd.posScale.w;
@@ -80,7 +82,7 @@ float3 foliageBarkColor(float3 wp, float3 N, float2 uv, float wet, float ao, flo
     float grain = fbm2(float2(uv.x * 7.0, wp.y * 5.0 + wp.x * 0.8), 3, 811u);
     float fissure = fbm2(float2(uv.x * 18.0 + plantIdx, wp.y * 17.0 - wp.z * 0.5), 2, 812u);
     float ridge = smoothstep(0.28, 0.72, grain * 0.6 + fissure * 0.4);
-    float3 bark = lerp(float3(0.145, 0.095, 0.058), float3(0.36, 0.275, 0.18), ridge);
+    float3 bark = lerp(float3(0.135, 0.092, 0.058), float3(0.31, 0.235, 0.155), ridge);
     if (plantIdx > 2.5 && plantIdx < 3.5) bark = lerp(bark, float3(0.26, 0.23, 0.13), 0.4); // grass sheaths
     // lichen / algae up the shaded wet side
     float lichen = smoothstep(0.62, 0.84, fbm2(wp.xz * 1.6 + wp.y * 0.7, 2, 813u)) * ao;
@@ -97,11 +99,25 @@ float3 foliageLeafColor(float3 tintGreen, float chlorophyll, float senescence, f
     float3 live = tintGreen * (0.62 + 0.48 * chlorophyll);
     // cell mosaic / mesophyll mottling and vein pattern
     float cells = vnoise2(wp.xz * 38.0 + wp.y * 21.0, 821u) * 0.55 + vnoise2(wp.xz * 85.0, 822u) * 0.45;
-    live *= 0.86 + 0.26 * cells;
-    float midrib = exp(-pow(abs(uv.x - 0.5) * 18.0, 1.4));
-    float veins = exp(-pow(abs(sin(uv.y * 22.0 + abs(uv.x - 0.5) * 8.0)) * 5.0, 1.3)) * 0.5;
-    float veinMask = saturate(midrib * 0.6 + veins * 0.32);
-    live = lerp(live, live * 1.22 + float3(0.018, 0.025, 0.008), veinMask * 0.45);
+    float cells2 = vnoise2(wp.xz * 160.0 + uv * 17.0, 823u);
+    live *= 0.76 + 0.32 * cells + 0.20 * cells2;
+    // leaf-specific variation + serrated/edge darkening + vein hierarchy
+    float leafHash = hash21(float2(wp.x * 5.3 + uv.y * 13.0, floor(wp.z * 4.0 + wp.y * 2.0)), 824u);
+    live *= 0.84 + 0.32 * leafHash;
+    float midrib = exp(-pow(abs(uv.x - 0.5) * 20.0, 1.35));
+    float veins = exp(-pow(abs(sin(uv.y * 26.0 + abs(uv.x - 0.5) * 9.0)) * 5.2, 1.3)) * 0.55;
+    float veinFine = pow(saturate(1.0 - abs(uv.x - 0.5) * 2.0), 0.5) * 0.18;
+    float veinMask = saturate(midrib * 0.62 + veins * 0.32 + veinFine);
+    float edge = smoothstep(0.44, 0.50, abs(uv.x - 0.5));
+    live = lerp(live, live * 1.28 + float3(0.022, 0.030, 0.008), veinMask * 0.48);
+    live *= 1.0 - 0.24 * edge * (0.6 + 0.4 * cells2);
+    // scattered chlorotic/sun-bleached cell flecks
+    float fleck = smoothstep(0.78, 0.94, cells2) * 0.28;
+    live = lerp(live, live * float3(1.32, 1.18, 0.72) + float3(0.020, 0.022, 0.0), fleck);
+    // base-to-tip light gradient (younger tip tissue lighter/warmer) and central rib shadow
+    live *= lerp(0.78, 1.13, smoothstep(0.0, 1.0, uv.y));
+    live *= 1.0 - 0.18 * exp(-pow(abs(uv.x - 0.5) * 36.0, 1.2));
+    live = lerp(live, live * float3(1.10, 1.06, 0.88), 0.35);
     float3 c = lerp(live, autumn, senescence * 0.85);
     c = lerp(c, saltCol, saltBurn * 0.75);
     c = lerp(c, necrotic, saturate(damage * 0.8));
@@ -127,7 +143,21 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
     float3 amb = E_sky * 0.30;
 
     float3 N = normalize(i.nrm);
+    // procedural micro-normal: cell/vein crinkle for leaves, bark ridges for wood
+    float2 ng = float2(0.0, 0.0);
     float3 Nf = N;
+    if (tissue > 0.5) {
+        float2 nuv = i.uv * float2(7.0, 18.0) + float2(plantIdx * 2.3, i.extra.x * 0.37);
+        noiseGrad2(nuv, 831u, ng);
+        float2 nuv2 = wp.xz * 31.0 + wp.y * 17.0;
+        float2 ng2 = float2(0.0, 0.0);
+        noiseGrad2(nuv2, 832u, ng2);
+        Nf = normalize(N + float3(ng.x * 0.34 + ng2.x * 0.16, ng.y * 0.20 + ng2.y * 0.10, 0.0));
+    } else {
+        float2 bng = float2(0.0, 0.0);
+        noiseGrad2(float2(wp.y * 8.0 + wp.x * 0.7, i.uv.x * 10.0 + plantIdx), 833u, bng);
+        Nf = normalize(N + float3(bng.x * 0.42, bng.y * 0.30, bng.x * 0.22));
+    }
     if (dot(Nf, V) < 0.0) Nf = -Nf;
     float ndl = saturate(dot(Nf, L));
     float sh = shadowFactor(wp + Nf * 0.11, ndl, shadowTex, sampClamp) * cloudShadowTrans(wp, L);
@@ -138,7 +168,8 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
         // bark / woody stem / root
         float wet = saturate(ps.a.z * 0.8 + 0.14);
         float3 alb = foliageBarkColor(wp, Nf, i.uv, wet, ao, plantIdx);
-        float3 light = sunRad * ndl * sh * 1.15 + amb * (0.85 + 0.45 * ao) * 1.9 + sunRad * 0.035 * (0.5 + 0.5 * ao);
+        float3 light = sunRad * ndl * sh * 1.15 + amb * (0.85 + 0.45 * ao) * 1.9
+                    + sunRad * 0.035 * (0.5 + 0.5 * ao) + float3(0.34, 0.26, 0.17) * 0.16 * ao * (0.4 + 0.6 * saturate(i.nrm.y * 0.5 + 0.5));
         col = alb * light;
         float rough = lerp(0.82, 0.38, wet);
         float spec = ggxSpec(Nf, L, V, rough);
@@ -156,12 +187,15 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
         float wet = saturate(ps.a.z);
         float3 alb = foliageLeafColor(green, ps.a.x, ps.a.y, ps.a.w, 1.0 - ps.b.x, wet,
                                       i.uv, wp, tissue, tintId);
-        float3 light = sunRad * ndl * sh * 0.95 + amb * (0.65 + 0.45 * ao) * 1.75;
+        float3 light = sunRad * ndl * sh * 1.02 + amb * (0.62 + 0.46 * ao) * 1.75;
         col = alb * light;
         // backlit transmission through thin leaf/frond tissue
-        float back = pow(saturate(dot(V, -L)), 2.2);
-        float trans = (0.22 + 0.55 * saturate(ps.a.x)) * (0.35 + 0.65 * ps.b.z) * saturate(0.4 + 0.6 * ao);
-        col += sunRad * green * float3(0.82, 1.0, 0.55) * back * trans * sh * 0.55;
+        float back = pow(saturate(dot(V, -L)), 2.0);
+        float trans = (0.25 + 0.60 * saturate(ps.a.x)) * (0.35 + 0.65 * ps.b.z) * saturate(0.4 + 0.6 * ao);
+        col += sunRad * green * float3(0.80, 1.0, 0.50) * back * trans * sh * 0.78;
+        // rim sheen from sky on waxy leaves
+        float rim = pow(1.0 - saturate(dot(Nf, V)), 3.0);
+        col += amb * green * rim * 0.35 * ao;
         // wet cuticle specular + sparkle
         float rough = lerp(0.58, 0.16, wet);
         float spec = ggxSpec(Nf, L, V, rough);

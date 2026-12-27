@@ -356,26 +356,48 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         rockMask = max(rockSlope * smoothstep(0.45, 1.5, elevAbove), rockHigh);
         float dryInland = smoothstep(1.15, 2.4, elevAbove) * smoothstep(0.24, 0.62, nBio1 + nBio2 * 0.5 - 0.35);
         grassMask = saturate(grassMask + 0.55 * dryInland * (1.0 - rockMask));
-        float3 grassA = lerp(float3(0.062, 0.108, 0.032), float3(0.185, 0.232, 0.078), nBio2);
-        float3 thatch = float3(0.285, 0.238, 0.120);
+        // Coastal dune sward substrate: clumped tussock greens, dry straw, exposed sand/soil gaps.
+        float3 grassA = lerp(float3(0.038, 0.062, 0.020), float3(0.115, 0.145, 0.048), nBio2);
+        float3 thatch = float3(0.235, 0.190, 0.095);
+        float3 soil = float3(0.135, 0.105, 0.068);
         float grassClump = fbm2(p * 0.046 + float2(4.0, 7.0), 3, 414u);
-        float3 grassC = lerp(grassA, thatch, smoothstep(0.46, 0.80, nBio3 + 0.25 * (grassClump - 0.5)) * 0.48);
+        float clumpHi = fbm2(p * 0.52 + float2(2.3, 8.7), 3, 416u);
+        float clumpLo = fbm2(p * 1.35 + float2(6.1, 1.4), 2, 417u);
+        float3 grassC = lerp(grassA, thatch, smoothstep(0.52, 0.84, nBio3 + 0.28 * (grassClump - 0.5)) * 0.45);
+        // anisotropic blade-streak texture at several scales (reads as dense grass at distance)
         float aaBlade = noiseAA(pix, 9.0);
         float aaBlade2 = noiseAA(pix, 23.0);
+        float aaBlade3 = noiseAA(pix, 48.0);
         float bladeN = lerp(0.5, vnoise2(p * 9.0 + float2(0.7, 2.1), 407u), aaBlade);
-        grassC *= 0.66 + 0.44 * nBio3 + 0.26 * bladeN + 0.16 * (grassClump - 0.5);
         float fineBlade = lerp(0.5, vnoise2(p * 23.0, 408u), aaBlade2);
-        grassC *= 0.86 + 0.22 * fineBlade;
+        float microBlade = lerp(0.5, vnoise2(float2(p.x * 31.0, p.y * 14.0) + float2(4.2, 1.7), 418u), aaBlade3);
+        float bladeStreak = lerp(0.5, vnoise2(float2(p.x * 12.0, p.y * 41.0), 419u) * 0.6 + vnoise2(float2(p.x * 34.0, p.y * 9.0), 420u) * 0.4, noiseAA(pix, 30.0));
+        grassC *= 0.62 + 0.42 * nBio3 + 0.30 * bladeN + 0.22 * (grassClump - 0.5);
+        grassC *= 0.80 + 0.28 * fineBlade + 0.18 * microBlade;
+        grassC *= 0.74 + 0.40 * bladeStreak;
+        // deep gaps / soil-and-sand understory between tussocks
+        float gap = smoothstep(0.50, 0.18, clumpHi * 0.62 + clumpLo * 0.38);
+        grassC = lerp(grassC, soil * (0.68 + 0.42 * clumpLo), gap * 0.48 * smoothstep(0.5, 4.5, elevAbove));
+        grassC *= 0.72 + 0.42 * clumpLo + 0.20 * (fbm2(p * 2.8 + float2(1.1, 4.3), 2, 421u) - 0.5);
         // low-frequency sward tonal patches (stable at aerial distance)
-        grassC *= 0.86 + 0.26 * fbm2(p * 0.018 + float2(9.0, 3.0), 2, 415u);
+        grassC *= 0.88 + 0.24 * fbm2(p * 0.018 + float2(9.0, 3.0), 2, 415u);
+        // break the grass/sand boundary organically
+        float edgeBreak = smoothstep(0.32, 0.62, clumpLo * 0.55 + nBio2 * 0.45);
+        grassMask *= lerp(0.55, 1.0, edgeBreak);
         float3 rockA = lerp(float3(0.115, 0.108, 0.098), float3(0.310, 0.285, 0.250), fbm2(p * 0.58 + wp.y * 0.27, 3, 409u));
         float strata = 0.84 + 0.16 * sin(wp.y * 2.6 + 5.0 * fbm2(p * 0.30, 2, 410u));
         rockA *= strata * (0.78 + 0.45 * fbm2(p * 2.4, 2, 411u) * aa2);
+        // multi-scale grass tussock normal perturbation (clumps + blades)
         float aaG7 = noiseAA(pix, 7.0);
-        float2 gg = float2(vnoise2(p * 7.0, 412u) - 0.5, vnoise2(p * 7.0 + 3.7, 413u) - 0.5) * (0.28 * aaG7);
+        float2 ngG1 = float2(0.0, 0.0); float2 ngG2 = float2(0.0, 0.0);
+        if(noiseAA(pix, 3.2) > 0.02) noiseGrad2(p * 3.2 + float2(2.3, 5.1), 412u, ngG1);
+        if(noiseAA(pix, 11.0) > 0.02) noiseGrad2(float2(p.x * 11.0, p.y * 4.5) + float2(7.5, 0.3), 413u, ngG2);
+        float2 gg = (ngG1 * 0.24 * noiseAA(pix, 3.2) + ngG2 * 0.12 * noiseAA(pix, 11.0));
         float ndlG = saturate(dot(normalize(Ns + float3(gg.x, 0.0, gg.y)), L));
         float ndlR = saturate(dot(Ns, L));
-        grassLit = grassC * (sunRad * ndlG * sh * 1.10 + amb * 2.8);
+        // grass clump ambient occlusion / depth darkening in gaps
+        float grassAO = 0.58 + 0.42 * (1.0 - gap * 0.7) * (0.75 + 0.25 * clumpHi);
+        grassLit = grassC * (sunRad * ndlG * sh * 1.05 + amb * 2.1) * grassAO;
         rockLit = rockA * (sunRad * ndlR * sh * 1.0 + amb * 2.2) * 1.1;
     }
     // subtle macro cavity shading from the already-computed height gradient (no extra fetches)

@@ -139,6 +139,14 @@
   - live weather coupling: interactive feeds LivePhysicsRuntime temperature/humidity/rain/cloud/sun/
     sea level/soil/salt/player push into botany engine every frame; `foliage.enabled/density/growth/
     windResponse` params + F1 Simulation controls.
+  - synoptic maritime front (`weather.variability`, `weather.frontPeriod`): passes over the coast
+    (~60 s cycle): ramps wind with gusts, lowers/thickens clouds, drops temperature, raises humidity
+    and drives rain intensity -> foliage bends/wets/washes salt/changes turgor + cloud shadows + rain
+    audio + sea state; weather3d stepped ~2 Hz wall-clock with cached diagnostics (stable ~69 s).
+  - coastal solver readback (`swAudio`: foam/shore flow/wave energy) couples into salt spray and
+    root-zone wetting; foliage full physiology/wind step runs at 20 Hz with per-frame shader flutter.
+  - terrain grass substrate upgraded to multi-scale clumped sward/soil-gap/blade-streak shading;
+    bark/leaf micro-normals, vein hierarchy, base-to-tip gradients, stronger wet gloss/backlight.
 - REMAINING foliage extensions: flowers/fruit/coconuts + consumption later (content tier), more
   species/ecology succession, GPU instancing/LOD for massive forests, exact leaf collision with
   terrain/player/rocks (currently wind/player push + droop), cellular secondary growth visual rings.

@@ -819,9 +819,9 @@ void Renderer::initFoliage(){
     foliageWeather.saltSpray = 0.08;
     double density = std::max(0.0, (double)P.getf("foliage.density", 1.0f));
     int nGrass = (int)std::lround(110.0 * density);
-    int nShrub = (int)std::lround(22.0 * density);
-    int nPalm  = (int)std::lround(9.0 * density);
-    int nPine  = (int)std::lround(11.0 * density);
+    int nShrub = (int)std::lround(30.0 * density);
+    int nPalm  = (int)std::lround(13.0 * density);
+    int nPine  = (int)std::lround(20.0 * density);
     uint64_t rng = 0x9E3779B97F4A7C15ull;
     auto rnd = [&]() -> double {
         rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
@@ -862,7 +862,7 @@ void Renderer::initFoliage(){
             if(h < hMin || h > hMax) continue;
             if(world->slope(x, z) > slopeMax) continue;
             if(!clearOfRocks(x, z)) continue;
-            float camRad = (sp == phys::fol::Species::CoconutPalm) ? 4.2f : (sp == phys::fol::Species::DuneGrass ? 1.5f : 3.0f);
+            float camRad = (sp == phys::fol::Species::CoconutPalm) ? 2.2f : (sp == phys::fol::Species::DuneGrass ? 0.8f : 1.5f);
             if(!clearOfCameras(x, z, camRad)) continue;
             if(!sparse(x, z, sp, minDist)) continue;
             phys::fol::PlantPlacement pl;
@@ -885,7 +885,7 @@ void Renderer::initFoliage(){
                 float b = rnd();
                 float s0 = (b < 0.42) ? (2.0f + 8.0f * (float)rnd()) : (12.0f + 26.0f * (float)rnd());
                 float z0 = world->shoreZ(x) + s0;
-                if(world->heightAt(x, z0) > 0.09f && clearOfRocks(x, z0) && clearOfCameras(x, z0, 1.6f)){ clumps.push_back({x, s0}); break; }
+                if(world->heightAt(x, z0) > 0.09f && clearOfRocks(x, z0) && clearOfCameras(x, z0, 0.8f)){ clumps.push_back({x, s0}); break; }
             }
         }
         int placed = 0, tries = 0;
@@ -905,7 +905,7 @@ void Renderer::initFoliage(){
             float h = world->heightAt(x, z);
             if(h < 0.09f || h > 4.2f || world->slope(x, z) > 0.38f) continue;
             if(!clearOfRocks(x, z)) continue;
-            if(!clearOfCameras(x, z, 1.5f)) continue;
+            if(!clearOfCameras(x, z, 0.8f)) continue;
             if(!sparse(x, z, phys::fol::Species::DuneGrass, 0.34f)) continue;
             phys::fol::PlantPlacement pl;
             pl.species = phys::fol::Species::DuneGrass; pl.x = x; pl.y = h + 0.025f; pl.z = z;
@@ -925,7 +925,7 @@ void Renderer::initFoliage(){
             float h = world->heightAt(x, z);
             if(h < 0.075f || h > 2.0f || world->slope(x, z) > 0.30f) continue;
             if(!clearOfRocks(x, z)) continue;
-            if(!clearOfCameras(x, z, 1.3f)) continue;
+            if(!clearOfCameras(x, z, 0.6f)) continue;
             if(rnd() > 0.72) continue;
             phys::fol::PlantPlacement pl;
             pl.species = phys::fol::Species::DuneGrass; pl.x = x; pl.y = h + 0.025f; pl.z = z;
@@ -936,8 +936,8 @@ void Renderer::initFoliage(){
         }
     }
     tryPlace(phys::fol::Species::BeachShrub, nShrub, 4.0f, 44.0f, 0.20f, 6.0f, 0.34f, 1.3f, 2301u);
-    tryPlace(phys::fol::Species::CoconutPalm, nPalm, 3.5f, 26.0f, 0.24f, 3.8f, 0.25f, 5.4f, 3701u);
-    tryPlace(phys::fol::Species::CoastalPine, nPine, 24.0f, 100.0f, 1.0f, 18.0f, 0.42f, 3.8f, 5101u);
+    tryPlace(phys::fol::Species::CoconutPalm, nPalm, 3.2f, 27.0f, 0.22f, 4.2f, 0.28f, 4.8f, 3701u);
+    tryPlace(phys::fol::Species::CoastalPine, nPine, 8.0f, 95.0f, 0.8f, 24.0f, 0.78f, 3.6f, 5101u);
     foliage.initialize(placements, foliageWeather);
     foliageReady = true;
     foliageMeshVersion = 0;
@@ -1070,11 +1070,11 @@ void Renderer::rebuildFoliageMesh(){
                         rx[k] = w; ry[k] = yy; rz[k] = zz;
                     }
                     addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 3.0f, 0.55f, 1.0f);
-                    int nl = 18;
+                    int nl = 26;
                     for(int k = 0; k < nl; ++k){
-                        double t = 0.08 + 0.88 * ((double)k / (double)(nl - 1));
+                        double t = 0.07 + 0.90 * ((double)k / (double)(nl - 1));
                         double prof = std::pow(std::sin(PI * std::max(0.05, std::min(0.95, t))), 0.52);
-                        double ll = W * 0.62 * prof;
+                        double ll = W * (0.55 + 0.12 * (k * 0.37 - std::floor(k * 0.37))) * prof;
                         double by = t * L;
                         double bz = -0.16 * L * t * t;
                         for(int side = -1; side <= 1; side += 2){
@@ -1170,14 +1170,31 @@ void Renderer::stepFoliage(double time, float dt){
     foliageWeather.sunAzimuthRad = (double)P.getf("sun.azimuth", 0.0f) * 3.14159265358979323846 / 180.0;
     foliageWeather.sunIntensity = P.getf("sun.intensity", 1.0f);
     foliageWeather.seaLevel = P.getf("ocean.tide", 0.0f);
+    if(swAudio.valid){
+        // new-engine coastal solver readback (foam/shore flow/wave energy) drives airborne salt
+        // deposition and root-zone wetting seen by the botany engine.
+        foliageWeather.saltSpray = std::min(0.9, std::max(0.0, (double)foliageWeather.saltSpray + 0.16 * swAudio.foam + 0.035 * swAudio.waveEnergy));
+        foliageWeather.soilMoisture = std::min(1.0, std::max(0.06, (double)foliageWeather.soilMoisture + 0.10 * swAudio.foam + 0.02 * (double)std::min(swAudio.shoreFlow, 2.0f)));
+    }
     foliageWeather.time = time;
     double growth = std::max(0.0, (double)P.getf("foliage.growth", 1.0f));
-    if(dt > 0.0) foliage.step((double)dt, foliageWeather, growth);
-    if(foliage.structureVersion != foliageMeshVersion){
-        rebuildFoliageMesh();
-        shadowDirty = true;
+    // Full cellular physiology + wind spring step at ~20 Hz (fixed dt accumulation); per-pixel
+    // shader flutter and continuous weather interpolation keep motion smooth at 60 fps while
+    // cutting CPU cost ~3-4x.
+    foliageAccum += (double)std::max(0.0f, dt);
+    bool doStep = foliageFirstStep || foliageAccum >= 0.05;
+    if(doStep){
+        double fdt = foliageFirstStep ? std::max(0.05, foliageAccum) : std::min(foliageAccum, 0.20);
+        if(fdt > 0.25) fdt = 0.25;
+        foliageAccum = 0.0;
+        foliageFirstStep = false;
+        foliage.step(fdt, foliageWeather, growth);
+        if(foliage.structureVersion != foliageMeshVersion){
+            rebuildFoliageMesh();
+            shadowDirty = true;
+        }
+        uploadFoliageBuffers();
     }
-    uploadFoliageBuffers();
 }
 
 void Renderer::initParticles(){

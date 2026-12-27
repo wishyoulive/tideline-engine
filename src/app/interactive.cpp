@@ -753,8 +753,16 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             fw.playerX = cam.pos.x; fw.playerZ = cam.pos.z;
             fw.playerRadius = 0.60;
             float pspd = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
-            fw.playerPush = ctl.walkMode ? clampf((double)pspd / 2.2, 0.0, 1.6) : 0.0;
+            fw.playerPush = clampf((double)pspd / 2.2, 0.0, 1.8);
             renderer.setFoliageWeather(fw);
+            static int folLogCounter = 0;
+            ++folLogCounter;
+            if(folLogCounter % 120 == 0 && FP.get("perf.log", 1.0) > 0.5){
+                fprintf(stderr, "[foliage-live] wind=%.2f temp=%.1fC hum=%.2f rain=%.3f soil=%.2f salt=%.3f",
+                        (double)fw.windSpeed, (double)fw.airTempC, (double)fw.humidity, (double)fw.rainRate,
+                        (double)fw.soilMoisture, (double)fw.saltSpray);
+                fputc(10, stderr);
+            }
         }
 
         // ---------------- live physics modules (all engine domains) ----------------

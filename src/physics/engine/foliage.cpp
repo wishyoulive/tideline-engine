@@ -160,12 +160,11 @@ void addLeafTissueCells(Plant& p, uint32_t leafIdx, LeafShape shape, double area
     uint32_t first = (uint32_t)p.cells.size();
     double chl = (shape == LeafShape::PineCluster) ? 0.82 : 0.74;
     // palisade (light capture), spongy mesophyll (gas exchange), epidermis (protection/wetness)
-    for(int i = 0; i < 3; ++i)
-        addCell(p, CellType::Palisade, lf.node, leafIdx, vol * 0.16, 0.30, 0.86, chl);
-    for(int i = 0; i < 3; ++i)
-        addCell(p, CellType::Spongy, lf.node, leafIdx, vol * 0.10, 0.18, 0.88, chl * 0.55);
     for(int i = 0; i < 2; ++i)
-        addCell(p, CellType::Epidermis, lf.node, leafIdx, vol * 0.06, 0.42, 0.78, 0.05);
+        addCell(p, CellType::Palisade, lf.node, leafIdx, vol * 0.24, 0.30, 0.86, chl);
+    for(int i = 0; i < 2; ++i)
+        addCell(p, CellType::Spongy, lf.node, leafIdx, vol * 0.15, 0.18, 0.88, chl * 0.55);
+    addCell(p, CellType::Epidermis, lf.node, leafIdx, vol * 0.09, 0.42, 0.78, 0.05);
     tagLeafCells(p, leafIdx, first, (uint32_t)p.cells.size() - first);
 }
 
@@ -661,8 +660,8 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
         if(cnt > 0){
             for(uint32_t k = 0; k < cnt; ++k){
                 PlantCell& c = p.cells[lf.firstCell + k];
-                if(c.type == CellType::Palisade || c.type == CellType::Spongy) c.volume = vol * (c.type == CellType::Palisade ? 0.16 : 0.10);
-                else if(c.type == CellType::Epidermis) c.volume = vol * 0.06;
+                if(c.type == CellType::Palisade || c.type == CellType::Spongy) c.volume = vol * (c.type == CellType::Palisade ? 0.24 : 0.15);
+                else if(c.type == CellType::Epidermis) c.volume = vol * 0.09;
                 c.targetVolume = c.volume;
                 c.chlorophyll = (c.type == CellType::Palisade || c.type == CellType::Spongy) ?
                                 (c.type == CellType::Palisade ? 0.82 : 0.55) : 0.04;
@@ -763,7 +762,8 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
     // species tolerances (salt/thermal/wind) grounded in coastal ecology
     double saltTol = (sp == Species::DuneGrass) ? 0.90 : (sp == Species::BeachShrub ? 0.75 :
                      (sp == Species::CoconutPalm ? 0.62 : 0.55));
-    double saltDep = env.saltSpray * (0.35 + 0.65 * clampd(env.windSpeed / 12.0, 0.0, 1.5));
+    double sprayHeight = clampd(1.0 - (p.y - (env.seaLevel + 0.25)) / 6.0, 0.12, 1.0);
+    double saltDep = env.saltSpray * sprayHeight * (0.35 + 0.65 * clampd(env.windSpeed / 12.0, 0.0, 1.5));
     double rainWash = clampd(env.rainRate * 160.0, 0.0, 2.5);
     p.saltLoad = clampd(p.saltLoad + saltDep * dt * 0.00022 - rainWash * dt * 0.00030, 0.0, 2.0);
     double saltBurnRate = saltDep * dt * (1.0 - saltTol) * 0.00075 - rainWash * dt * 0.0005;
@@ -1030,7 +1030,8 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
         if(n.parent >= 0) p.nodes[(size_t)n.parent].effectiveDrag += n.effectiveDrag * 0.85;
     }
     // gusty wind vector (time varying)
-    double gust = 1.0 + 0.22 * std::sin(env.time * 1.3 + p.seed * 0.01) + 0.10 * std::sin(env.time * 3.1 + p.x * 0.2);
+    double gust = 1.0 + 0.34 * std::sin(env.time * 1.3 + p.seed * 0.01) + 0.17 * std::sin(env.time * 3.3 + p.x * 0.21)
+                + 0.09 * std::sin(env.time * 7.7 + p.z * 0.37 + p.seed * 0.013);
     V3d wdir{std::sin(env.windDirRad), 0.0, std::cos(env.windDirRad)};
     double rhoAir = 1.225;
     double windStressAcc = 0.0; int stressN = 0;
@@ -1053,7 +1054,7 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
             double wsL = len(wl);
             double A = std::max(0.005, n.effectiveDrag);
             // drag force projected to local X/Z
-            V3d F = wl * (0.5 * rhoAir * 0.95 * A * wsL);
+            V3d F = wl * (0.5 * rhoAir * 1.35 * A * wsL);
             // also player push (forces foliage away from moving body)
             if(env.playerRadius > 0.01 && env.playerPush > 0.0){
                 double dx = n.worldPos[0] - env.playerX, dz = n.worldPos[2] - env.playerZ;
@@ -1061,7 +1062,7 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
                 double R = env.playerRadius + 0.4;
                 if(d2 < R * R && d2 > 1e-6){
                     double d = std::sqrt(d2);
-                    double push = env.playerPush * (1.0 - d / R) * A * 28.0;
+                    double push = env.playerPush * (1.0 - d / R) * A * 55.0;
                     V3d pdir = qrot(qconj(nq), V3d{dx / d, 0.0, dz / d});
                     F = F + pdir * push;
                 }

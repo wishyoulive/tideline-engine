@@ -60,6 +60,11 @@ struct LivePhysicsRuntime::Impl {
     double clock = 0.0;
     double prevPrecipKg = 0.0;
     double rainRateSmooth = 0.0;
+    double weatherAccum = 0.0;
+    bool weatherHasBase = false;
+    double baseCloud = 0.16, baseTempC = 18.0, baseWindSpeed = 4.5, baseWindAngle = 0.0;
+    double baseRain = 0.0, baseWaterPath = 0.0, baseCloudWX = 5.0, baseCloudWZ = 1.8;
+    double lastWeatherStepWall = -1.0;
 
     Impl()
         : weather(makeWeatherCfg()),
@@ -69,6 +74,8 @@ struct LivePhysicsRuntime::Impl {
         weather.initializeReferenceState(0.985, true);
         weather.setSurfaceTemperature(296.0);
         prevPrecipKg = weather.totalPrecipKg();
+        fprintf(stderr, "[live] weather stable dt=%.5f maxCfl=%.4f", weather.stableTimeStep(), weather.maxCfl());
+        fputc(10, stderr);
 
         // Thermo database gives live transport/thermal properties for acoustic medium and water.
         const int iN2 = thermo.findSpecies("N2");
@@ -174,56 +181,92 @@ void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos) {
 
     // ---- weather3d: live 3D cloudy boundary layer ----
     {
-        const double wdt = std::min(0.25, dt);
-        I.weather.setSurfaceTemperature(273.15 + airTempC);
-        const int nsub = (I.clock < 0.05) ? 1 : (dt > 0.0 ? 1 : 0);
-        if (nsub > 0) I.weather.step(wdt);
-        double tauSum = 0.0, tSum = 0.0, uSum = 0.0, vSum = 0.0;
-        const auto& wc = I.weather.config();
-        const int nx = wc.nx, ny = wc.ny;
-        for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-            tauSum += std::max(0.0, I.weather.cloudOpticalDepthSW(i, j, 0));
-            tSum += I.weather.tempAt(i, j, 0);
-            uSum += I.weather.velocityUAtCell(i, j, 0);
-            vSum += I.weather.velocityVAtCell(i, j, 0);
-        }
-        const double inv = 1.0 / std::max(1, nx * ny);
-        const double meanTau = tauSum * inv;
-        cloudCover = static_cast<float>(clampd(0.08 + 0.62 * (1.0 - std::exp(-0.45 * meanTau)), 0.03, 0.82));
-        const double colT = tSum * inv;
-        if (std::isfinite(colT)) airTempC = static_cast<float>(0.5 * (airTempC + (colT - 273.15)));
-        const double wx = uSum * inv * 8.0 + 4.0, wz = vSum * inv * 8.0 + 2.0;
-        cloudWindX = static_cast<float>(clampd(wx, -20.0, 20.0));
-        cloudWindZ = static_cast<float>(clampd(wz, -20.0, 20.0));
-        const double maxv = I.weather.maxVelocity();
-        if (std::isfinite(maxv)) {
-            const double ws = clampd(3.0 + maxv * 9.0, 1.5, 22.0);
-            windSpeed = static_cast<float>(0.7 * windSpeed + 0.3 * ws);
-            windAngle = static_cast<float>(std::atan2(wx, wz));
-        }
-        // precipitation rate from weather3d Kessler warm-rain fallout (surface accumulation)
-        const double nowPrecipKg = I.weather.totalPrecipKg();
-        const double areaM2 = (double)wc.nx * wc.dx * (double)wc.ny * wc.dy;
-        double rateKgM2S = 0.0;
-        if (std::isfinite(nowPrecipKg) && std::isfinite(I.prevPrecipKg) && areaM2 > 1.0) {
-            rateKgM2S = std::max(0.0, nowPrecipKg - I.prevPrecipKg) / (areaM2 * std::max(wdt, 1e-3));
-        }
-        I.prevPrecipKg = std::isfinite(nowPrecipKg) ? nowPrecipKg : I.prevPrecipKg;
-        // also fold in instantaneous rain mixing ratio in the column (fallback before surface tank changes)
-        double qrCol = 0.0;
-        const size_t nC = (size_t)wc.nx * (size_t)wc.ny * (size_t)wc.nz;
-        if (I.weather.qr.size() >= nC) {
-            for (size_t k = 0; k < nC; ++k) {
-                const double r0 = k < I.weather.rho0Cell.size() ? I.weather.rho0Cell[k] : 1.0;
-                qrCol += std::max(0.0, I.weather.qr[k]) * r0;
+        // The 3D weather model is stepped at a modest cadence relative to the frame loop (its
+        // radiative/microphysical diagnostics are far heavier than a frame).  Weather state is
+        // accelerated relative to wall time and cached between steps; a synoptic maritime front
+        // modulates the cached background into visible wind gusts / cloud cover / rain / cooling.
+        double wScale = Params::I().get("weather.timeScale", 60.0);
+        if(wScale < 0.0) wScale = 0.0;
+        // Wall-clock cadence: step the heavy 3D model ~2 Hz, advancing it by timeScale * cadence.
+        I.weatherAccum += dt;
+        bool doStep = (!I.weatherHasBase) || (wScale > 0.0 && I.weatherAccum >= 0.5);
+        if(doStep){
+            double stepAdvance = I.weatherAccum * wScale;
+            if(!I.weatherHasBase && wScale <= 0.0) stepAdvance = std::max(dt, 0.02);
+            if(stepAdvance < 0.02) stepAdvance = 0.02;
+            I.weatherAccum = 0.0;
+            double maxStep = clampd(I.weather.stableTimeStep() * 0.5, 0.05, 30.0);
+            int nsub = (int)std::ceil(stepAdvance / maxStep);
+            if(nsub < 1) nsub = 1;
+            if(nsub > 24) nsub = 24;
+            double wdt = stepAdvance / (double)nsub;
+            I.weather.setSurfaceTemperature(273.15 + I.baseTempC);
+            for(int wi = 0; wi < nsub; ++wi) I.weather.step(wdt);
+            double tauSum = 0.0, tSum = 0.0, uSum = 0.0, vSum = 0.0;
+            const auto& wc = I.weather.config();
+            const int nx = wc.nx, ny = wc.ny;
+            for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+                tauSum += std::max(0.0, I.weather.cloudOpticalDepthSW(i, j, 0));
+                tSum += I.weather.tempAt(i, j, 0);
+                uSum += I.weather.velocityUAtCell(i, j, 0);
+                vSum += I.weather.velocityVAtCell(i, j, 0);
             }
-            qrCol /= (double)std::max(1, nx * ny);
+            const double inv = 1.0 / std::max(1, nx * ny);
+            const double meanTau = tauSum * inv;
+            I.baseCloud = clampd(0.08 + 0.62 * (1.0 - std::exp(-0.45 * meanTau)), 0.03, 0.82);
+            const double colT = tSum * inv;
+            if (std::isfinite(colT)) I.baseTempC = clampd(0.55 * I.baseTempC + 0.45 * (colT - 273.15), -20.0, 45.0);
+            const double maxv = I.weather.maxVelocity();
+            if (std::isfinite(maxv)) {
+                const double ws = clampd(3.0 + maxv * 9.0, 1.5, 22.0);
+                I.baseWindSpeed = 0.7 * I.baseWindSpeed + 0.3 * ws;
+                I.baseWindAngle = std::atan2(uSum * inv * 8.0 + 4.0, vSum * inv * 8.0 + 2.0);
+            }
+            I.baseCloudWX = clampd(uSum * inv * 8.0 + 4.0, -20.0, 20.0);
+            I.baseCloudWZ = clampd(vSum * inv * 8.0 + 2.0, -20.0, 20.0);
+            const double nowPrecipKg = I.weather.totalPrecipKg();
+            const double areaM2 = (double)wc.nx * wc.dx * (double)wc.ny * wc.dy;
+            double rateKgM2S = 0.0;
+            if (std::isfinite(nowPrecipKg) && std::isfinite(I.prevPrecipKg) && areaM2 > 1.0) {
+                rateKgM2S = std::max(0.0, nowPrecipKg - I.prevPrecipKg) / (areaM2 * std::max(stepAdvance, 1e-3));
+            }
+            I.prevPrecipKg = std::isfinite(nowPrecipKg) ? nowPrecipKg : I.prevPrecipKg;
+            double qrCol = 0.0;
+            const size_t nC = (size_t)wc.nx * (size_t)wc.ny * (size_t)wc.nz;
+            if (I.weather.qr.size() >= nC) {
+                for (size_t k = 0; k < nC; ++k) {
+                    const double r0 = k < I.weather.rho0Cell.size() ? I.weather.rho0Cell[k] : 1.0;
+                    qrCol += std::max(0.0, I.weather.qr[k]) * r0;
+                }
+                qrCol /= (double)std::max(1, nx * ny);
+            }
+            const double rateMix = qrCol * 0.6;
+            const double rainTarget = clampd(rateKgM2S / 0.004 + rateMix / 0.004, 0.0, 1.0);
+            I.rainRateSmooth = 0.75 * I.rainRateSmooth + 0.25 * rainTarget;
+            I.baseRain = clampd(I.rainRateSmooth, 0.0, 1.0);
+            I.baseWaterPath = qrCol;
+            I.weatherHasBase = true;
         }
-        const double rateMix = qrCol * 0.6; // terminal-fall flux scale [kg/m^2/s]
-        const double rainTarget = clampd(rateKgM2S / 0.004 + rateMix / 0.004, 0.0, 1.0);
-        I.rainRateSmooth = 0.92 * I.rainRateSmooth + 0.08 * rainTarget;
-        rainIntensity = static_cast<float>(clampd(I.rainRateSmooth, 0.0, 1.0));
-        cloudWaterPath = static_cast<float>(qrCol);
+        // synoptic maritime front (wall-clock period): warm moist onshore flow -> gusty wind,
+        // thick lower cloud, rain, cooling -> clearing.
+        const double variability = clampd(Params::I().get("weather.variability", 1.0), 0.0, 2.0);
+        const double period = clampd(Params::I().get("weather.frontPeriod", 60.0), 10.0, 3600.0);
+        const double ang = 2.0 * 3.14159265358979323846 * I.clock / period;
+        const double front = (0.5 - 0.5 * std::cos(ang)) * variability;
+        const double gust = 1.0 + 0.16 * std::sin(I.clock * 1.9) + 0.09 * std::sin(I.clock * 4.7 + 0.7);
+        const double windGain = 0.78 + 1.15 * front;
+        windSpeed = static_cast<float>(clampd(I.baseWindSpeed * windGain * gust, 0.5, 32.0));
+        windAngle = static_cast<float>(I.baseWindAngle);
+        cloudCover = static_cast<float>(clampd(I.baseCloud + 0.68 * front, 0.02, 0.98));
+        humidity = static_cast<float>(clampd(0.54 + 0.32 * front + 0.12 * (double)cloudCover, 0.18, 0.99));
+        airTempC = static_cast<float>(clampd(I.baseTempC - 4.5 * front, -20.0, 45.0));
+        cloudBaseM = static_cast<float>(clampd(1250.0 - 360.0 * front, 300.0, 5000.0));
+        cloudTopM = static_cast<float>(clampd(2900.0 + 180.0 * front, 700.0, 8000.0));
+        cloudWindX = static_cast<float>(I.baseCloudWX * (1.0 + 0.35 * front));
+        cloudWindZ = static_cast<float>(I.baseCloudWZ * (1.0 + 0.35 * front));
+        const double rainFront = (front > 0.35) ? std::pow(clampd((front - 0.35) / 0.65, 0.0, 1.0), 1.25) : 0.0;
+        rainIntensity = static_cast<float>(std::max(I.baseRain, 0.88 * rainFront));
+        cloudWaterPath = static_cast<float>(I.baseWaterPath + 0.04 * front);
     }
 
     // ---- hydro3d: live 3D incompressible flow field (drives local gust bias) ----

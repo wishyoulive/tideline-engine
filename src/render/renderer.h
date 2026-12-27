@@ -166,6 +166,8 @@ private:
     phys::fol::FoliageWeather foliageWeather{};
     bool foliageWeatherExternal = false;
     bool foliageReady = false;
+    double foliageAccum = 0.0;
+    bool foliageFirstStep = true;
     uint64_t foliageMeshVersion = 0;
     uint32_t foliageIndexCount = 0, foliageVertexCount = 0;
     uint32_t foliageNodeCap = 0, foliagePlantCap = 0;
