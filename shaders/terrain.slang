@@ -391,7 +391,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     if (u.p5.x > 0.5) reflPlanarS = skyReflS;
     reflPlanarS = lerp(skyReflS, reflPlanarS, reflEdgeS);
     float wetIndent = fpDep * fpWet;
-    float planarMixS = saturate(0.12 + 0.80 * wet) * (1.0 - 0.50 * hazeFade) * reflEdgeS;
+    float planarMixS = saturate(0.12 + 0.80 * wet) * (1.0 - 0.50 * hazeFade) * reflEdgeS * clamp(u.p18.y, 0.0, 1.0);
     float3 reflS = lerp(skyReflS, reflPlanarS, planarMixS);
     float reflWeight = min(saturate(Fs * (0.24 + 1.05 * wet + 0.50 * wetIndent) + 0.018 * wet), 0.46);
     float3 sandCol = lerp(litSand, reflS, reflWeight);

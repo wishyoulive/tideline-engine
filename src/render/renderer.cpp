@@ -1356,7 +1356,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     set4(d, U_P17, renderScale, (float)P.get("ocean.lod", 1.0), (float)P.get("terrain.detail", 1.0),
             (float)P.get("perf.log", 1.0));
     // W1 water optics clarity -> p18 slot 59
-    set4(d, U_P18, 0.35f, 0.0f, 0.0f, 0.0f);
+    set4(d, U_P18, 0.35f, (float)P.get("refl.enabled", 1.0), 0.0f, 0.0f);
     // reflection camera VP rows (mirrored view-projection) for wave-plane projective lookup
     setRows(d, U_REFLVP0, clipRefl);
     // shared WaveUB (23 float4 = 368 B) embedded in FrameUB tail slots 36..58

@@ -61,7 +61,10 @@
   readback (~32x20 tiles, triple-buffered, ~20 Hz) of foam layers/bubbles/breaker/TKE/flow/wetness;
   drive acoustic emitters from solver state; feed canonical rock geometry/material table into
   occlusion/reflection (replace old ellipsoid obstacles/heightfield).
-- **Clouds fully universal physics (currently only physically-inspired):**
+- **Clouds (weather3d live coupling active; microphysics/rain still partial):**
+  LivePhysicsRuntime steps WeatherModel3D and feeds cloud cover/base/top/wind into sky/cloud UBO;
+  remaining: precipitation/rain/thunder, cloud shadows on terrain/ocean, fuller multiple-scattering
+  radiative transfer.
   - Currently: precomputed tileable 3D noise + weather map + Beer-Powder/self-shadow march + HG phase +
     calibrated sun/sky ambient; in-cloud post overlay/whiteout tuned with partial neutral lighting.
   - Missing: real thermodynamic/weather state (humidity, temperature, pressure, condensation/evaporation,
@@ -74,6 +77,14 @@
     elevation orogeny/erosion/hydrology (rivers/coastlines), climate/biome/soil maps, procedural
     planet curvature/scale, seamless ocean-atmosphere coupling, detail-signal streaming/LOD (grain â†’ beach â†’
     region â†’ continent â†’ planet), bit-exact state persistence and fast math-based saves.
+- **DONE this pass — extreme-state robustness tests:** `tests/extreme_state.py` exercises hurricane
+  wind 1000 / sea 5 m / max foam entrainment / extreme aerial camera; 4/4 pass with finite sim stats,
+  clean exit, no validation/NaN lines.
+- **DONE this pass — verification cleanup (partial):** selftest minimize/restore retry hardened;
+  `--selftest` 31 PASS / 0 FAIL; `tests/run_swash_tests.py` T0 static checks modernized for the new
+  coastal engine/GPU shader + log parser + sparse-foam thresholds, T0 26/26 and T2 98/98 PASS.
+  REMAINING: rerun/rebaseline T3..T12 + visual baselines, cool-GPU benchmark (4K headless measured
+  116.6 ms/frame = 8.6 fps on RTX 2050; main pass 79.5 ms, refl 19.3 ms — needs render-scale/optimization).
 - **Physics engine perfection (user priority before content):**
   - Single universal canonical state across renderer/solver/collision/audio/save; eliminate remaining legacy paths.
   - General kernels: rigid/soft bodies, granular digging/excavation, contact with mandatory force comparison,

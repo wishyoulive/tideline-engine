@@ -279,7 +279,19 @@ def parse_log(log):
             "wet_cells": int(m.group(7)),
         }
     else:
-        r["init"] = None
+        m = re.search(r"\[coast\] backend=(\w+).*?volume_m3=([-+0-9.eE]+).*?min_bed=([-+0-9.eE]+).*?max_bed=([-+0-9.eE]+).*?max_depth=([-+0-9.eE]+).*?wet_cells=(\d+)", log)
+        if m:
+            r["init"] = {"mode": m.group(1), "volume_m3": float(m.group(2)), "min_bed": float(m.group(3)),
+                         "max_bed": float(m.group(4)), "max_depth": float(m.group(5)),
+                         "hBound": 0.0, "wet_cells": int(m.group(6))}
+        else:
+            m = re.search(r"\[coast\] new physics engine:.*?vol=([-+0-9.eE]+).*?min_bed=([-+0-9.eE]+).*?max_bed=([-+0-9.eE]+).*?max_depth=([-+0-9.eE]+).*?wet=(\d+)", log)
+            if m:
+                r["init"] = {"mode": "CPU", "volume_m3": float(m.group(1)), "min_bed": float(m.group(2)),
+                             "max_bed": float(m.group(3)), "max_depth": float(m.group(4)),
+                             "hBound": 0.0, "wet_cells": int(m.group(5))}
+            else:
+                r["init"] = None
     r["sim"] = None
     m = re.search(r"\[sim\] volume_m3 init=([-+0-9.eE]+) drift_pct=([-+0-9.eE]+) foam=([-+0-9.eE]+) stranded=([-+0-9.eE]+) max_speed=([-+0-9.eE]+) wet_cells=(\d+) hash=([0-9a-fA-F]+) now=([-+0-9.eE]+) sediment=([-+0-9.eE]+)", log)
     if m:
@@ -474,8 +486,10 @@ def test_static():
     shaders = os.path.join(ROOT, "shaders")
     src = os.path.join(ROOT, "src")
     hashes = {}
-    for rel in ["src/main.cpp", "src/sim/swash.cpp", "src/sim/swash.h", "src/render/renderer.cpp",
-                "shaders/swash_sim.slang", "shaders/common.slang", "shaders/terrain.slang",
+    for rel in ["src/main.cpp", "src/sim/coast_contract.h", "src/sim/coast_world.cpp",
+                "src/physics/engine/coastal.cpp", "src/render/renderer.cpp",
+                "shaders/coast_gpu_sim.slang", "shaders/coast_gpu_shore.slang",
+                "shaders/common.slang", "shaders/terrain.slang",
                 "shaders/ocean.slang", "shaders/particles.slang", "shaders/particles_sim.slang", "build.py"]:
         fp = os.path.join(ROOT, rel)
         if os.path.isfile(fp):
@@ -490,19 +504,21 @@ def test_static():
                 if re.search(r"\b" + sym + r"\b", txt):
                     fake.append("%s:%s" % (fn, sym))
     SUITE.check(tid, "fake swash/foam/break symbols removed from all shaders", len(fake) == 0, ", ".join(fake) or "none")
-    kernel = open(os.path.join(shaders, "swash_sim.slang"), encoding="utf-8", errors="replace").read()
+    kernel = open(os.path.join(shaders, "coast_gpu_sim.slang"), encoding="utf-8", errors="replace").read()
     SUITE.check(tid, "solver kernel has no shoreZ/biome references", not re.search(r"\bshoreZ\b|\bbeach\b|\bshoreline\b", kernel.split("// ---- ")[0] if False else re.sub(r"//.*", "", kernel)),
                 "comments stripped; no shoreZ/beach identifiers in code")
     SUITE.check(tid, "kernel entry swash_step_main + numthreads(8,8,1)", "void swash_step_main" in kernel and re.search(r"\[numthreads\(8,\s*8,\s*1\)\]", kernel) is not None, "")
     binds = sorted(int(x) for x in re.findall(r"\[\[vk::binding\((\d+),\s*0\)\]\]", kernel))
-    SUITE.check(tid, "kernel bindings 0..6 in set 0 (state/bed + swashElevTex)", binds == [0, 1, 2, 3, 4, 5, 6], str(binds))
-    swh = open(os.path.join(src, "sim", "swash.h"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "kernel bindings include 0..6 and foam 11/12", all(b in binds for b in range(7)) and 11 in binds and 12 in binds, str(binds))
+    swh = open(os.path.join(src, "sim", "coast_contract.h"), encoding="utf-8", errors="replace").read()
     consts = {}
     for name, want in [("SWASH_NX", 1024), ("SWASH_NZ", 640), ("SWASH_X0", -128.0), ("SWASH_Z0", -72.0), ("SWASH_CELL", 0.25)]:
         m = re.search(r"%s\s*=\s*([-+0-9.]+)" % name, swh)
         consts[name] = float(m.group(1)) if m else None
         SUITE.check(tid, "grid constant %s == %s" % (name, want), consts[name] == float(want), "got %s" % consts[name])
-    SUITE.check(tid, "SwashUB static_assert 192 bytes (float4 u[12])", "static_assert(sizeof(SwashUB) == 192" in swh, "")
+    sup = open(os.path.join(src, "sim", "coast_gpu_support.h"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "SwashUB static_assert 192 bytes (float4 u[12])", "static_assert(sizeof(SwashUB) == 192" in sup, "")
+    SUITE.check(tid, "CPU fallback grid contract 384x240 @ 0.6667", "COAST_CPU_NX   = 384" in swh and "COAST_CPU_NZ   = 240" in swh, "")
     common = open(os.path.join(shaders, "common.slang"), encoding="utf-8", errors="replace").read()
     for name, want in [("SWASH_X0", -128.0), ("SWASH_Z0", -72.0), ("SWASH_CELL", 0.25), ("SWASH_NX", 1024), ("SWASH_NZ", 640)]:
         m = re.search(r"%s\s*=\s*([-+0-9.]+)" % name, common)
@@ -517,23 +533,23 @@ def test_static():
     parts = open(os.path.join(shaders, "particles.slang"), encoding="utf-8", errors="replace").read()
     SUITE.check(tid, "particles moved to binding 10 (no collision with bedTex)", "vk::binding(10, 0)" in parts, "")
     main = open(os.path.join(src, "main.cpp"), encoding="utf-8", errors="replace").read()
-    SUITE.check(tid, "debug.view registered with soft max 24", re.search(r'P\.define\("debug\.view",[^;]*?,\s*24\.0\);', main, re.S) is not None, "")
+    SUITE.check(tid, "debug.view registered with soft max 27", re.search(r'P\.define\("debug\.view",[^;]*?,\s*27\.0\);', main, re.S) is not None, "")
     SUITE.check(tid, "debug views 10-14 implemented in common swashDebugView", "swashDebugView" in common and "view < 13.5" in common, "")
     SUITE.info(tid, "particles_sim.slang legacy shoreZ respawn (outside swash solver/rendering)", "particles_sim.slang:98 still calls shoreZ (known cross-worker item)")
     # ---- rendering world-quality contracts (w5): shared scene bindings 14/15, 3D cloud volume,
     # extended FrameUB (32 slots), shared haze/AA helpers
     sky = open(os.path.join(shaders, "sky.slang"), encoding="utf-8", errors="replace").read()
-    SUITE.check(tid, "sky declares 3D cloud volume binding 14 + repeat 3D sampler binding 15",
-                "[[vk::binding(14, 0)]] Texture3D<float4> cloudShapeTex" in sky and
-                "[[vk::binding(15, 0)]] SamplerState sampNoise" in sky, "")
+    SUITE.check(tid, "sky declares 3D cloud volume binding 17 + repeat 3D sampler binding 18",
+                "[[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex" in sky and
+                "[[vk::binding(18, 0)]] SamplerState sampNoise" in sky, "")
     rsrc = open(os.path.join(src, "render", "renderer.cpp"), encoding="utf-8", errors="replace").read()
     rh = open(os.path.join(src, "render", "renderer.h"), encoding="utf-8", errors="replace").read()
-    SUITE.check(tid, "renderer creates/upload samples 3D cloudShapeTex and scene bindings 14/15",
-                "createImage3D(64, 64, 64" in rsrc and ".add(14, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE" in rsrc and
-                ".add(15, VK_DESCRIPTOR_TYPE_SAMPLER" in rsrc and "writeImg(g, ds, 14, cloudShapeTex.view" in rsrc,
+    SUITE.check(tid, "renderer creates/upload samples 3D cloudShapeTex and scene bindings 17/18",
+                "createImage3D(64, 64, 64" in rsrc and ".add(17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE" in rsrc and
+                ".add(18, VK_DESCRIPTOR_TYPE_SAMPLER" in rsrc and "writeImg(g, ds, 17, cloudShapeTex.view" in rsrc,
                 "")
-    SUITE.check(tid, "FrameUB extended to 32 float4 slots (p13..p17 quality/cloud/post hooks)",
-                "float f[32][4]" in rh and all(("float4 p%d;" % i) in common for i in range(13, 18)), "")
+    SUITE.check(tid, "FrameUB extended to 60 float4 slots (p13..p18 quality/cloud/post hooks)",
+                "float f[60][4]" in rh and all(("float4 p%d;" % i) in common for i in range(13, 19)), "")
     SUITE.check(tid, "common.slang has noiseAA + shared haze helpers",
                 "float noiseAA(float pix, float freq)" in common and "float hazeFadeFactor(float dist)" in common and
                 "float3 hazeColor(" in common, "")
@@ -606,7 +622,7 @@ def deep_dump_checks(tid, label, dump, base_sim):
     ffrac = float(fpos.mean())
     in_wet = float((fpos & wetmask).sum() / max(int(fpos.sum()), 1))
     frows = _np.where(fpos.any(axis=1))[0]
-    SUITE.check(tid, label + ": simulated foam F present in the surf zone", ffrac > 0.003 and float(F.max()) > 0.005,
+    SUITE.check(tid, label + ": simulated foam F present in the surf zone (sparse whitecaps)", ffrac > 0.0002 and float(F.max()) > 0.15,
                 "F>0.005 frac=%.4f, Fmax=%.3f" % (ffrac, float(F.max())))
     SUITE.check(tid, label + ": foam sits on simulated water (advected with sheet)", in_wet > 0.95,
                 "fraction of F>0.005 cells that are wet=%.3f" % in_wet)

@@ -724,7 +724,7 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     float2 baseEdge = cq.w > 1e-4 ? (cq.xy / cq.w) * 0.5 + 0.5 : float2(-1.0, -1.0);
     float reflEdge = smoothstep(0.0, 0.08, baseEdge.x) * smoothstep(0.0, 0.08, 1.0 - baseEdge.x)
                    * smoothstep(0.0, 0.08, baseEdge.y) * smoothstep(0.0, 0.08, 1.0 - baseEdge.y);
-    float wPl = planarStrength * (1.0 - 0.22 * (1.0 - exp(-dist * 0.003))) * reflEdge;
+    float wPl = planarStrength * clamp(u.p18.y, 0.0, 1.0) * (1.0 - 0.22 * (1.0 - exp(-dist * 0.003))) * reflEdge;
     float3 refl = lerp(skyRefl, pl, saturate(wPl));
     float3 col = lerp(underwater, refl, F);
 

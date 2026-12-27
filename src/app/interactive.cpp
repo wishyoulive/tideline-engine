@@ -84,6 +84,21 @@ bool logContains(const Console& c, const std::string& needle, int fromLine = 0){
     return false;
 }
 
+static uint8_t acousticSurfaceKindCb(void* user, float x, float z) {
+    World* w = (World*)user;
+    if(!w) return 0;
+    float tide = Params::I().getf("ocean.tide", 0.0f);
+    float h = w->heightAt(x, z);
+    if(tide - h > 0.015f) return 4; // water
+    int mi = w->materialIndexAt(x, z);
+    if(mi == MAT_CLIFF || mi == MAT_GRANITE || mi == MAT_SANDSTONE ||
+       mi == MAT_BASALT || mi == MAT_GNEISS) return 2;
+    if(mi == MAT_DUNE_SAND || w->slope(x, z) > 0.55f) return 3;
+    if(mi == MAT_GRAVEL) return 2;
+    // damp/wet foreshore band just above the still water line
+    return (h - tide < 0.22f) ? 1 : 0;
+}
+
 static float acousticHeightCb(void* user, float x, float z) {
     return ((World*)user)->heightAt(x, z);
 }
@@ -325,6 +340,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     acScene.heightAt = acousticHeightCb;
     acScene.obstacles = acObstacles.empty() ? nullptr : acObstacles.data();
     acScene.obstacleCount = (int)acObstacles.size();
+    acScene.surfaceKindAt = acousticSurfaceKindCb;
+    acScene.surfaceUser = &world;
     double acousticTimer = 0.0;
     float acousticFoamProxy = 0.15f;
     float acousticWindProxy = P.getf("wind.speed", 4.5f);
@@ -499,6 +516,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(f == 120) windowResizeClient(win, 1024, 600);
             if(f == 132){ st.presentedBeforeMin = framesPresented; windowMinimize(win, true); }
             if(f == 144) windowMinimize(win, false);
+            if(f > 144 && f <= 158 && in.minimized) windowMinimize(win, false);
             if(f == 161) key(VK_F1, true);
             if(f == 163){ key(VK_F1, false); windowInjectMouseMove(win, 250, 77); windowInjectMouseButton(win, true); }
             if(f == 164) windowInjectMouseButton(win, false);
@@ -543,7 +561,13 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
         }
         if(in.minimized || in.clientW < 32 || in.clientH < 32){
-            if(st.active) st.minSeen = true;
+            if(st.active){
+                st.minSeen = true;
+                // Selftest: Windows may defer the restore animation under GPU load; keep retrying
+                // restore until WM_SIZE clears minimized so later scripted frames still run.
+                if(frame >= 144 && frame <= 160) windowMinimize(win, false);
+                if(frame >= 150 && frame <= 160 && in.clientW >= 32) windowResizeClient(win, 1024, 600);
+            }
             consoleTick(console, dtReal);
             in.endFrame();
             ++frame;
