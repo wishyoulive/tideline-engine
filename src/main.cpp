@@ -49,6 +49,7 @@ static void defineParams(){
     P.define("sky.cloud.windX", 5.0, "m/s", "Cloud drift velocity X", -100.0, 100.0);
     P.define("sky.cloud.windZ", 1.8, "m/s", "Cloud drift velocity Z", -100.0, 100.0);
     P.define("render.quality", 1.0, "1", "Render quality tier: 0 low, 1 medium, 2 high (cloud steps/flare taps)", 0.0, 2.0);
+    P.define("render.scale", 1.0, "1", "3D scene render resolution scale (0.25..1.0); post/UI stay at full output resolution", 0.25, 1.0);
     P.define("perf.log", 1.0, "1", "Log per-pass GPU timestamp diagnostics (1 = on)", 0.0, 1.0);
     P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);
     P.define("post.vignette", 1.0, "1", "Vignette strength", 0.0, 2.0);
@@ -267,13 +268,6 @@ int main(int argc, char** argv){
         return runInteractive(world, presetIdx, opt);
     }
 
-    Gpu gpu;
-    if(!gpu.init(false)) return 2;
-    Renderer renderer;
-    if(!renderer.init(gpu, world, width, height, shot, true)) return 3;
-    P.onSet([&](const std::string& path, double){
-        if(path.rfind("sun.",0)==0 || path.rfind("sky.",0)==0) renderer.skyDirty = true;
-    });
     if(!execCmds.empty()){
         std::vector<std::string> cmds; splitCommands(execCmds, cmds);
         for(auto& c : cmds){
@@ -281,6 +275,13 @@ int main(int argc, char** argv){
             fprintf(stderr, "> %s\n%s\n", c.c_str(), out.c_str());
         }
     }
+    Gpu gpu;
+    if(!gpu.init(false)) return 2;
+    Renderer renderer;
+    if(!renderer.init(gpu, world, width, height, shot, true)) return 3;
+    P.onSet([&](const std::string& path, double){
+        if(path.rfind("sun.",0)==0 || path.rfind("sky.",0)==0) renderer.skyDirty = true;
+    });
     // swash initial condition (after --exec so params like ocean.tide influence it)
     renderer.initSwash(simInit, P.getf("ocean.tide", 0.0));
     // warmup before capture: particles AND swash advance at the same 1/30 s cadence (deterministic)

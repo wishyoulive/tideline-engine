@@ -40,6 +40,7 @@ public:
     World* world = nullptr;
     int W = 1280, H = 720;
     int RW = 0, RH = 0;      // reflection target size
+    int VW = 0, VH = 0;      // 3D scene render target size (render.scale of W,H; UI/post stay W,H)
     int BW = 0, BH = 0;      // bloom target size
     int SH = 2048;           // shadow map size
     int particleCount = 160000;

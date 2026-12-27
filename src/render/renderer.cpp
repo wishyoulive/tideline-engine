@@ -156,9 +156,15 @@ VkRenderPass makeLdrSwapRP(Gpu& g, VkFormat colorFmt){
 bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& shot, bool headlessMode){
     fprintf(stderr,"[dbg] renderer.init start\n"); fflush(stderr);
     gpu=&g; world=&w; W=width; H=height; shotPath=shot; headless=headlessMode;
-    RW = std::max(2, W/2); RH = std::max(2, H/2);
-    BW = std::max(1, W/2); BH = std::max(1, H/2);
     auto& P = Params::I();
+    {
+        double sc = P.get("render.scale", 1.0);
+        if(sc < 0.25) sc = 0.25; if(sc > 1.0) sc = 1.0;
+        VW = std::max(32, (int)std::lround((double)W * sc));
+        VH = std::max(32, (int)std::lround((double)H * sc));
+    }
+    RW = std::max(2, VW/2); RH = std::max(2, VH/2);
+    BW = std::max(1, VW/2); BH = std::max(1, VH/2);
     SH = (int)clampf((float)P.get("shadow.size", 2048.0), 512.0f, 32768.0f);
     SH = (int)std::pow(2.0f, std::round(std::log2((float)SH)));
     if(SH > 8192){ fprintf(stderr, "[tideline] WARNING: shadow map %d px requested (>8192) - very high VRAM use; will fall back on allocation failure", SH); fputc(10, stderr); }
@@ -395,8 +401,8 @@ void Renderer::createWindowImages(){
 
 void Renderer::createSizeDependentImages(){
     auto& g = *gpu;
-    hdr = g.createImage(W, H, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-    depthImg = g.createImage(W, H, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    hdr = g.createImage(VW, VH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+    depthImg = g.createImage(VW, VH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     reflImg = g.createImage(RW, RH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
     reflDepth = g.createImage(RW, RH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     bloomA = g.createImage(BW, BH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -408,7 +414,7 @@ void Renderer::createSizeDependentImages(){
 void Renderer::createSizeFramebuffers(){
     auto& g = *gpu;
     fbRefl = makeFB(g, reflRP, {reflImg.view, reflDepth.view}, RW, RH);
-    fbMain = makeFB(g, mainRP, {hdr.view, depthImg.view}, W, H);
+    fbMain = makeFB(g, mainRP, {hdr.view, depthImg.view}, VW, VH);
     fbLdr = makeFB(g, ldrRP, {ldrImg.view}, W, H);
 }
 
@@ -1317,7 +1323,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     auto& P = Params::I();
     V3 fwd, right, up; World::cameraBasis(cam.yawDeg, cam.pitchDeg, fwd, right, up);
     float tanH = std::tan(radians(cam.fovDeg) * 0.5f);
-    float aspect = (float)W/(float)H;
+    float aspect = (float)pw/(float)ph;
     V3 cp = cam.pos;
     if(passMode == 1) cp.y = 2.0f*seaLevel - cp.y;
     if(camPosOverride.x != 0.0f || camPosOverride.y != 0.0f || camPosOverride.z != 0.0f) cp = camPosOverride;
@@ -1327,7 +1333,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     set4(d, U_CAMFWD, fwd.x, fwd.y, fwd.z, (float)passMode);
     set4(d, U_SUNDIR, sunDirIntensity.x, sunDirIntensity.y, sunDirIntensity.z, sunDirIntensity.w);
     set4(d, U_SUNCOLOR, sunColor.x, sunColor.y, sunColor.z, 1.0f);
-    set4(d, U_P0, (float)W, (float)H, 1.0f/(float)W, 1.0f/(float)H);
+    set4(d, U_P0, (float)pw, (float)ph, 1.0f/(float)pw, 1.0f/(float)ph);
     set4(d, U_P1, (float)time, dt, seaLevel, (float)P.get("wind.speed", 4.5));
     set4(d, U_P2, (float)P.get("ocean.swell", 1.0), (float)P.get("ocean.choppiness", 0.6), (float)P.get("ocean.foam", 0.85), (float)P.get("ocean.roughness", 0.09));
     set4(d, U_P3, (float)P.get("sand.wetness", 1.0), (float)P.get("sand.ripples", 1.0), (float)P.get("sky.haze", 1.0), (float)P.get("sky.clouds", 0.16));
@@ -1423,10 +1429,10 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     writeWaveUbo();
     UboData d;
     // main
-    setCommon(d, cam, time, dt, 0, W, H, V3{});
+    setCommon(d, cam, time, dt, 0, VW, VH, V3{});
     setRows(d, U_CLIP0, clipMain); writeUboData: g.writeBuffer(uboMain, &d, sizeof(d));
     // reflection
-    setCommon(d, cam, time, dt, 1, W, H, V3{});
+    setCommon(d, cam, time, dt, 1, RW, RH, V3{});
     setRows(d, U_CLIP0, clipRefl); g.writeBuffer(uboReflect, &d, sizeof(d));
     // shadow
     setCommon(d, cam, time, dt, 2, W, H, V3{});
@@ -1827,10 +1833,10 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         VkClearValue cv[2]{};
         cv[0].color = {{0.0f,0.0f,0.0f,1.0f}}; cv[1].depthStencil = {1.0f, 0};
         VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-        bi.renderPass=mainRP; bi.framebuffer=fbMain; bi.renderArea={{0,0},{(uint32_t)W,(uint32_t)H}}; bi.clearValueCount=2; bi.pClearValues=cv;
+        bi.renderPass=mainRP; bi.framebuffer=fbMain; bi.renderArea={{0,0},{(uint32_t)VW,(uint32_t)VH}}; bi.clearValueCount=2; bi.pClearValues=cv;
         vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
-        VkViewport vp{0,0,(float)W,(float)H,0,1}; vkCmdSetViewport(cmd,0,1,&vp);
-        VkRect2D sc{{0,0},{(uint32_t)W,(uint32_t)H}}; vkCmdSetScissor(cmd,0,1,&sc);
+        VkViewport vp{0,0,(float)VW,(float)VH,0,1}; vkCmdSetViewport(cmd,0,1,&vp);
+        VkRect2D sc{{0,0},{(uint32_t)VW,(uint32_t)VH}}; vkCmdSetScissor(cmd,0,1,&sc);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetMain, 0, nullptr);
         VkDeviceSize off=0;
         // terrain
@@ -2448,11 +2454,19 @@ void Renderer::resizeTargets(int width, int height){
     for(auto fb : {fbRefl, fbMain, fbLdr}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
     fbRefl = fbMain = fbLdr = VK_NULL_HANDLE;
     destroySizeDependentImages();
-    W = width; H = height; RW = std::max(2, W/2); RH = std::max(2, H/2); BW = std::max(1, W/2); BH = std::max(1, H/2);
+    W = width; H = height;
+    {
+        double sc = Params::I().get("render.scale", 1.0);
+        if(sc < 0.25) sc = 0.25; if(sc > 1.0) sc = 1.0;
+        VW = std::max(32, (int)std::lround((double)W * sc));
+        VH = std::max(32, (int)std::lround((double)H * sc));
+    }
+    RW = std::max(2, VW/2); RH = std::max(2, VH/2); BW = std::max(1, VW/2); BH = std::max(1, VH/2);
     createSizeDependentImages();
     createSizeFramebuffers();
     writeDescriptors();
-    fprintf(stderr, "[tideline] resizeTargets -> %dx%d (refl %dx%d, bloom %dx%d)\n", W, H, RW, RH, BW, BH);
+    if(uiImage) uiImage->dirty = true;
+    fprintf(stderr, "[tideline] resizeTargets -> %dx%d scene %dx%d (refl %dx%d, bloom %dx%d)\n", W, H, VW, VH, RW, RH, BW, BH);
 }
 void Renderer::setShadowSize(int size){
     if(!gpu) return;
@@ -2718,6 +2732,11 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     {
         int wantShadow = (int)Params::I().get("shadow.size", (double)SH);
         if(wantShadow != SH) setShadowSize(wantShadow);
+        double sc = Params::I().get("render.scale", 1.0);
+        if(sc < 0.25) sc = 0.25; if(sc > 1.0) sc = 1.0;
+        int wantVW = std::max(32, (int)std::lround((double)W * sc));
+        int wantVH = std::max(32, (int)std::lround((double)H * sc));
+        if(wantVW != VW || wantVH != VH) resizeTargets(W, H);
     }
     if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
     if(tsPending){ tsReadback(); tsPending = false; }

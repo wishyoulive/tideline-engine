@@ -20,6 +20,7 @@ struct Item { const char* path; const char* label; };
 
 const Item kGraphics[] = {
     {"render.quality", "Render quality tier"},
+    {"render.scale", "Render scale (upscaled output)"},
     {"render.fov", "Field of view"},
     {"window.vsync", "VSync (0/1, next resize)"},
     {"post.exposure", "Exposure"},
