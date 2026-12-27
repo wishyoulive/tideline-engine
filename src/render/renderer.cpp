@@ -250,6 +250,9 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
+    tileLayout = g.createSetLayout(DescLayoutBuilder()
+        .add(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
 
     scenePipeLayout = g.createPipeLayout({sceneLayout});
     simPipeLayout = g.createPipeLayout({simLayout});
@@ -258,6 +261,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     postPipeLayout = g.createPipeLayout({postLayout});
     swashPipeLayout = g.createPipeLayout({swashLayout});
     shorePipeLayout = g.createPipeLayout({shoreLayout});
+    tilePipeLayout = g.createPipeLayout({tileLayout});
 
     // UBO buffers (host visible, mapped)
     uboMain = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
@@ -317,7 +321,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     createPipelines();
     fprintf(stderr,"[dbg] writeDescriptors...\n"); fflush(stderr);
     writeDescriptors();
-    gpuCoastReady = pipeSwash && pipeShore && dsetSwash[0] && dsetShore[0] && uboSwash.handle && uboShore.handle && uboFoam.handle && waveUbo.handle;
+    gpuCoastReady = pipeSwash && pipeShore && pipeCoastTiles && dsetSwash[0] && dsetShore[0] && dsetTiles && uboSwash.handle && uboShore.handle && uboFoam.handle && waveUbo.handle;
     if(!gpuCoastReady) fprintf(stderr,"[coast] GPU compute backend unavailable; CPU fallback will be used\n");
     skyDirty = true;
     return true;
@@ -350,6 +354,8 @@ void Renderer::destroyImages(){
     for(int k=0;k<5;k++) g.destroyBuffer(coastStage[k]);
     g.destroyBuffer(footprintStaging);
     g.destroyBuffer(swReadBuf);
+    for(int k=0;k<3;k++) g.destroyBuffer(swTileReadBuf[k]);
+    di(swashTilesImg);
     di(footprintImg);
 }
 
@@ -357,12 +363,12 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeOcean,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore})
+    for(auto p:{pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeOcean,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
-    for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
-    for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
+    for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout,tilePipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
+    for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout,tileLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
     for(auto s:{sampClamp,sampSky,sampNoise}) if(s) vkDestroySampler(gpu->device,s,nullptr);
@@ -522,6 +528,10 @@ void Renderer::createImages(int width, int height){
                                  VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     footprintStaging = g.createBuffer((VkDeviceSize)2048 * 2048 * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
     swReadBuf = g.createBuffer((VkDeviceSize)SWASH_NX * SWASH_NZ * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    swashTilesImg = g.createImage(32, 20, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                  VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    for(int k=0;k<3;k++) swTileReadBuf[k] = g.createBuffer((VkDeviceSize)32 * 20 * 16,
+                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
     {
         const VkDeviceSize stageBytes = (VkDeviceSize)SWASH_NX * (VkDeviceSize)SWASH_NZ * 16ull;
         for(int k=0;k<5;k++) coastStage[k] = g.createBuffer(stageBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
@@ -815,6 +825,7 @@ void Renderer::createDescriptorSets(){
     dsetSwash[1] = alloc(swashLayout);
     dsetShore[0] = alloc(shoreLayout);
     dsetShore[1] = alloc(shoreLayout);
+    dsetTiles = alloc(tileLayout);
 }
 
 void Renderer::writeDescriptors(){
@@ -964,11 +975,13 @@ void Renderer::createPipelines(){
     VkShaderModule sPostVS = mod(SPV_post_vs, SPV_post_vs_size), sPostFS = mod(SPV_post_fs, SPV_post_fs_size);
     VkShaderModule sSwash = mod(SPV_coast_gpu_sim, SPV_coast_gpu_sim_size);
     VkShaderModule sShore = mod(SPV_coast_gpu_shore, SPV_coast_gpu_shore_size);
+    VkShaderModule sTiles = mod(SPV_coast_tiles, SPV_coast_tiles_size);
 
     pipeSkyGen = g.makeCompute(skyGenPipeLayout, sSkyGen, "sky_gen_main");
     pipeSim = g.makeCompute(simPipeLayout, sPartSim, "particles_sim_main");
     pipeSwash = g.makeCompute(swashPipeLayout, sSwash, "swash_step_main");
     pipeShore = g.makeCompute(shorePipeLayout, sShore, "shore_step_main");
+    pipeCoastTiles = g.makeCompute(tilePipeLayout, sTiles, "coast_tiles_main");
     pipeBloomPre = g.makeCompute(bloomPipeLayout, sBloomPre, "bloom_pre_main");
     pipeBloomH = g.makeCompute(bloomPipeLayout, sBloomH, "bloom_h_main");
     pipeBloomV = g.makeCompute(bloomPipeLayout, sBloomV, "bloom_v_main");
@@ -996,7 +1009,7 @@ void Renderer::createPipelines(){
     pipePost = g.makeGraphics(ldrRP, postPipeLayout, sPostVS, "post_vs_main", sPostFS, "post_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
 
-    for(auto m:{sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sSwash,sShore})
+    for(auto m:{sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sSwash,sShore,sTiles})
         if(m) vkDestroyShaderModule(g.device, m, nullptr);
 }
 
@@ -1601,6 +1614,73 @@ void Renderer::cmdPostSwap(VkCommandBuffer cmd, uint32_t imageIndex){
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeLayout, 0, 1, &dsetPost, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
+}
+
+// GPU 32x20 tile reduction readback: 10 KB copy at ~20 Hz (triple-buffered) drives the
+// acoustic summary without stalling on the 2.6 MB full swash state.
+void Renderer::recordCoastTiles(VkCommandBuffer cmd, double time, float dt) {
+    (void)time;
+    if(!gpu || coastBackend != 1 || !pipeCoastTiles || !dsetTiles || !swashTilesImg.image) return;
+    if(!swTileReadBuf[0].mapped) return;
+    swTileAccum += (double)dt;
+    if(swTileAccum < 0.05) return;
+    swTileAccum = 0.0;
+    auto& g = *gpu;
+    g.transition(cmd, swashTex[swashCur], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                 VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_READ_BIT);
+    g.transition(cmd, swashTilesImg, VK_IMAGE_LAYOUT_GENERAL,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                 0, VK_ACCESS_SHADER_WRITE_BIT);
+    writeImg(g, dsetTiles, 0, swashTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetTiles, 1, swashTilesImg.view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeCoastTiles);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tilePipeLayout, 0, 1, &dsetTiles, 0, nullptr);
+    vkCmdDispatch(cmd, 4, 3, 1);
+    g.transition(cmd, swashTilesImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    int slot = swTileWrite;
+    swTileWrite = (swTileWrite + 1) % 3;
+    VkBufferImageCopy c{};
+    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    c.imageExtent = {32, 20, 1};
+    vkCmdCopyImageToBuffer(cmd, swashTilesImg.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swTileReadBuf[slot].handle, 1, &c);
+    swTilePending = slot;
+}
+
+void Renderer::consumeCoastTiles() {
+    if(swTilePending < 0) return;
+    int slot = swTilePending;
+    swTilePending = -1;
+    if(!swTileReadBuf[slot].mapped) return;
+    const float* T = (const float*)swTileReadBuf[slot].mapped;
+    double sumSpd = 0.0, sumF = 0.0, wet = 0.0;
+    float maxSpd = 0.0f;
+    bool bad = false;
+    for(int t = 0; t < 32 * 20; t++){
+        float sx = T[t*4+0], sf = T[t*4+1], ms = T[t*4+2], wc = T[t*4+3];
+        if(!(sx == sx) || !(sf == sf) || !(ms == ms) || !(wc == wc)) { bad = true; continue; }
+        if(wc < 0.0f) { bad = true; continue; }
+        if(wc <= 0.0f) continue;
+        sumSpd += sx; sumF += sf; wet += wc;
+        if(ms > maxSpd) maxSpd = ms;
+    }
+    if(bad && coastBackend == 1){
+        ++coastValidationFails;
+        fprintf(stderr, "[coast] GPU snapshot validation failed (%llu); switching to CPU fallback\n", (unsigned long long)coastValidationFails);
+        startCpuFallback("tile validation failed");
+        return;
+    }
+    if(wet > 0.0){
+        swAudio.shoreFlow = (float)(sumSpd / wet);
+        float foamMean = (float)(sumF / wet);
+        swAudio.foam = clampf(foamMean * 28.0f + swAudio.shoreFlow * 0.10f, 0.0f, 1.0f);
+        float spdBound = std::min(maxSpd, 3.0f);
+        swAudio.waveEnergy = clampf(0.18f + 0.22f * std::min(swAudio.shoreFlow, 4.0f)
+                                    + 0.20f * spdBound + 0.65f * swAudio.foam, 0.05f, 1.6f);
+        swAudio.valid = true;
+    }
 }
 
 void Renderer::cmdUploadUi(VkCommandBuffer cmd){
@@ -2603,7 +2683,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
     if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
     if(tsPending){ tsReadback(); tsPending = false; }
-    consumeSwashReadback();
+    consumeCoastTiles();
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);
     if(r == VK_ERROR_OUT_OF_DATE_KHR){ swapOutOfDate = true; return false; }
@@ -2647,13 +2727,11 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
             recordSwashCompute(frameCmd, time, dt, nsub);
             writeSceneSwashDescriptors();
         }
+        if(coastBackend == 1) recordCoastTiles(frameCmd, time, dt);
     }
     tsWrite(frameCmd, 1);
     cmdUploadUi(frameCmd);
     cmdScene(frameCmd, cam, time, dt, advanceParticles);
-    // NOTE: GPU->mapped-host swash readback stalls the queue on this driver; audio uses the
-    // physical forcing proxy until a compute-downsampled async reduction replaces it.
-    if(coastBackend == 1 && swReadBuf.mapped){ if(++swReadCounter >= 60){ swReadCounter = 0; cmdSwashReadback(frameCmd); } }
     cmdBloom(frameCmd);
     tsWrite(frameCmd, 5);
     if(!pendingShotPath.empty()) cmdPostLdr(frameCmd);

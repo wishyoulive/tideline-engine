@@ -136,9 +136,15 @@ private:
     std::unique_ptr<CoastWorldSim> coast;
     int coastBackend = 0;          // 0 = CPU CoastalSim fallback, 1 = GPU compute backend
     bool gpuCoastReady = false;
-    Buf swReadBuf;                 // async swash state readback for audio stats (mapped CPU buffer)
+    Buf swReadBuf;                 // (legacy full-state readback buffer; retained unused)
     bool swReadPending = false;
     int swReadCounter = 0;
+    // GPU tile reduction for audio: 32x20 RGBA32F tiles, triple-buffered 10 KB readback (~20 Hz)
+    Img swashTilesImg;
+    Buf swTileReadBuf[3];
+    int swTileWrite = 0;
+    int swTilePending = -1;
+    double swTileAccum = 0.0;
     SwashAudioStats swAudio;
     bool lastCamUnder = false;
     float lastCamDepth = 0.0f;
@@ -150,15 +156,17 @@ private:
 
     // descriptor layouts & pipeline layouts
     VkDescriptorSetLayout sceneLayout = VK_NULL_HANDLE, simLayout = VK_NULL_HANDLE, skyGenLayout = VK_NULL_HANDLE,
-                          bloomLayout = VK_NULL_HANDLE, postLayout = VK_NULL_HANDLE, swashLayout = VK_NULL_HANDLE, shoreLayout = VK_NULL_HANDLE;
+                          bloomLayout = VK_NULL_HANDLE, postLayout = VK_NULL_HANDLE, swashLayout = VK_NULL_HANDLE, shoreLayout = VK_NULL_HANDLE,
+                          tileLayout = VK_NULL_HANDLE;
     VkPipelineLayout scenePipeLayout = VK_NULL_HANDLE, simPipeLayout = VK_NULL_HANDLE, skyGenPipeLayout = VK_NULL_HANDLE,
-                     bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE, shorePipeLayout = VK_NULL_HANDLE;
+                     bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE, shorePipeLayout = VK_NULL_HANDLE,
+                     tilePipeLayout = VK_NULL_HANDLE;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
     VkDescriptorSet dsetShadow = VK_NULL_HANDLE, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
                       dsetSim = VK_NULL_HANDLE, dsetSky = VK_NULL_HANDLE,
                       dsetBloomPre = VK_NULL_HANDLE, dsetBloomH = VK_NULL_HANDLE, dsetBloomV = VK_NULL_HANDLE,
                       dsetPost = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE},
-                      dsetShore[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+                      dsetShore[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE}, dsetTiles = VK_NULL_HANDLE;
 
     // render passes & framebuffers
     VkRenderPass shadowRP = VK_NULL_HANDLE, reflRP = VK_NULL_HANDLE, mainRP = VK_NULL_HANDLE, ldrRP = VK_NULL_HANDLE;
@@ -168,7 +176,8 @@ private:
     VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE,
                pipeOcean = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,
-               pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE, pipeShore = VK_NULL_HANDLE;
+               pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE, pipeShore = VK_NULL_HANDLE,
+               pipeCoastTiles = VK_NULL_HANDLE;
 
     // swapchain (windowed)
     bool swapchainReady = false;
@@ -256,6 +265,8 @@ private:
     float evalWaveHeightCpu(float x, float z, float t, float depth) const;
     void cmdSwashReadback(VkCommandBuffer cmd);
     void consumeSwashReadback();
+    void recordCoastTiles(VkCommandBuffer cmd, double time, float dt);
+    void consumeCoastTiles();
     void cmdGenerateSky(VkCommandBuffer cmd);
     void cmdParticles(VkCommandBuffer cmd, bool compute, double time, float dt);
     void buildClipMatrices(const CameraState& cam);
