@@ -18,6 +18,10 @@
 [[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 foam population: Ft,Fr,Gb,Nb
 [[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // w3 aux: dx,dz,Ns,age
 [[vk::binding(27, 0)]] Texture2D<float4> oceanFoamTex; // w3 reserved placeholder
+[[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
+[[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
+[[vk::binding(18, 0)]] SamplerState sampNoise;
+#include "cloud_shadow.slang"
 
 struct VSIn {
     [[vk::location(0)]] float2 xz : POSITION;
@@ -323,7 +327,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         amb = skyAmbientUp(skyTex, sampSky) * 0.75 + wamb * 0.85;
     }
     float ndl = saturate(dot(Ns, L));
-    float sh = shadowFactor(wp + Ns * 0.06, ndl, shadowTex, sampClamp);
+    float sh = shadowFactor(wp + Ns * 0.06, ndl, shadowTex, sampClamp) * cloudShadowTrans(wp, L);
     // Physical 1/pi Lambert with the same sun + 5-tap sky irradiance as the ocean/shore, so the
     // dry beach and wet sand bed share one radiometric scale (no ad-hoc sun multipliers).
     float3 litSand = sand * (sunRad * ndl * sh * 1.35 + amb * 1.65);

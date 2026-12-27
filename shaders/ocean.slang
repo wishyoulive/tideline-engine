@@ -18,6 +18,10 @@
 [[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 population: Ft,Fr,Gb,Nb
 [[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // w3 population aux: dx,dz,Ns,age
 [[vk::binding(27, 0)]] Texture2D<float4> oceanFoamTex; // w3 reserved ocean foam field (placeholder)
+[[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
+[[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
+[[vk::binding(18, 0)]] SamplerState sampNoise;
+#include "cloud_shadow.slang"
 
 struct VSIn { [[vk::location(0)]] float2 xz : POSITION; };
 struct VSOut {
@@ -306,7 +310,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 sunRadFull = sunLightRadiance();
     float3 sunRad = sunRadFull;
     float ndl = saturate(dot(N, L));
-    float sh = shadowFactor(wp + float3(0.0, 0.08, 0.0), ndl, shadowTex, sampClamp);
+    float sh = shadowFactor(wp + float3(0.0, 0.08, 0.0), ndl, shadowTex, sampClamp) * cloudShadowTrans(wp, L);
     float3 E_sky = skyIrradiance(skyTex, sampSky, L);
     float3 skyAmb = E_sky / PI;
     float sedTint = saturate(sed * 20.0);

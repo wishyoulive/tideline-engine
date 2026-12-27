@@ -17,6 +17,10 @@
 [[vk::binding(15, 0)]] Texture2D<float4> shoreTex;
 [[vk::binding(12, 0)]] Texture2D<float> swashElevTex;
 [[vk::binding(16, 0)]] StructuredBuffer<WorldData> worldData;
+[[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
+[[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
+[[vk::binding(18, 0)]] SamplerState sampNoise;
+#include "cloud_shadow.slang"
 
 struct VSIn {
     [[vk::location(0)]] float3 pos : POSITION;
@@ -322,7 +326,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     }
 
     float ndl = saturate(dot(N, L));
-    float sh = shadowFactor(wp + N * 0.09, ndl, shadowTex, sampClamp);
+    float sh = shadowFactor(wp + N * 0.09, ndl, shadowTex, sampClamp) * cloudShadowTrans(wp, L);
     float bounce = saturate(1.0 - wp.y * 0.35 + 0.2) * 0.30 * smoothstep(1.0, -0.2, N.y);
     float3 col = alb * (sunRad * (ndl * sh + bounce * ao * float3(1.05, 0.86, 0.62)) + amb * ao);
 

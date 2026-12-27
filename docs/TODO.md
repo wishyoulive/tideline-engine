@@ -69,9 +69,12 @@
     calibrated sun/sky ambient; in-cloud post overlay/whiteout tuned with partial neutral lighting.
   - Added: weather3d precipitation -> `LivePhysicsRuntime::rainIntensity` (surface precipitation
     accumulation + column rain mixing ratio) -> AudioParams rain synth feed.
-  - Missing: real thermodynamic/weather state driving full hydrology, proper multiple scattering / radiative transfer,
-    cloud shadows cast onto terrain/ocean, cloud microphysics (droplet spectra, rain), coupling to
-    hydrology/water cycle and audio (rain/thunder); remove neutral-color artistic hacks once radiometry is right.
+  - Added: cloud shadows on terrain/ocean/rocks (`shaders/cloud_shadow.slang`) sampling the same
+    cloud slab/weather map along the sun ray, projecting cloud cores onto the scene and modulating
+    direct sun/specular/Fresnel light.
+  - Missing: rain/snow visual particles + hydrology/wetness coupling, thunder/lightning, full
+    thermodynamic weather state, proper multiple scattering / radiative transfer, cloud microphysics
+    droplet spectra in renderer; remove neutral-colour artistic hacks once radiometry is right.
 - **Proper procedural planet/Earth terrain generation (big missing system):**
   - Current world is a fixed ~400 m beach heightfield (world.cpp analytic beach/dunes/headlands/boulders),
     not a planet. Need function-driven bounds + streamed regions: plate tectonics/continental masks,
