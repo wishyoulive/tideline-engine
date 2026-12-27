@@ -536,6 +536,9 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(f == 254) windowInjectChar(win, 13);
             if(f == 258) chars("quit");
             if(f == 260) windowInjectChar(win, 13);
+            // Safety: if a late/duplicate WM_SIZE leaves minimized latched after the restore test,
+            // clear it so later scripted frames still execute (selftest only).
+            if(f >= 160 && in.minimized){ windowMinimize(win, false); in.minimized = false; }
         }
 
         if(in.quitRequested) break;
@@ -728,6 +731,30 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     audio.triggerFootstep(fc, 0.72f);
                 }
             }
+        }
+
+        // ---------------- foliage weather coupling (live physics -> botany engine) ----------------
+        {
+            phys::fol::FoliageWeather fw;
+            auto& FP = Params::I();
+            fw.windSpeed = FP.get("wind.speed", 4.5);
+            fw.windDirRad = FP.get("wind.angle", 0.0);
+            fw.airTempC = liveOk ? (double)livePhysics.airTempC : 22.0;
+            fw.humidity = liveOk ? (double)livePhysics.humidity : 0.62;
+            fw.rainRate = liveOk ? (double)livePhysics.rainIntensity * 0.008 : 0.0;
+            fw.cloudCover = FP.get("sky.clouds", 0.16);
+            fw.sunElevationRad = FP.get("sun.elevation", 12.0) * 3.14159265358979323846 / 180.0;
+            fw.sunAzimuthRad = FP.get("sun.azimuth", 0.0) * 3.14159265358979323846 / 180.0;
+            fw.sunIntensity = FP.get("sun.intensity", 1.0);
+            fw.seaLevel = FP.get("ocean.tide", 0.0);
+            double hum = fw.humidity;
+            fw.soilMoisture = clampf(0.42 + 0.30 * fw.rainRate / 0.008 + 0.18 * hum, 0.06, 1.0);
+            fw.saltSpray = clampf(0.035 + 0.010 * fw.windSpeed + 0.05 * std::max(0.0, fw.seaLevel), 0.0, 0.8);
+            fw.playerX = cam.pos.x; fw.playerZ = cam.pos.z;
+            fw.playerRadius = 0.60;
+            float pspd = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
+            fw.playerPush = ctl.walkMode ? clampf((double)pspd / 2.2, 0.0, 1.6) : 0.0;
+            renderer.setFoliageWeather(fw);
         }
 
         // ---------------- live physics modules (all engine domains) ----------------

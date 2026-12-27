@@ -203,7 +203,9 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         // w3 foam population bindings
         .add(25, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(26, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(28, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(29, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     simLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -293,6 +295,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     uploadHeightmap();
     uploadCloudVolumes();
     generateMeshes();
+    initFoliage();
     initParticles();
 
     // GPU timestamp query pool for per-pass perf diagnostics (best effort).
@@ -370,7 +373,7 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeOcean,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles})
+    for(auto p:{pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeOcean,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
@@ -379,7 +382,7 @@ void Renderer::shutdown(){
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
     for(auto s:{sampClamp,sampSky,sampNoise}) if(s) vkDestroySampler(gpu->device,s,nullptr);
-    for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
+    for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
         gpu->destroyBuffer(*b);
     destroyImages();
     gpu = nullptr;
@@ -791,6 +794,381 @@ void Renderer::generateMeshes(){
     }
 }
 
+
+// ---------------------------------------------------------------- procedural cellular foliage
+void Renderer::initFoliage(){
+    if(!gpu || !world) return;
+    auto& P = Params::I();
+    if(P.get("foliage.enabled", 1.0) <= 0.5){
+        foliage.clear(); foliageReady = false; return;
+    }
+    auto& g = *gpu;
+    // placement weather baseline from current parameters/exec settings
+    foliageWeather = phys::fol::FoliageWeather{};
+    foliageWeather.windSpeed = P.getf("wind.speed", 4.5f);
+    foliageWeather.windDirRad = P.getf("wind.angle", 0.0f);
+    foliageWeather.airTempC = 22.0;
+    foliageWeather.humidity = 0.62;
+    foliageWeather.rainRate = 0.0;
+    foliageWeather.cloudCover = P.getf("sky.clouds", 0.16f);
+    foliageWeather.sunElevationRad = (double)P.getf("sun.elevation", 12.0f) * 3.14159265358979323846 / 180.0;
+    foliageWeather.sunAzimuthRad = (double)P.getf("sun.azimuth", 0.0f) * 3.14159265358979323846 / 180.0;
+    foliageWeather.sunIntensity = P.getf("sun.intensity", 1.0f);
+    foliageWeather.seaLevel = P.getf("ocean.tide", 0.0f);
+    foliageWeather.soilMoisture = 0.58;
+    foliageWeather.saltSpray = 0.08;
+    double density = std::max(0.0, (double)P.getf("foliage.density", 1.0f));
+    int nGrass = (int)std::lround(110.0 * density);
+    int nShrub = (int)std::lround(22.0 * density);
+    int nPalm  = (int)std::lround(9.0 * density);
+    int nPine  = (int)std::lround(11.0 * density);
+    uint64_t rng = 0x9E3779B97F4A7C15ull;
+    auto rnd = [&]() -> double {
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+        return (double)((rng * 2685821657736338717ull) >> 32 & 0xFFFFFFu) / 16777216.0;
+    };
+    auto clearOfRocks = [&](float x, float z) -> bool {
+        for(const auto& r : world->rocks){
+            float dx = x - r.centerRad.x, dz = z - r.centerRad.z;
+            float rx = std::max(0.5f, r.radiiRot.x) * 1.18f, rz = std::max(0.5f, r.radiiRot.z) * 1.18f;
+            float d = (dx*dx)/(rx*rx) + (dz*dz)/(rz*rz);
+            if(d < 1.0f) return false;
+        }
+        return true;
+    };
+    std::vector<phys::fol::PlantPlacement> placements;
+    auto sparse = [&](float x, float z, phys::fol::Species sp, float minDist) -> bool {
+        for(const auto& pl : placements){
+            if(pl.species != sp) continue;
+            float dx = (float)pl.x - x, dz = (float)pl.z - z;
+            if(dx*dx + dz*dz < minDist*minDist) return false;
+        }
+        return true;
+    };
+    auto tryPlace = [&](phys::fol::Species sp, int target, float sMin, float sMax, float hMin, float hMax, float slopeMax, float minDist, uint32_t seedBase){
+        int placed = 0, tries = 0;
+        while(placed < target && tries++ < target * 80){
+            float x = -88.0f + 176.0f * (float)rnd();
+            float s = sMin + (sMax - sMin) * (float)rnd();
+            float z = world->shoreZ(x) + s;
+            float h = world->heightAt(x, z);
+            if(h < hMin || h > hMax) continue;
+            if(world->slope(x, z) > slopeMax) continue;
+            if(!clearOfRocks(x, z)) continue;
+            if(!sparse(x, z, sp, minDist)) continue;
+            phys::fol::PlantPlacement pl;
+            pl.species = sp; pl.x = x; pl.y = h + 0.03f; pl.z = z;
+            pl.yaw = (float)(rnd() * 6.2831853);
+            pl.seed = seedBase + (uint32_t)(rnd() * 100000.0) + (uint32_t)placed * 17u;
+            placements.push_back(pl);
+            placed++;
+        }
+    };
+    // dune-grass clumps (amphitropical tussocks): clustered distribution + scattered outliers
+    {
+        struct Cl { float x, s; };
+        std::vector<Cl> clumps;
+        int nClumps = std::max(4, nGrass / 6);
+        for(int ci = 0; ci < nClumps; ++ci){
+            for(int a = 0; a < 24; ++a){
+                float x = -80.0f + 160.0f * (float)rnd();
+                // two bands: incipient foredune (2..10 m) and main dune (12..38 m)
+                float b = rnd();
+                float s0 = (b < 0.42) ? (2.0f + 8.0f * (float)rnd()) : (12.0f + 26.0f * (float)rnd());
+                float z0 = world->shoreZ(x) + s0;
+                if(world->heightAt(x, z0) > 0.09f && clearOfRocks(x, z0)){ clumps.push_back({x, s0}); break; }
+            }
+        }
+        int placed = 0, tries = 0;
+        while(placed < nGrass && tries++ < nGrass * 100){
+            float x, s;
+            if(!clumps.empty() && (placed % 5 != 0)){
+                const auto& c = clumps[(size_t)(rnd() * (double)clumps.size()) % clumps.size()];
+                float ang = (float)(rnd() * 6.2831853);
+                float rad = (float)(0.15 + 2.4 * std::pow(rnd(), 0.7));
+                x = c.x + std::cos(ang) * rad;
+                s = c.s + std::sin(ang) * rad * 0.7f;
+            } else {
+                x = -84.0f + 168.0f * (float)rnd();
+                s = 2.0f + 32.0f * (float)rnd();
+            }
+            float z = world->shoreZ(x) + s;
+            float h = world->heightAt(x, z);
+            if(h < 0.09f || h > 4.2f || world->slope(x, z) > 0.38f) continue;
+            if(!clearOfRocks(x, z)) continue;
+            if(!sparse(x, z, phys::fol::Species::DuneGrass, 0.34f)) continue;
+            phys::fol::PlantPlacement pl;
+            pl.species = phys::fol::Species::DuneGrass; pl.x = x; pl.y = h + 0.025f; pl.z = z;
+            pl.yaw = (float)(rnd() * 6.2831853);
+            pl.seed = 1001u + (uint32_t)(rnd() * 100000.0) + (uint32_t)placed * 17u;
+            placements.push_back(pl); placed++;
+        }
+    }
+    // sparse young pioneer clumps along the upper-beach / drift line (wrack line sea oats)
+    {
+        int placed = 0;
+        for(float px = -82.0f; px <= 82.0f; px += 2.35f){
+            if(placed > 74 || density < 0.2) break;
+            float x = px + (float)(rnd() - 0.5) * 1.4f;
+            float s = 1.9f + (float)rnd() * 3.6f;
+            float z = world->shoreZ(x) + s;
+            float h = world->heightAt(x, z);
+            if(h < 0.075f || h > 2.0f || world->slope(x, z) > 0.30f) continue;
+            if(!clearOfRocks(x, z)) continue;
+            if(rnd() > 0.72) continue;
+            phys::fol::PlantPlacement pl;
+            pl.species = phys::fol::Species::DuneGrass; pl.x = x; pl.y = h + 0.025f; pl.z = z;
+            pl.yaw = (float)(rnd() * 6.2831853);
+            pl.seed = 7001u + (uint32_t)(rnd() * 100000.0);
+            pl.ageDays = 55.0 + rnd() * 38.0;
+            placements.push_back(pl); placed++;
+        }
+    }
+    tryPlace(phys::fol::Species::BeachShrub, nShrub, 4.0f, 44.0f, 0.20f, 6.0f, 0.34f, 1.3f, 2301u);
+    tryPlace(phys::fol::Species::CoconutPalm, nPalm, 3.5f, 26.0f, 0.24f, 3.8f, 0.25f, 5.4f, 3701u);
+    tryPlace(phys::fol::Species::CoastalPine, nPine, 24.0f, 100.0f, 1.0f, 18.0f, 0.42f, 3.8f, 5101u);
+    foliage.initialize(placements, foliageWeather);
+    foliageReady = true;
+    foliageMeshVersion = 0;
+    // allocate dynamic node/plant SSBOs (CPU_TO_GPU mapped)
+    auto ensureCap = [&](uint32_t nodesNeeded, uint32_t plantsNeeded){
+        uint32_t ncap = 2048; while(ncap < nodesNeeded) ncap *= 2;
+        uint32_t pcap = 64; while(pcap < plantsNeeded) pcap *= 2;
+        if(ncap != foliageNodeCap){
+            if(foliageNodeBuf.handle) g.destroyBuffer(foliageNodeBuf);
+            foliageNodeBuf = g.createBuffer((VkDeviceSize)ncap * sizeof(phys::fol::FoliageGpuNode),
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
+            foliageNodeCap = ncap;
+        }
+        if(pcap != foliagePlantCap){
+            if(foliagePlantBuf.handle) g.destroyBuffer(foliagePlantBuf);
+            foliagePlantBuf = g.createBuffer((VkDeviceSize)pcap * sizeof(phys::fol::FoliageGpuPlant),
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
+            foliagePlantCap = pcap;
+        }
+    };
+    ensureCap((uint32_t)foliage.snapshot.nodes.size(), (uint32_t)foliage.snapshot.plants.size());
+    rebuildFoliageMesh();
+    uploadFoliageBuffers();
+    fprintf(stderr, "[foliage] plants=%zu cells=%u leaves=%u nodes=%u verts=%u tris=%u", foliage.plants.size(),
+            foliage.totalCells(), foliage.totalLeaves(), foliage.totalNodes(), foliageVertexCount, foliageIndexCount / 3);
+    fputc(10, stderr);
+}
+
+void Renderer::rebuildFoliageMesh(){
+    if(!gpu || !world) return;
+    auto& g = *gpu;
+    if(foliageVB.handle){ g.destroyBuffer(foliageVB); foliageVB = Buf{}; }
+    if(foliageIB.handle){ g.destroyBuffer(foliageIB); foliageIB = Buf{}; }
+    foliageIndexCount = 0; foliageVertexCount = 0;
+    if(foliage.plants.empty()){ foliageMeshVersion = foliage.structureVersion; return; }
+    std::vector<float> v; std::vector<uint32_t> idx;
+    v.reserve(1 << 18); idx.reserve(1 << 18);
+    uint32_t nodeBase = 0;
+    const double PI2 = 6.283185307179586;
+    auto addVert = [&](double px, double py, double pz, double nx, double ny, double nz, float u, float vv,
+                       int node, int plant, float tissue, float ao) -> uint32_t {
+        uint32_t id = (uint32_t)(v.size() / 12);
+        v.push_back((float)px); v.push_back((float)py); v.push_back((float)pz);
+        v.push_back((float)nx); v.push_back((float)ny); v.push_back((float)nz);
+        v.push_back(u); v.push_back(vv);
+        v.push_back((float)node); v.push_back((float)plant); v.push_back(tissue); v.push_back(ao);
+        return id;
+    };
+    auto addQuadIdx = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d){
+        idx.push_back(a); idx.push_back(b); idx.push_back(c);
+        idx.push_back(b); idx.push_back(d); idx.push_back(c);
+    };
+    for(size_t pi = 0; pi < foliage.plants.size(); ++pi){
+        const auto& p = foliage.plants[pi];
+        for(size_t ni = 0; ni < p.nodes.size(); ++ni){
+            const auto& n = p.nodes[ni];
+            uint32_t gn = nodeBase + (uint32_t)ni;
+            if(n.kind == phys::fol::NodeKind::Root) continue;
+            if(n.kind == phys::fol::NodeKind::Stem || n.kind == phys::fol::NodeKind::Branch){
+                int segs = (n.kind == phys::fol::NodeKind::Stem) ? 7 : 5;
+                double r0 = n.radiusBase, r1 = n.radiusTip;
+                double len = n.length;
+                uint32_t ringBase[2];
+                for(int r = 0; r < 2; ++r){
+                    double t = (double)r;
+                    double rad = r0 + (r1 - r0) * t;
+                    ringBase[r] = (uint32_t)(v.size() / 12);
+                    for(int sidx = 0; sidx <= segs; ++sidx){
+                        double ang = PI2 * (double)sidx / (double)segs;
+                        double cx = std::cos(ang), sz = std::sin(ang);
+                        addVert(cx * rad, t * len, sz * rad, cx, 0.0, sz, (float)sidx / (float)segs, (float)(t * len * 1.1),
+                                (int)gn, (int)pi, 0.0f, (float)(0.62 + 0.38 * t));
+                    }
+                }
+                for(int sidx = 0; sidx < segs; ++sidx){
+                    addQuadIdx(ringBase[0] + sidx, ringBase[0] + sidx + 1, ringBase[1] + sidx, ringBase[1] + sidx + 1);
+                }
+            } else if(n.kind == phys::fol::NodeKind::Leaf && n.leafIndex < p.leaves.size()){
+                const auto& lf = p.leaves[(size_t)n.leafIndex];
+                double L = lf.length, W = lf.width;
+                auto addRibbon = [&](const std::vector<double>& lx, const std::vector<double>& ly, const std::vector<double>& lz,
+                                     const std::vector<double>& rx, const std::vector<double>& ry, const std::vector<double>& rz,
+                                     double nx, double ny, double nz, float tissue, float ao0, float ao1){
+                    int ns = (int)lx.size();
+                    if(ns < 2) return;
+                    uint32_t base = (uint32_t)(v.size() / 12);
+                    for(int ss = 0; ss < ns; ++ss){
+                        float t = (float)ss / (float)(ns - 1);
+                        float ao = ao0 + (ao1 - ao0) * t;
+                        addVert(lx[ss], ly[ss], lz[ss], nx, ny, nz, 0.0f, t, (int)gn, (int)pi, tissue, ao);
+                        addVert(rx[ss], ry[ss], rz[ss], nx, ny, nz, 1.0f, t, (int)gn, (int)pi, tissue, ao);
+                    }
+                    for(int ss = 0; ss < ns - 1; ++ss)
+                        addQuadIdx(base + ss*2, base + ss*2 + 1, base + ss*2 + 2, base + ss*2 + 3);
+                };
+                if(lf.shape == phys::fol::LeafShape::GrassBlade){
+                    int ns = 5;
+                    std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
+                    for(int k = 0; k < ns; ++k){
+                        double t = (double)k / (double)(ns - 1);
+                        double w = 0.5 * W * (0.30 + 0.70 * std::sin(PI * std::min(1.0, t * 1.12))) * std::pow(1.0 - t, 0.35);
+                        double yy = t * L;
+                        double zz = -0.16 * L * t * t;
+                        lx[k] = -w; ly[k] = yy; lz[k] = zz;
+                        rx[k] = w; ry[k] = yy; rz[k] = zz;
+                    }
+                    addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 2.0f, 0.55f, 1.0f);
+                } else if(lf.shape == phys::fol::LeafShape::BroadLeaf){
+                    int ns = 4;
+                    std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
+                    for(int k = 0; k < ns; ++k){
+                        double t = (double)k / (double)(ns - 1);
+                        double prof = std::pow(std::sin(PI * std::max(0.02, std::min(0.98, t))), 0.72);
+                        double w = 0.5 * W * prof;
+                        double yy = t * L;
+                        double zz = -0.10 * L * t * t + 0.025 * L * std::sin(PI * t);
+                        lx[k] = -w; ly[k] = yy; lz[k] = zz;
+                        rx[k] = w; ry[k] = yy; rz[k] = zz;
+                    }
+                    addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 1.0f, 0.62f, 1.0f);
+                } else if(lf.shape == phys::fol::LeafShape::PalmFrond){
+                    int ns = 7;
+                    std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
+                    for(int k = 0; k < ns; ++k){
+                        double t = (double)k / (double)(ns - 1);
+                        double w = 0.5 * std::max(0.030, L * 0.024) * (1.0 - 0.68 * t);
+                        double yy = t * L;
+                        double zz = -0.16 * L * t * t;
+                        lx[k] = -w; ly[k] = yy; lz[k] = zz;
+                        rx[k] = w; ry[k] = yy; rz[k] = zz;
+                    }
+                    addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 3.0f, 0.55f, 1.0f);
+                    int nl = 18;
+                    for(int k = 0; k < nl; ++k){
+                        double t = 0.08 + 0.88 * ((double)k / (double)(nl - 1));
+                        double prof = std::pow(std::sin(PI * std::max(0.05, std::min(0.95, t))), 0.52);
+                        double ll = W * 0.62 * prof;
+                        double by = t * L;
+                        double bz = -0.16 * L * t * t;
+                        for(int side = -1; side <= 1; side += 2){
+                            double dx = side * 0.95, dy = 0.38, dz = -0.22 - 0.42 * t;
+                            double dl = std::sqrt(dx*dx + dy*dy + dz*dz);
+                            dx /= dl; dy /= dl; dz /= dl;
+                            double px = -dy, py = dx, pz = 0.0;
+                            double pl = std::sqrt(px*px + py*py);
+                            if(pl > 1e-5){ px /= pl; py /= pl; }
+                            double bw = std::max(0.022, ll * 0.095);
+                            std::vector<double> bx0, by0, bz0, bx1, by1, bz1;
+                            const double ts[3] = {0.0, 0.45, 1.0};
+                            const double ws[3] = {0.85, 0.75, 0.03};
+                            for(int q = 0; q < 3; ++q){
+                                double u = ts[q];
+                                double cx = dx * ll * u;
+                                double cy = by + dy * ll * u;
+                                double cz = bz + dz * ll * u - 0.16 * ll * u * u;
+                                double ww = bw * ws[q];
+                                bx0.push_back(cx - px * ww); by0.push_back(cy - py * ww); bz0.push_back(cz);
+                                bx1.push_back(cx + px * ww); by1.push_back(cy + py * ww); bz1.push_back(cz);
+                            }
+                            addRibbon(bx0, by0, bz0, bx1, by1, bz1, 0.0, 0.28, 0.96, 3.0f, 0.58f, 1.0f);
+                        }
+                    }
+                } else { // PineCluster needles
+                    int nn = 8;
+                    for(int k = 0; k < nn; ++k){
+                        double ang = -1.35 + 2.70 * ((double)k / (double)(nn - 1));
+                        double sx = std::sin(ang), cy = std::cos(ang);
+                        double nl = L * (0.72 + 0.28 * std::cos(ang));
+                        int ns = 2;
+                        std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
+                        double sideX = cy, sideY = -sx * 0.7;
+                        double sl = std::sqrt(sideX*sideX + sideY*sideY); sideX /= sl; sideY /= sl;
+                        for(int q = 0; q < ns; ++q){
+                            double t = (double)q / (double)(ns - 1);
+                            double w = 0.5 * std::max(0.010, L * 0.050) * (1.0 - 0.78 * t);
+                            double px = sx * nl * t;
+                            double py = cy * nl * t * 0.82;
+                            double pz = -0.10 * nl * t * t;
+                            lx[q] = px - sideX * w; ly[q] = py - sideY * w; lz[q] = pz;
+                            rx[q] = px + sideX * w; ry[q] = py + sideY * w; rz[q] = pz;
+                        }
+                        addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 4.0f, 0.5f, 1.0f);
+                    }
+                }
+            }
+        }
+        nodeBase += (uint32_t)p.nodes.size();
+    }
+    foliageVertexCount = (uint32_t)(v.size() / 12);
+    foliageIndexCount = (uint32_t)idx.size();
+    if(foliageVertexCount == 0){ foliageMeshVersion = foliage.structureVersion; return; }
+    size_t vbBytes = v.size() * sizeof(float), ibBytes = idx.size() * sizeof(uint32_t);
+    foliageVB = g.createBuffer(vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+    foliageIB = g.createBuffer(ibBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+    g.uploadToBuffer(foliageVB, v.data(), vbBytes);
+    g.uploadToBuffer(foliageIB, idx.data(), ibBytes);
+    foliageMeshVersion = foliage.structureVersion;
+}
+
+void Renderer::uploadFoliageBuffers(){
+    if(!gpu || !foliageReady) return;
+    auto& g = *gpu;
+    size_t nn = foliage.snapshot.nodes.size(), np = foliage.snapshot.plants.size();
+    if(nn == 0 || np == 0) return;
+    if((uint32_t)nn > foliageNodeCap || (uint32_t)np > foliagePlantCap){
+        uint32_t ncap = std::max(2048u, foliageNodeCap); while(ncap < nn) ncap *= 2;
+        uint32_t pcap = std::max(64u, foliagePlantCap); while(pcap < np) pcap *= 2;
+        if(foliageNodeBuf.handle) g.destroyBuffer(foliageNodeBuf);
+        foliageNodeBuf = g.createBuffer((VkDeviceSize)ncap * sizeof(phys::fol::FoliageGpuNode),
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
+        if(foliagePlantBuf.handle) g.destroyBuffer(foliagePlantBuf);
+        foliagePlantBuf = g.createBuffer((VkDeviceSize)pcap * sizeof(phys::fol::FoliageGpuPlant),
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
+        foliageNodeCap = ncap; foliagePlantCap = pcap;
+        writeDescriptors();
+    }
+    if(foliageNodeBuf.mapped) g.writeBuffer(foliageNodeBuf, foliage.snapshot.nodes.data(), nn * sizeof(phys::fol::FoliageGpuNode));
+    if(foliagePlantBuf.mapped) g.writeBuffer(foliagePlantBuf, foliage.snapshot.plants.data(), np * sizeof(phys::fol::FoliageGpuPlant));
+}
+
+void Renderer::stepFoliage(double time, float dt){
+    if(!gpu || !world || !foliageReady) return;
+    auto& P = Params::I();
+    if(P.get("foliage.enabled", 1.0) <= 0.5) return;
+    // Live parameters always reflected; external weather supplies temperature/humidity/rain/soil.
+    foliageWeather.windSpeed = P.getf("wind.speed", 4.5f) * P.getf("foliage.windResponse", 1.0f);
+    foliageWeather.windDirRad = P.getf("wind.angle", 0.0f);
+    foliageWeather.cloudCover = P.getf("sky.clouds", 0.16f);
+    foliageWeather.sunElevationRad = (double)P.getf("sun.elevation", 12.0f) * 3.14159265358979323846 / 180.0;
+    foliageWeather.sunAzimuthRad = (double)P.getf("sun.azimuth", 0.0f) * 3.14159265358979323846 / 180.0;
+    foliageWeather.sunIntensity = P.getf("sun.intensity", 1.0f);
+    foliageWeather.seaLevel = P.getf("ocean.tide", 0.0f);
+    foliageWeather.time = time;
+    double growth = std::max(0.0, (double)P.getf("foliage.growth", 1.0f));
+    if(dt > 0.0) foliage.step((double)dt, foliageWeather, growth);
+    if(foliage.structureVersion != foliageMeshVersion){
+        rebuildFoliageMesh();
+        shadowDirty = true;
+    }
+    uploadFoliageBuffers();
+}
+
 void Renderer::initParticles(){
     auto& g = *gpu;
     struct PData { float a[4]; float b[4]; };
@@ -866,6 +1244,8 @@ void Renderer::writeDescriptors(){
         writeImg(g, ds, 25, foamTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 26, foamAuxTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 27, dummy16.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if(foliageNodeBuf.handle) writeSsbo(g, ds, 28, foliageNodeBuf, VK_WHOLE_SIZE);
+        if(foliagePlantBuf.handle) writeSsbo(g, ds, 29, foliagePlantBuf, VK_WHOLE_SIZE);
     };
     writeScene(dsetShadow, uboShadow, dummy16.view);
     writeScene(dsetReflect, uboReflect, dummy16.view);
@@ -988,6 +1368,9 @@ void Renderer::createPipelines(){
     VkShaderModule sSwash = mod(SPV_coast_gpu_sim, SPV_coast_gpu_sim_size);
     VkShaderModule sShore = mod(SPV_coast_gpu_shore, SPV_coast_gpu_shore_size);
     VkShaderModule sTiles = mod(SPV_coast_tiles, SPV_coast_tiles_size);
+    VkShaderModule sFolVS = mod(SPV_foliage_vs, SPV_foliage_vs_size);
+    VkShaderModule sFolFS = mod(SPV_foliage_fs, SPV_foliage_fs_size);
+    VkShaderModule sFolDepthFS = mod(SPV_foliage_depth_fs, SPV_foliage_depth_fs_size);
 
     pipeSkyGen = g.makeCompute(skyGenPipeLayout, sSkyGen, "sky_gen_main");
     pipeSim = g.makeCompute(simPipeLayout, sPartSim, "particles_sim_main");
@@ -1020,8 +1403,20 @@ void Renderer::createPipelines(){
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, true, false, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
     pipePost = g.makeGraphics(ldrRP, postPipeLayout, sPostVS, "post_vs_main", sPostFS, "post_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
+    {
+        std::vector<VkVertexInputBindingDescription> bFol = {{0, 48, VK_VERTEX_INPUT_RATE_VERTEX}};
+        std::vector<VkVertexInputAttributeDescription> aFol = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+            {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},
+            {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32}};
+        pipeFoliage = g.makeGraphics(mainRP, scenePipeLayout, sFolVS, "foliage_vs_main", sFolFS, "foliage_fs_main", bFol, aFol,
+                                     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
+        pipeFoliageDepth = g.makeGraphics(shadowRP, scenePipeLayout, sFolVS, "foliage_vs_main", sFolDepthFS, "foliage_depth_fs_main", bFol, aFol,
+                                          VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 0, true);
+    }
 
-    for(auto m:{sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sSwash,sShore,sTiles})
+    for(auto m:{sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
         if(m) vkDestroyShaderModule(g.device, m, nullptr);
 }
 
@@ -1791,6 +2186,14 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         VkDeviceSize off=0; vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
         vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, rockIndexCount, 1, 0, 0, 0);
+        if(foliageReady && foliageIndexCount > 0 && Params::I().get("foliage.enabled", 1.0) > 0.5 && pipeFoliageDepth){
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFoliageDepth);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetShadow, 0, nullptr);
+            VkDeviceSize foff=0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &foliageVB.handle, &foff);
+            vkCmdBindIndexBuffer(cmd, foliageIB.handle, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, foliageIndexCount, 1, 0, 0, 0);
+        }
         vkCmdEndRenderPass(cmd);
         shadowImg.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         shadowDirty = false;
@@ -1849,6 +2252,14 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
         vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, rockIndexCount, 1, 0, 0, 0);
+        // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
+        if(foliageReady && foliageIndexCount > 0 && Params::I().get("foliage.enabled", 1.0) > 0.5 && pipeFoliage){
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFoliage);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetMain, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &foliageVB.handle, &off);
+            vkCmdBindIndexBuffer(cmd, foliageIB.handle, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, foliageIndexCount, 1, 0, 0, 0);
+        }
         // ocean
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeOcean);
         vkCmdBindVertexBuffers(cmd, 0, 1, &oceanVB.handle, &off);
@@ -1872,6 +2283,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     if(!gpu) return false;
     auto& g = *gpu;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    stepFoliage(time, dt);
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
     VkCommandBuffer cmd = g.beginCmd();
@@ -2741,6 +3153,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
     if(tsPending){ tsReadback(); tsPending = false; }
     consumeCoastTiles();
+    stepFoliage(time, dt);
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);
     if(r == VK_ERROR_OUT_OF_DATE_KHR){ swapOutOfDate = true; return false; }

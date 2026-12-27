@@ -1,0 +1,182 @@
+#pragma once
+// Engine-owned procedural foliage generator and plant physiology.
+// STL-only physics module: no renderer/audio/world/platform dependencies.
+//
+// Plants are built from explicit cells (meristem, xylem, phloem, bark, palisade, spongy,
+// epidermis, root, root-hair) grouped into tissues. Cell division at meristems drives
+// architectural growth (internodes, branches, leaves, roots); tissue aggregates produce
+// mechanical stiffness, turgor, chlorophyll/optics and carbon/water budgets. Live weather
+// (wind, rain, temperature, humidity, cloud, sun, salt, soil moisture) acts through the
+// same cell/tissue state. Consumers read immutable snapshots (node transforms + plant state).
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace tl::phys {
+namespace fol {
+
+enum class Species : uint8_t { DuneGrass = 0, BeachShrub = 1, CoconutPalm = 2, CoastalPine = 3 };
+enum class CellType : uint8_t {
+    Meristem = 0, Xylem = 1, Phloem = 2, Bark = 3,
+    Palisade = 4, Spongy = 5, Epidermis = 6, Root = 7, RootHair = 8
+};
+enum class NodeKind : uint8_t { Stem = 0, Branch = 1, Root = 2, Leaf = 3 };
+enum class LeafShape : uint8_t { GrassBlade = 0, BroadLeaf = 1, PalmFrond = 2, PineCluster = 3 };
+
+struct FoliageWeather {
+    double windSpeed = 4.5;        // m/s at 10 m
+    double windDirRad = 0.0;       // direction wind blows toward (rad)
+    double airTempC = 20.0;
+    double humidity = 0.60;        // relative humidity 0..1
+    double rainRate = 0.0;         // surface rain rate kg/m^2/s (0 .. ~0.02)
+    double cloudCover = 0.16;      // 0..1
+    double sunElevationRad = 0.25; // radians above horizon
+    double sunAzimuthRad = 0.0;    // sun azimuth (rad)
+    double sunIntensity = 1.0;     // relative solar irradiance
+    double seaLevel = 0.0;
+    double soilMoisture = 0.62;    // 0..1 root-zone water availability
+    double saltSpray = 0.10;       // 0..1 airborne salt deposition rate
+    double time = 0.0;
+    double playerX = 0.0, playerZ = 0.0, playerRadius = 0.0, playerPush = 0.0;
+};
+
+struct PlantPlacement {
+    Species species = Species::DuneGrass;
+    double x = 0.0, y = 0.0, z = 0.0;
+    double yaw = 0.0;
+    uint32_t seed = 1;
+    double ageDays = -1.0;         // <0 = mature default
+};
+
+struct PlantCell {
+    CellType type = CellType::Meristem;
+    uint32_t node = 0;
+    uint32_t leaf = 0xFFFFFFFFu;
+    double volume = 1e-12;         // m^3
+    double targetVolume = 1e-12;
+    double wall = 0.4;             // relative secondary wall / stiffness 0..1
+    double turgorPa = 0.0;
+    double water = 0.8;            // relative water content 0..1
+    double carbon = 0.0;           // stored carbohydrate in cell [kg]
+    double chlorophyll = 0.0;      // 0..1 (photosynthetic cells)
+    double health = 1.0;
+    double age = 0.0;              // s
+    uint32_t divisions = 0;
+    uint8_t alive = 1;
+};
+
+struct SkeletonNode {
+    int parent = -1;
+    NodeKind kind = NodeKind::Stem;
+    uint32_t leafIndex = 0xFFFFFFFFu; // valid for kind==Leaf
+    double length = 0.2;           // segment length along local +Y
+    double radiusBase = 0.02, radiusTip = 0.015;
+    double attach[3] = {0.0, 0.0, 0.0}; // rest position in parent-local frame (root: plant anchor)
+    double restQuat[4] = {0.0, 0.0, 0.0, 1.0}; // local rest orientation (x,y,z,w)
+    // live biomechanics
+    double bendX = 0.0, bendZ = 0.0;
+    double bendVX = 0.0, bendVZ = 0.0;
+    double stiffness = 1.0, damping = 0.15;
+    double massKg = 0.1, dragArea = 0.05;
+    double effectiveDrag = 0.05;   // subtree leaf+wood drag area
+    double stress = 0.0, maxStress = 1.0;
+    double woodFrac = 0.4, turgor = 1.0, health = 1.0;
+    double leafArea = 0.0;
+    bool broken = false;
+    uint32_t firstCell = 0, cellCount = 0;
+    // cached world transform (recomputed each step / snapshot)
+    double worldPos[3] = {0.0, 0.0, 0.0};
+    double worldQuat[4] = {0.0, 0.0, 0.0, 1.0};
+};
+
+struct Leaf {
+    int node = -1;
+    LeafShape shape = LeafShape::BroadLeaf;
+    double length = 0.2, width = 0.08, thickness = 0.001;
+    double restPitch = 0.5;        // phototropic rest pitch (updated slowly)
+    double restYaw = 0.0;
+    double area = 0.01;            // one-sided area m^2
+    double droop = 0.0;            // dynamic pitch droop 0..1
+    double turgor = 0.8, chlorophyll = 0.75, senescence = 0.05, saltBurn = 0.0;
+    double wetness = 0.0, health = 1.0;
+    double light = 0.0;            // intercepted PAR proxy this step
+    double carbon = 0.0;
+    double saltLoad = 0.0;
+    double flutterPhase = 0.0;
+    double damage = 0.0;
+    bool alive = true;
+    bool abscised = false;
+    uint32_t firstCell = 0, cellCount = 0;
+};
+
+struct Plant {
+    Species species = Species::DuneGrass;
+    uint32_t seed = 1;
+    double x = 0.0, y = 0.0, z = 0.0;
+    double yaw = 0.0;
+    double ageS = 0.0;
+    std::vector<SkeletonNode> nodes;
+    std::vector<Leaf> leaves;
+    std::vector<PlantCell> cells;
+
+    // aggregate physiology / budgets
+    double waterKg = 0.0, waterCapKg = 0.0;
+    double carbonKg = 0.0, sugarKg = 0.0, biomassKg = 0.0;
+    double turgor = 1.0, waterStress = 0.0;
+    double saltBurn = 0.0, saltLoad = 0.0;
+    double temperatureStress = 0.0;
+    double windStress = 0.0;
+    double leafArea = 0.0, rootArea = 0.0, height = 0.0;
+    double carbonFixedKg = 0.0, respiredKg = 0.0, transpiredKg = 0.0, waterUptakeKg = 0.0;
+    double biomassGrowthKg = 0.0;
+    double growthBudget = 0.0;
+    uint32_t meristemDivisions = 0;
+    uint32_t growthEvents = 0;
+    uint32_t deadLeaves = 0;
+    double burialDepth = 0.0;
+    double soilMoistureLocal = 0.62;
+    double health = 1.0;
+    bool dead = false;
+};
+
+// Device snapshot structs (must match shaders/foliage.slang)
+struct FoliageGpuNode {
+    float pos[3]; float scale;
+    float quat[4];
+};
+struct FoliageGpuPlant {
+    float a[4]; // chlorophyll, senescence, wetness, saltBurn
+    float b[4]; // health, woodWet, backlight, tint
+};
+
+struct FoliageSnapshot {
+    std::vector<FoliageGpuNode> nodes;
+    std::vector<FoliageGpuPlant> plants;
+    std::vector<uint32_t> nodePlant; // plant index per node (for mesh association, optional)
+    uint64_t structureVersion = 0;
+};
+
+// Deterministic seeded construction. geometryVersion increments when node/leaf topology changes.
+bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& env);
+void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScale = 1.0);
+void computeTransforms(Plant& p);
+void updateLeafColors(Plant& p, const FoliageWeather& env);
+
+struct FoliageSystem {
+    std::vector<Plant> plants;
+    uint64_t structureVersion = 1;
+    FoliageSnapshot snapshot;
+
+    void clear();
+    void initialize(const std::vector<PlantPlacement>& placements, const FoliageWeather& env);
+    void step(double dt, const FoliageWeather& env, double growthScale = 1.0);
+    void updateSnapshot();
+    uint32_t totalCells() const;
+    uint32_t totalLeaves() const;
+    uint32_t totalNodes() const;
+};
+
+double speciesDefaultHeight(Species s);
+
+} // namespace fol
+} // namespace tl::phys

@@ -119,6 +119,30 @@
 - Real-state feedback: wetness/drying, footprints, sand deformation, wind/rain, foam, bubbles,
   temperature, wear; persistent world state + fast tiny math-based saves.
 
+## DONE � Procedural cellular foliage / vegetation system
+- Engine module `src/physics/engine/foliage.{h,cpp}` (STL-only, no renderer deps):
+  - plants built from explicit cells: meristem, xylem, phloem, bark, palisade, spongy epidermis,
+    root, root-hair; meristem division events drive architectural growth (nodes/leaves/roots) paid
+    from photosynthetic carbon; species: dune grass, beach shrub, coconut palm, coastal pine.
+  - live physiology: root water uptake from soil moisture, transpiration/VPD, turgor/wilting,
+    carbon fixation/respiration/starvation, chlorophyll synthesis/senescence, leaf abscission,
+    salt-spray accumulation/burn with rain wash-off, frost/heat stress, phototropism (leaf blade
+    normal tracks sun via cell/tissue state), wind spring-damper biomechanics with catastrophic
+    wood breakage, rain wetting/drying, player push coupling.
+  - deterministic seed growth; unit test `tools/physics/foliage_test.cpp` 38 PASS / 0 FAIL.
+- Renderer integration `shaders/foliage.slang` + pipelines:
+  - static procedural vegetation mesh built from engine architecture (tubes for stems/roots,
+    ribbons for grass/broadleaf/needles, rachis+leaflets for palm fronds) with GPU node/plant SSBO
+    snapshots; ~180 plants / 120k cells / 15k nodes / 146k tris; main + shadow passes.
+  - bark texturing, leaf cell mosaic/veins, species greens, senescence/salt necrosis, wet cuticle
+    gloss, backlit translucency, cloud shadows, atmospheric fog.
+  - live weather coupling: interactive feeds LivePhysicsRuntime temperature/humidity/rain/cloud/sun/
+    sea level/soil/salt/player push into botany engine every frame; `foliage.enabled/density/growth/
+    windResponse` params + F1 Simulation controls.
+- REMAINING foliage extensions: flowers/fruit/coconuts + consumption later (content tier), more
+  species/ecology succession, GPU instancing/LOD for massive forests, exact leaf collision with
+  terrain/player/rocks (currently wind/player push + droop), cellular secondary growth visual rings.
+
 ## SOON AFTER — Visual/world fidelity
 - Tree/vegetation system (procedural growth, wind response, materials, ecology) — later per user.
 - Improve shoreline, roots, rock close-ups, volumetric clouds, sun/flare, terrain detail, underwater.

@@ -5,6 +5,7 @@
 #include "sim/coast_contract.h"
 #include "sim/coast_world.h"
 #include "sim/coast_gpu_support.h"
+#include "physics/engine/foliage.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,6 +60,12 @@ public:
     void resizeTargets(int width, int height);
     void setShadowSize(int size);
     void simParticles(double time, float dt);
+    // Foliage weather coupling (live physics / interactive fills this every frame).
+    void setFoliageWeather(const phys::fol::FoliageWeather& w){ foliageWeather = w; foliageWeatherExternal = true; }
+    void initFoliage();
+    void rebuildFoliageMesh();
+    void uploadFoliageBuffers();
+    void stepFoliage(double time, float dt);
     // Player interaction state (walk mode): feet world position, velocity, and a 0..1
     // footstep impulse (non-zero on the frame a foot lands). Feeds the particle emission
     // and swash wading kernels; zero in headless --shot so the deterministic baseline holds.
@@ -154,6 +161,15 @@ private:
 
     // meshes
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
+    // Procedural cellular foliage
+    phys::fol::FoliageSystem foliage;
+    phys::fol::FoliageWeather foliageWeather{};
+    bool foliageWeatherExternal = false;
+    bool foliageReady = false;
+    uint64_t foliageMeshVersion = 0;
+    uint32_t foliageIndexCount = 0, foliageVertexCount = 0;
+    uint32_t foliageNodeCap = 0, foliagePlantCap = 0;
+    Buf foliageVB, foliageIB, foliageNodeBuf, foliagePlantBuf;
 
     // descriptor layouts & pipeline layouts
     VkDescriptorSetLayout sceneLayout = VK_NULL_HANDLE, simLayout = VK_NULL_HANDLE, skyGenLayout = VK_NULL_HANDLE,
@@ -178,7 +194,7 @@ private:
                pipeOcean = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,
                pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE, pipeShore = VK_NULL_HANDLE,
-               pipeCoastTiles = VK_NULL_HANDLE;
+               pipeCoastTiles = VK_NULL_HANDLE, pipeFoliage = VK_NULL_HANDLE, pipeFoliageDepth = VK_NULL_HANDLE;
 
     // swapchain (windowed)
     bool swapchainReady = false;
