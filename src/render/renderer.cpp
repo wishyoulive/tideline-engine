@@ -837,6 +837,13 @@ void Renderer::initFoliage(){
         return true;
     };
     std::vector<phys::fol::PlantPlacement> placements;
+    auto clearOfCameras = [&](float x, float z, float rad) -> bool {
+        for(const auto& pre : world->presets){
+            float dx = x - pre.x, dz = z - pre.z;
+            if(dx*dx + dz*dz < rad*rad) return false;
+        }
+        return true;
+    };
     auto sparse = [&](float x, float z, phys::fol::Species sp, float minDist) -> bool {
         for(const auto& pl : placements){
             if(pl.species != sp) continue;
@@ -855,6 +862,8 @@ void Renderer::initFoliage(){
             if(h < hMin || h > hMax) continue;
             if(world->slope(x, z) > slopeMax) continue;
             if(!clearOfRocks(x, z)) continue;
+            float camRad = (sp == phys::fol::Species::CoconutPalm) ? 4.2f : (sp == phys::fol::Species::DuneGrass ? 1.5f : 3.0f);
+            if(!clearOfCameras(x, z, camRad)) continue;
             if(!sparse(x, z, sp, minDist)) continue;
             phys::fol::PlantPlacement pl;
             pl.species = sp; pl.x = x; pl.y = h + 0.03f; pl.z = z;
@@ -876,7 +885,7 @@ void Renderer::initFoliage(){
                 float b = rnd();
                 float s0 = (b < 0.42) ? (2.0f + 8.0f * (float)rnd()) : (12.0f + 26.0f * (float)rnd());
                 float z0 = world->shoreZ(x) + s0;
-                if(world->heightAt(x, z0) > 0.09f && clearOfRocks(x, z0)){ clumps.push_back({x, s0}); break; }
+                if(world->heightAt(x, z0) > 0.09f && clearOfRocks(x, z0) && clearOfCameras(x, z0, 1.6f)){ clumps.push_back({x, s0}); break; }
             }
         }
         int placed = 0, tries = 0;
@@ -896,6 +905,7 @@ void Renderer::initFoliage(){
             float h = world->heightAt(x, z);
             if(h < 0.09f || h > 4.2f || world->slope(x, z) > 0.38f) continue;
             if(!clearOfRocks(x, z)) continue;
+            if(!clearOfCameras(x, z, 1.5f)) continue;
             if(!sparse(x, z, phys::fol::Species::DuneGrass, 0.34f)) continue;
             phys::fol::PlantPlacement pl;
             pl.species = phys::fol::Species::DuneGrass; pl.x = x; pl.y = h + 0.025f; pl.z = z;
@@ -915,6 +925,7 @@ void Renderer::initFoliage(){
             float h = world->heightAt(x, z);
             if(h < 0.075f || h > 2.0f || world->slope(x, z) > 0.30f) continue;
             if(!clearOfRocks(x, z)) continue;
+            if(!clearOfCameras(x, z, 1.3f)) continue;
             if(rnd() > 0.72) continue;
             phys::fol::PlantPlacement pl;
             pl.species = phys::fol::Species::DuneGrass; pl.x = x; pl.y = h + 0.025f; pl.z = z;
