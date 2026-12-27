@@ -159,8 +159,9 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     RW = std::max(2, W/2); RH = std::max(2, H/2);
     BW = std::max(1, W/2); BH = std::max(1, H/2);
     auto& P = Params::I();
-    SH = (int)clampf((float)P.get("shadow.size", 2048.0), 512.0f, 8192.0f);
+    SH = (int)clampf((float)P.get("shadow.size", 2048.0), 512.0f, 32768.0f);
     SH = (int)std::pow(2.0f, std::round(std::log2((float)SH)));
+    if(SH > 8192){ fprintf(stderr, "[tideline] WARNING: shadow map %d px requested (>8192) - very high VRAM use; will fall back on allocation failure", SH); fputc(10, stderr); }
     particleCount = DUST_COUNT + SAND_COUNT + SPRAY_COUNT;
 
     fprintf(stderr,"[dbg] createImages...\n"); fflush(stderr);
@@ -419,6 +420,11 @@ void Renderer::createImages(int width, int height){
     skyLut = g.createImage(SKY_W, SKY_H, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
     // shadow map (fixed size)
     shadowImg = g.createImage(SH, SH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if(!shadowImg.image && SH > 8192){
+        fprintf(stderr, "[tideline] WARNING: shadow %d px allocation failed; falling back to 8192", SH); fputc(10, stderr);
+        SH = 8192;
+        shadowImg = g.createImage(SH, SH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    }
     // size-dependent targets (hdr, depth, refl, bloom, ldr, ui texture/staging)
     createSizeDependentImages();
     dummy16 = g.createImage(1, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -2449,7 +2455,35 @@ void Renderer::resizeTargets(int width, int height){
     fprintf(stderr, "[tideline] resizeTargets -> %dx%d (refl %dx%d, bloom %dx%d)\n", W, H, RW, RH, BW, BH);
 }
 void Renderer::setShadowSize(int size){
-    fprintf(stderr, "[tideline] setShadowSize runtime resize not implemented yet (requested %d)\n", size);
+    if(!gpu) return;
+    size = (int)clampf((float)size, 512.0f, 32768.0f);
+    int p2 = (int)std::pow(2.0f, std::round(std::log2((float)size)));
+    if(p2 < 512) p2 = 512;
+    if(p2 > 32768) p2 = 32768;
+    if(p2 == SH) return;
+    auto& g = *gpu;
+    g.waitIdle();
+    if(p2 > 8192){ fprintf(stderr, "[tideline] WARNING: shadow map %d px requested - high VRAM use", p2); fputc(10, stderr); }
+    Img ni = g.createImage((uint32_t)p2, (uint32_t)p2, VK_FORMAT_D32_SFLOAT,
+                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                           VK_IMAGE_ASPECT_DEPTH_BIT);
+    if(!ni.image && p2 > 8192){
+        fprintf(stderr, "[tideline] WARNING: shadow %d px allocation failed; falling back to 8192", p2); fputc(10, stderr);
+        p2 = 8192;
+        ni = g.createImage((uint32_t)p2, (uint32_t)p2, VK_FORMAT_D32_SFLOAT,
+                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                           VK_IMAGE_ASPECT_DEPTH_BIT);
+    }
+    if(!ni.image) return;
+    if(fbShadow){ vkDestroyFramebuffer(g.device, fbShadow, nullptr); fbShadow = VK_NULL_HANDLE; }
+    if(shadowImg.image) g.destroyImage(shadowImg);
+    shadowImg = ni;
+    SH = p2;
+    fbShadow = makeFB(g, shadowRP, {shadowImg.view}, SH, SH);
+    shadowDirty = true;
+    shadowKey[4] = -999.0f;
+    writeDescriptors();
+    fprintf(stderr, "[tideline] shadow map resized -> %d px", SH); fputc(10, stderr);
 }
 
 // ---------------------------------------------------------------- windowed swapchain
@@ -2681,6 +2715,10 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     auto& g = *gpu;
     swapOutOfDate = false;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    {
+        int wantShadow = (int)Params::I().get("shadow.size", (double)SH);
+        if(wantShadow != SH) setShadowSize(wantShadow);
+    }
     if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
     if(tsPending){ tsReadback(); tsPending = false; }
     consumeCoastTiles();
