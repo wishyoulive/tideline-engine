@@ -149,10 +149,14 @@ private:
     int swReadCounter = 0;
     // GPU tile reduction for audio: 32x20 RGBA32F tiles, triple-buffered 10 KB readback (~20 Hz)
     Img swashTilesImg;
+    Img swashTilesShoreImg;
     Buf swTileReadBuf[3];
+    Buf swTileShoreBuf[3];
     int swTileWrite = 0;
     int swTilePending = -1;
     double swTileAccum = 0.0;
+    std::vector<float> swTileShoreData; // per-tile mean wetness, bed dz, wet+foam proxy
+    bool swTileShoreValid = false;
     SwashAudioStats swAudio;
     bool lastCamUnder = false;
     float lastCamDepth = 0.0f;
@@ -168,6 +172,7 @@ private:
     bool foliageReady = false;
     double foliageAccum = 0.0;
     bool foliageFirstStep = true;
+    std::vector<phys::fol::FoliageLocalEnv> foliageLocals;
     uint64_t foliageMeshVersion = 0;
     uint32_t foliageIndexCount = 0, foliageVertexCount = 0;
     uint32_t foliageNodeCap = 0, foliagePlantCap = 0;

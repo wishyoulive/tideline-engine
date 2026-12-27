@@ -145,6 +145,10 @@
     audio + sea state; weather3d stepped ~2 Hz wall-clock with cached diagnostics (stable ~69 s).
   - coastal solver readback (`swAudio`: foam/shore flow/wave energy) couples into salt spray and
     root-zone wetting; foliage full physiology/wind step runs at 20 Hz with per-frame shader flutter.
+  - DONE: coastal tile readback now also reduces shoreTex (wetness, bed dz, wet+foam) into a
+    second 32x20 tile stream; every plant samples its local tile -> root-zone soil moisture,
+    sand burial/erosion stress (dz), local salt multiplier; validated by foliage_test 40/0
+    (local solver wetness turgor & burial senescence tests).
   - terrain grass substrate upgraded to multi-scale clumped sward/soil-gap/blade-streak shading;
     bark/leaf micro-normals, vein hierarchy, base-to-tip gradients, stronger wet gloss/backlight.
 - REMAINING foliage extensions: flowers/fruit/coconuts + consumption later (content tier), more

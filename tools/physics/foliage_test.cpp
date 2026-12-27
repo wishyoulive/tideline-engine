@@ -158,6 +158,26 @@ int main(){
         char d2[128]; snprintf(d2,sizeof(d2),"cold stress=%.3f health=%.3f", cold.temperatureStress, cold.health);
         chk(cold.temperatureStress > 0.3, "frost_stress", d2);
     }
+    // 7) local coastal-solver tile coupling: wetness -> root-zone soil, dz -> burial stress,
+    // local salt multiplier -> salt burn.
+    {
+        Plant wetL = fresh(Species::DuneGrass), dryL = fresh(Species::DuneGrass);
+        FoliageWeather e = env; e.soilMoisture = 0.55; e.rainRate = 0.0; e.humidity = 0.35; e.windSpeed = 5.0;
+        FoliageLocalEnv lw; lw.soilMoisture = 0.95; lw.saltMul = 0.5;
+        FoliageLocalEnv ld; ld.soilMoisture = 0.05; ld.saltMul = 0.5;
+        for(int i=0;i<200;i++){ stepPlant(wetL, 120.0, e, 1.0, &lw); stepPlant(dryL, 120.0, e, 1.0, &ld); }
+        char d[160]; snprintf(d,sizeof(d),"solverWet turgor=%.3f vs solverDry turgor=%.3f", wetL.turgor, dryL.turgor);
+        chk(dryL.turgor < wetL.turgor - 0.10, "local_solver_wetness_turgor", d);
+        Plant bury = fresh(Species::DuneGrass), ctrl = fresh(Species::DuneGrass);
+        FoliageLocalEnv lb; lb.soilMoisture = 0.55; lb.burialDelta = 0.75; lb.saltMul = 1.0;
+        FoliageLocalEnv lc; lc.soilMoisture = 0.55; lc.burialDelta = 0.0; lc.saltMul = 1.0;
+        for(int i=0;i<300;i++){ stepPlant(bury, 120.0, e, 1.0, &lb); stepPlant(ctrl, 120.0, e, 1.0, &lc); }
+        double sb=0, sc=0;
+        for(const auto& l:bury.leaves) sb += l.senescence;
+        for(const auto& l:ctrl.leaves) sc += l.senescence;
+        char d3[160]; snprintf(d3,sizeof(d3),"burial sen=%.2f vs control=%.2f depth=%.2f", sb, sc, bury.burialDepth);
+        chk(sb > sc + 0.05, "solver_burial_stress_senescence", d3);
+    }
     {
         std::vector<PlantPlacement> pls;
         for(int i=0;i<6;i++){ PlantPlacement p; p.species=(Species)(i%4); p.x=i*1.5; p.z=-i; p.y=0.2; p.seed=100+i; pls.push_back(p); }

@@ -746,7 +746,7 @@ void updateLeafColors(Plant& p, const FoliageWeather& env){
     }
 }
 
-void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScale){
+void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScale, const FoliageLocalEnv* local){
     if(p.dead || dt <= 0.0 || p.nodes.empty() || p.leaves.empty()) return;
     dt = clampd(dt, 0.0, 3600.0);
     if(dt <= 0.0) return;
@@ -756,6 +756,9 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
     double rainBoost = clampd(env.rainRate * 120.0, 0.0, 0.9);
     double tideWet = clampd((env.seaLevel + 0.15 - p.y) * 1.5, 0.0, 0.35);
     double targetSoil = clampd(env.soilMoisture * 0.85 + rainBoost * 0.35 + tideWet, 0.02, 1.0);
+    if(local && local->soilMoisture >= 0.0){
+        targetSoil = clampd(0.35 * targetSoil + 0.65 * (local->soilMoisture * 0.85 + rainBoost * 0.15), 0.02, 1.0);
+    }
     p.soilMoistureLocal += (targetSoil - p.soilMoistureLocal) * clampd(dt / 240.0, 0.0, 1.0);
     p.soilMoistureLocal = clampd(p.soilMoistureLocal, 0.02, 1.0);
 
@@ -763,7 +766,15 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
     double saltTol = (sp == Species::DuneGrass) ? 0.90 : (sp == Species::BeachShrub ? 0.75 :
                      (sp == Species::CoconutPalm ? 0.62 : 0.55));
     double sprayHeight = clampd(1.0 - (p.y - (env.seaLevel + 0.25)) / 6.0, 0.12, 1.0);
-    double saltDep = env.saltSpray * sprayHeight * (0.35 + 0.65 * clampd(env.windSpeed / 12.0, 0.0, 1.5));
+    double localSaltMul = local ? clampd(local->saltMul, 0.0, 3.0) : 1.0;
+    double saltDep = env.saltSpray * sprayHeight * localSaltMul * (0.35 + 0.65 * clampd(env.windSpeed / 12.0, 0.0, 1.5));
+    // sand burial / erosion stress from solver bed change (shoreTex.g tile readback)
+    double burial = local ? local->burialDelta : 0.0;
+    p.burialDepth = burial;
+    double burialTol = (sp == Species::DuneGrass) ? 0.38 : ((sp == Species::BeachShrub) ? 0.24 :
+                       ((sp == Species::CoconutPalm) ? 0.08 : 0.05));
+    double burialStress = smooth(burialTol * 0.45, burialTol * 1.7, std::max(0.0, burial))
+                        + 0.7 * smooth(0.12, 0.55, std::max(0.0, -burial));
     double rainWash = clampd(env.rainRate * 160.0, 0.0, 2.5);
     p.saltLoad = clampd(p.saltLoad + saltDep * dt * 0.00022 - rainWash * dt * 0.00030, 0.0, 2.0);
     double saltBurnRate = saltDep * dt * (1.0 - saltTol) * 0.00075 - rainWash * dt * 0.0005;
@@ -897,6 +908,7 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
         stress += p.waterStress * 0.55;
         stress += lf.saltBurn * 0.25;
         stress += tempStress * (sp == Species::CoconutPalm ? 1.3 : 0.8) * 0.5;
+        stress += burialStress * 0.55;
         if(lf.light < 0.06 && sunPower > 0.15) stress += 0.22; // deep shade starvation
         if(p.dead) stress = 1.0;
         double senRate = 0.000020 * stress + (net < 0.0 ? 0.000060 * (-net / std::max(1e-12, resp)) : 0.0);
@@ -1146,12 +1158,14 @@ void FoliageSystem::initialize(const std::vector<PlantPlacement>& placements, co
     structureVersion++;
 }
 
-void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScale){
+void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScale, const std::vector<FoliageLocalEnv>* locals){
     bool structureChanged = false;
-    for(auto& p : plants){
+    for(size_t pi = 0; pi < plants.size(); ++pi){
+        Plant& p = plants[pi];
         uint32_t beforeNodes = (uint32_t)p.nodes.size();
         uint32_t beforeLeaves = (uint32_t)p.leaves.size();
-        stepPlant(p, dt, env, growthScale);
+        const FoliageLocalEnv* le = (locals && pi < locals->size()) ? &(*locals)[pi] : nullptr;
+        stepPlant(p, dt, env, growthScale, le);
         if(p.nodes.size() != beforeNodes || p.leaves.size() != beforeLeaves) structureChanged = true;
     }
     if(structureChanged) structureVersion++;

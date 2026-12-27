@@ -40,6 +40,15 @@ struct FoliageWeather {
     double playerX = 0.0, playerZ = 0.0, playerRadius = 0.0, playerPush = 0.0;
 };
 
+// Optional per-plant local environment sampled from the live coastal solver (tile readback):
+// root-zone wetness, bed elevation change (sand burial/erosion), local salt multiplier.
+struct FoliageLocalEnv {
+    double soilMoisture = -1.0; // <0 = use global weather soil moisture
+    double burialDelta = 0.0;   // m (positive = sand deposition burying base)
+    double saltMul = 1.0;       // local salt/spray multiplier
+    double wetness = -1.0;
+};
+
 struct PlantPlacement {
     Species species = Species::DuneGrass;
     double x = 0.0, y = 0.0, z = 0.0;
@@ -158,7 +167,8 @@ struct FoliageSnapshot {
 
 // Deterministic seeded construction. geometryVersion increments when node/leaf topology changes.
 bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& env);
-void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScale = 1.0);
+void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScale = 1.0,
+               const FoliageLocalEnv* local = nullptr);
 void computeTransforms(Plant& p);
 void updateLeafColors(Plant& p, const FoliageWeather& env);
 
@@ -169,7 +179,8 @@ struct FoliageSystem {
 
     void clear();
     void initialize(const std::vector<PlantPlacement>& placements, const FoliageWeather& env);
-    void step(double dt, const FoliageWeather& env, double growthScale = 1.0);
+    void step(double dt, const FoliageWeather& env, double growthScale = 1.0,
+              const std::vector<FoliageLocalEnv>* locals = nullptr);
     void updateSnapshot();
     uint32_t totalCells() const;
     uint32_t totalLeaves() const;
