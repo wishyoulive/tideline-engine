@@ -83,9 +83,9 @@
 - **DONE this pass — verification cleanup (partial):** selftest minimize/restore retry hardened;
   `--selftest` 31 PASS / 0 FAIL; `tests/run_swash_tests.py` T0 static checks modernized for the new
   coastal engine/GPU shader + log parser + sparse-foam thresholds, T0 26/26 and T2 98/98 PASS.
-  REMAINING: rerun/rebaseline T3..T12 + visual baselines, cool-GPU benchmark (4K headless measured
-  116.6 ms/frame = 8.6 fps on RTX 2050; main pass 79.5 ms, refl 19.3 ms — needs render-scale/optimization).
-- **Physics engine perfection (user priority before content):**
+  REMAINING: rerun/rebaseline T3..T12 + visual baselines, cool-GPU 60-fps optimization beyond
+  render scale (4K upscaled at scale 0.25 = 21.5 ms/frame = 46.4 fps: swash 6.5 ms + sky 3.1 ms +
+  post 1.7 ms fixed overheads dominate).
   - Single universal canonical state across renderer/solver/collision/audio/save; eliminate remaining legacy paths.
   - General kernels: rigid/soft bodies, granular digging/excavation, contact with mandatory force comparison,
     material fracture/breakage (rock aggregate â†’ clasts/cavities/gas), wood/vegetation structural mechanics,
