@@ -67,8 +67,9 @@
   radiative transfer.
   - Currently: precomputed tileable 3D noise + weather map + Beer-Powder/self-shadow march + HG phase +
     calibrated sun/sky ambient; in-cloud post overlay/whiteout tuned with partial neutral lighting.
-  - Missing: real thermodynamic/weather state (humidity, temperature, pressure, condensation/evaporation,
-    wind advection from wind field, precipitation), proper multiple scattering / radiative transfer,
+  - Added: weather3d precipitation -> `LivePhysicsRuntime::rainIntensity` (surface precipitation
+    accumulation + column rain mixing ratio) -> AudioParams rain synth feed.
+  - Missing: real thermodynamic/weather state driving full hydrology, proper multiple scattering / radiative transfer,
     cloud shadows cast onto terrain/ocean, cloud microphysics (droplet spectra, rain), coupling to
     hydrology/water cycle and audio (rain/thunder); remove neutral-color artistic hacks once radiometry is right.
 - **Proper procedural planet/Earth terrain generation (big missing system):**
@@ -120,32 +121,95 @@
 - Improve shoreline, roots, rock close-ups, volumetric clouds, sun/flare, terrain detail, underwater.
 - RT on/off toggle; texture/shadow sizes up to 32K with warnings; quality tiers.
 
-## POTENTIAL IDEAS — Universal engine architecture
-- **Universal streaming/detail-signal system (replaces "solar system feature" framing):**
-  - A function-driven procedural bounds/interest system: regions are generated from math/state, never
-    pre-authored maps or fixed bounds. Each region owns physical state and broadcasts
-    render/simulation/audio detail signals as the player approaches or physics demands it.
-  - Close-up detail increases from the same underlying state (not swapped LOD models/fakes): grain →
-    footprint → pore → boulder → shoreline → beach → region → continent → planet → orbit/Mars.
-  - Scale is continuous; space is simply larger bounds using the same kernels and signals.
-- **Universal state:** single canonical bed/water/wetness/foam/sediment/material/rock state shared by
-  renderer, solver, collision, audio, saving; eliminate legacy parallel paths.
-- **Real water continuity:** one continuous water surface/normal/depth across swash/ocean; spectral
-  participating-medium optics/refraction/caustics/bubble extinction; physically robust limiting.
-- **Universal chemistry/thermodynamics:** conserved species/energy fields (salinity, gases, minerals,
-  pH, temperature, evaporation, precipitation, oxidation/weathering, decay) from elementary reactions
-  and thermo data; detail scales with proximity/time, no LOD rules.
-- **Procedural biology:** cells → tissues → organisms with heredity/mutation/evolution and
-  physics-driven motion (muscles, buoyancy, drag, contact); emergent new organisms; ecology coupled
-  to same chemistry/energy state.
-- **Morphodynamics/weather:** Exner erosion/deposition, longshore currents/undertow, non-hydrostatic
-  dispersion, tides, groundwater seepage, rock breakage with clasts/cavities/gas release, dynamic
-  weather fronts/rain/storms; sky/clouds/water/audio seeded from same weather state.
-- **Scale/space:** procedural continents/planets/biomes; orbital mechanics, real time scale;
-  player-built rockets with thrust/mass/aerodynamics/thermal physics; Mars reachable.
-- **Modes as constraints over same kernels:** survival/building/exploration/ecology/chemistry/space
-  are interfaces over universal physics, not separate niche code paths.
-- **Moddability:** every material/creature/planet/environment parameter runtime-editable via `set`
-  with emergent consequences; deterministic headless tests/debug views; custom pack export/import.
-- **Quantum pass (maybe / later):** deeper microphysics realism where feasible (quantum-derived
-  chemistry/optics/materials) without making the engine unusable — evaluate after core loops exist.
+## POTENTIAL IDEAS - Whole-universe engine architecture (expanded)
+
+The end-state is not "a beach plus Mars" - it is one continuous, function-driven universe built from
+the same conserved physics kernels from grain scale to cosmological scale. No pre-authored maps;
+every region, body and system is generated from deterministic math/state and streams physical state
+and detail signals as interest/physics demands.
+
+### Universal streaming / detail-signal system
+- Function-driven procedural bounds and interest management: regions exist because mathematical
+  definitions and physical state say so, never fixed world bounds.
+- Continuous scale hierarchy with no LOD "fakes": grain -> pore -> pebble -> footprint -> boulder ->
+  reef -> shoreline -> beach -> biome -> region -> continent -> planet -> moon -> star system ->
+  stellar neighbourhood -> galaxy -> observable universe.
+- Detail signals increase physical fidelity near the observer and under physical demand; the same
+  underlying canonical state is rendered, collided, heard and saved at every scale.
+- Seamless transitions between local walkable terrain, orbital/planetary surfaces, solar-system
+  navigation and cosmological views with relativistic/time-scale handling.
+
+### Universal state + physics continuity
+- Single canonical state (matter, energy, momentum, charge, species, temperature, fields) shared by
+  renderer, solver, collision, audio, AI/ecology and persistence; no legacy parallel paths.
+- Deterministic bit-exact persistence and tiny math-derived saves/checkpoints across all scales.
+- Force-comparison and conservation audits everywhere; extreme-state limits and graceful failure.
+
+### Real water / atmosphere / climate continuity
+- One continuous water surface/normal/depth/chemistry field across swash, ocean, lakes, rivers,
+  groundwater, ice/snow, clouds and planetary hydrology; spectral participating-medium optics,
+  refraction, caustics, bubble/scattering extinction and robust wetting/drying limits.
+- Coupled atmosphere: weather fronts, moisture transport, thermodynamic cloud microphysics
+  (droplet spectra, rain, snow, hail), precipitation/thunder/lightning, multiple-scattering radiative
+  transfer, cloud shadows, wind/storm forcing, hydrology/water cycle, aerosol/dust/salt transport,
+  atmospheric entry/ablation and planetary climate models.
+- Morphodynamics: Exner sediment transport, longshore currents/undertow, tides, storm surge,
+  groundwater seepage, coastal erosion, rock breakage with clasts/cavities/gas release, volcanic and
+  tectonic uplift, impact cratering and planetary-scale erosion/deposition.
+
+### Universal chemistry / thermodynamics / materials
+- Conserved reactive species/energy fields (salinity, dissolved gases, minerals, nutrients, pH,
+  temperature, evaporation/precipitation, oxidation/weathering, combustion, decay) derived from
+  elementary reactions, thermo databases and equilibrium/kinetics; scale-adaptive detail.
+- Materials from quantum/atomistic-derived properties (condensed matter, fracture, plasticity,
+  phase transitions, soil/rock/wood/ice/regolith) with runtime-editable definitions.
+- Nuclear/particle hooks for high-energy astrophysical and spacecraft contexts where relevant.
+
+### Procedural universe: planets, stars, galaxies, cosmology
+- Procedural planets from first principles: plate tectonics/continental masks, orogeny, erosion,
+  hydrology/rivers/coastlines, climate/biome/soil maps, atmospheres/oceans, moons/rings, procedural
+  curvature, gravity fields, day/night seasons, weather and biosphere seeding.
+- Procedural star systems: stellar birth/evolution/spectral classes, planets/moons/asteroids/comets,
+  N-body gravity + perturbations, radiation environments, magnetospheres, solar wind/tides.
+- Procedural galaxies/cosmological structure: star formation, dark-matter-like gravitational
+  scaffolding, large-scale structure, relativistic/cosmological views and time compression;
+  physically motivated approximations clearly separated from solved local physics.
+- Real-time scale compression: minutes/hours locally, years/centuries/millions of years in orbital,
+  geological and cosmological time; observer/interaction modes over the same state.
+
+### Spacecraft, rockets and off-world engineering
+- Player-built rockets/aircraft/structures from universal material/structural/thermo/fluid kernels:
+  thrust/combustion/propellant physics, aerodynamics, thermal protection, staging, mass/inertia,
+  attitude control, orbital mechanics and transfer trajectories.
+- Launch from procedural planets, atmospheric ascent/entry, landing/recovery, orbital rendezvous,
+  docking, surface construction; resources extracted/processed via chemistry/thermo data.
+- Pressure vessels, life support, radiation shielding, colony growth, vehicles and infrastructure
+  simulated by the same mechanics/fluid/thermal/EM/chemistry modules (not scripted props).
+- Travel across the solar system, interstellar/interplanetary trajectories and eventually galaxy-scale
+  navigation; all destinations procedurally generated, reachable and persistent.
+
+### Life, ecology, civilizations
+- Procedural biology (deferred by user until core physics lands): cells -> tissues -> organisms
+  with heredity/mutation/evolution, muscles/buoyancy/drag/contact motion, metabolism and emergent
+  ecosystems coupled to the same chemistry/energy state.
+- Ecology/growth across biomes and planets; agent/non-agent fauna; emergent behaviour; resources and
+  food chains; contamination/illness/toxicity from chemistry fields.
+- Optional procedural civilizations/settlements at planetary scale driven by same resources/physics
+  (never scripted backdrops).
+
+### Modes, interaction, moddability
+- Modes as constraints over the same kernels: Sandbox/Creator (free-fly, live definitions, spawn/
+  sculpt, export Custom packs) vs Survival (Real built-ins only or Custom packs; physical goals,
+  consequences, no numeric HUD; diegetic signs; `~` console).
+- Physical interaction breadth: picking up/dropping objects, building, tools, fire, water, food,
+  shelter, weather exposure, wear/repair, medicine, farming, crafting - from general kernels, not
+  per-object scripts.
+- Real-state feedback everywhere: wetness/drying, footprints, sand deformation, bubbles/foam,
+  temperature, wear, erosion, structural damage, persistent tiny saves.
+- Moddability: every material/creature/planet/environment parameter runtime-editable via `set` with
+  emergent consequences; deterministic headless tests/debug views; custom pack export/import;
+  reproducible seeds and cross-platform determinism.
+
+### Quantum / fundamental pass (optional later)
+- Deeper microphysics where feasible (quantum-derived chemistry/optics/materials, quantum
+  computing/information hooks) without harming engine usability; evaluate after core loops exist.

@@ -781,6 +781,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             ap.camVelZ = ctl.vel.x * fwdX + ctl.vel.z * fwdZ;
             float mv = P.getf("audio.master", 0.8f) * (P.getf("audio.enabled", 1.0f) >= 0.5f ? 1.0f : 0.0f);
             ap.masterVolume = clampf(mv, 0.0f, 1.0f);
+            ap.rainIntensity = liveOk ? clampf(livePhysics.rainIntensity, 0.0f, 1.0f) : 0.0f;
             audio.updateParams(ap);
             acousticFoamProxy = liveOk ? clampf(0.5f * (ap.foam + livePhysics.acousticFoamCoupling), 0.0f, 1.5f) : ap.foam;
             acousticWindProxy = windSpeed;

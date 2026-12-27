@@ -27,6 +27,8 @@ public:
     float windAngle = 0.0f;
     float airTempC = 20.0f;
     float humidity = 0.60f;
+    float rainIntensity = 0.0f;         // 0..1 surface rain rate from weather3d precipitation
+    float cloudWaterPath = 0.0f;       // kg/m^2 column condensate+rain mean
     float acousticFoamCoupling = 0.0f; // normalized acoustic field RMS at listener
     float sunR = 1.0f, sunG = 1.0f, sunB = 1.0f;
     double waterAbsorptionM = 0.0;

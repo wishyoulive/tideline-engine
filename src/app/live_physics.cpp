@@ -58,6 +58,8 @@ struct LivePhysicsRuntime::Impl {
     double airRho = 1.204;
     double acousticSourceAmp = 0.0;
     double clock = 0.0;
+    double prevPrecipKg = 0.0;
+    double rainRateSmooth = 0.0;
 
     Impl()
         : weather(makeWeatherCfg()),
@@ -66,6 +68,7 @@ struct LivePhysicsRuntime::Impl {
           maxwell([] { MaxwellConfig c; c.nx = 8; c.ny = 8; c.nz = 8; c.dx = c.dy = c.dz = 1.0e-3; return c; }()) {
         weather.initializeReferenceState(0.985, true);
         weather.setSurfaceTemperature(296.0);
+        prevPrecipKg = weather.totalPrecipKg();
 
         // Thermo database gives live transport/thermal properties for acoustic medium and water.
         const int iN2 = thermo.findSpecies("N2");
@@ -198,6 +201,29 @@ void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos) {
             windSpeed = static_cast<float>(0.7 * windSpeed + 0.3 * ws);
             windAngle = static_cast<float>(std::atan2(wx, wz));
         }
+        // precipitation rate from weather3d Kessler warm-rain fallout (surface accumulation)
+        const double nowPrecipKg = I.weather.totalPrecipKg();
+        const double areaM2 = (double)wc.nx * wc.dx * (double)wc.ny * wc.dy;
+        double rateKgM2S = 0.0;
+        if (std::isfinite(nowPrecipKg) && std::isfinite(I.prevPrecipKg) && areaM2 > 1.0) {
+            rateKgM2S = std::max(0.0, nowPrecipKg - I.prevPrecipKg) / (areaM2 * std::max(wdt, 1e-3));
+        }
+        I.prevPrecipKg = std::isfinite(nowPrecipKg) ? nowPrecipKg : I.prevPrecipKg;
+        // also fold in instantaneous rain mixing ratio in the column (fallback before surface tank changes)
+        double qrCol = 0.0;
+        const size_t nC = (size_t)wc.nx * (size_t)wc.ny * (size_t)wc.nz;
+        if (I.weather.qr.size() >= nC) {
+            for (size_t k = 0; k < nC; ++k) {
+                const double r0 = k < I.weather.rho0Cell.size() ? I.weather.rho0Cell[k] : 1.0;
+                qrCol += std::max(0.0, I.weather.qr[k]) * r0;
+            }
+            qrCol /= (double)std::max(1, nx * ny);
+        }
+        const double rateMix = qrCol * 0.6; // terminal-fall flux scale [kg/m^2/s]
+        const double rainTarget = clampd(rateKgM2S / 0.004 + rateMix / 0.004, 0.0, 1.0);
+        I.rainRateSmooth = 0.92 * I.rainRateSmooth + 0.08 * rainTarget;
+        rainIntensity = static_cast<float>(clampd(I.rainRateSmooth, 0.0, 1.0));
+        cloudWaterPath = static_cast<float>(qrCol);
     }
 
     // ---- hydro3d: live 3D incompressible flow field (drives local gust bias) ----
