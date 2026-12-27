@@ -828,9 +828,9 @@ void Renderer::initFoliage(){
     foliageWeather.saltSpray = 0.08;
     double density = std::max(0.0, (double)P.getf("foliage.density", 1.0f));
     int nGrass = (int)std::lround(110.0 * density);
-    int nShrub = (int)std::lround(30.0 * density);
-    int nPalm  = (int)std::lround(13.0 * density);
-    int nPine  = (int)std::lround(20.0 * density);
+    int nShrub = (int)std::lround(26.0 * density);
+    int nPalm  = (int)std::lround(12.0 * density);
+    int nPine  = (int)std::lround(16.0 * density);
     uint64_t rng = 0x9E3779B97F4A7C15ull;
     auto rnd = [&]() -> double {
         rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
@@ -1043,7 +1043,7 @@ void Renderer::rebuildFoliageMesh(){
                         addQuadIdx(base + ss*2, base + ss*2 + 1, base + ss*2 + 2, base + ss*2 + 3);
                 };
                 if(lf.shape == phys::fol::LeafShape::GrassBlade){
-                    int ns = 5;
+                    int ns = 4;
                     std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
                     for(int k = 0; k < ns; ++k){
                         double t = (double)k / (double)(ns - 1);
@@ -1079,7 +1079,7 @@ void Renderer::rebuildFoliageMesh(){
                         rx[k] = w; ry[k] = yy; rz[k] = zz;
                     }
                     addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 3.0f, 0.55f, 1.0f);
-                    int nl = 26;
+                    int nl = 18;
                     for(int k = 0; k < nl; ++k){
                         double t = 0.07 + 0.90 * ((double)k / (double)(nl - 1));
                         double prof = std::pow(std::sin(PI * std::max(0.05, std::min(0.95, t))), 0.52);
@@ -1141,8 +1141,8 @@ void Renderer::rebuildFoliageMesh(){
                         rx[k] = w; ry[k] = t * L; rz[k] = 0.0;
                     }
                     addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 1.0f, 0.7f, 1.0f);
-                    int nf = 5;
-                    double fr = std::max(0.028, W * 0.46);
+                    int nf = 4;
+                    double fr = std::max(0.034, W * 0.50);
                     for(int f = 0; f < nf; ++f){
                         double fa = f * 2.39996323 + L * 17.0;
                         double fx = std::cos(fa) * W * 0.34;
@@ -1154,26 +1154,19 @@ void Renderer::rebuildFoliageMesh(){
                             double ang = phase + pidx * 6.283185307 / 5.0;
                             double dx = std::cos(ang), dy = std::sin(ang) * 0.92;
                             double px = -dy, py = dx;
-                            double bx = fx + dx * rr * 0.16, by = fy + dy * rr * 0.16, bz = fz + 0.008;
-                            double wx = rr * 0.20, wy = wx * 0.75;
-                            double mx = fx + dx * rr * 0.62, my = fy + dy * rr * 0.62, mz = fz + 0.016;
-                            double tx = fx + dx * rr, ty = fy + dy * rr, tz = fz + 0.010;
-                            uint32_t vb = addVert(bx - px * wx * 0.6, by - py * wy * 0.6, bz,
-                                                  0.0, 0.0, 1.0, 0.0f, 0.0f, (int)gn, (int)pi, 5.0f, 0.86f);
-                            uint32_t vb2 = addVert(bx + px * wx * 0.6, by + py * wy * 0.6, bz,
-                                                  0.0, 0.0, 1.0, 1.0f, 0.0f, (int)gn, (int)pi, 5.0f, 0.86f);
-                            uint32_t vm = addVert(mx - px * wx, my - py * wy, mz,
-                                                  0.0, 0.0, 1.0, 0.0f, 0.55f, (int)gn, (int)pi, 5.0f, 0.96f);
-                            uint32_t vm2 = addVert(mx + px * wx, my + py * wy, mz,
-                                                  0.0, 0.0, 1.0, 1.0f, 0.55f, (int)gn, (int)pi, 5.0f, 0.96f);
-                            uint32_t vt = addVert(tx - px * wx * 0.18, ty - py * wy * 0.18, tz,
-                                                  0.0, 0.0, 1.0, 0.3f, 1.0f, (int)gn, (int)pi, 5.0f, 1.0f);
-                            uint32_t vt2 = addVert(tx + px * wx * 0.18, ty + py * wy * 0.18, tz,
-                                                  0.0, 0.0, 1.0, 0.7f, 1.0f, (int)gn, (int)pi, 5.0f, 1.0f);
-                            idx.push_back(vb); idx.push_back(vb2); idx.push_back(vm);
-                            idx.push_back(vb2); idx.push_back(vm2); idx.push_back(vm);
-                            idx.push_back(vm); idx.push_back(vm2); idx.push_back(vt);
-                            idx.push_back(vm2); idx.push_back(vt2); idx.push_back(vt);
+                            double wx = rr * 0.24, wy = wx * 0.72;
+                            double bx = fx + dx * rr * 0.13, by = fy + dy * rr * 0.13, bz = fz + 0.008;
+                            double tx = fx + dx * rr, ty = fy + dy * rr, tz = fz + 0.012;
+                            uint32_t vb0 = addVert(bx - px * wx * 0.55, by - py * wy * 0.55, bz,
+                                                   0.0, 0.0, 1.0, 0.0f, 0.0f, (int)gn, (int)pi, 5.0f, 0.82f);
+                            uint32_t vb1 = addVert(bx + px * wx * 0.55, by + py * wy * 0.55, bz,
+                                                   0.0, 0.0, 1.0, 1.0f, 0.0f, (int)gn, (int)pi, 5.0f, 0.82f);
+                            uint32_t vt0 = addVert(tx - px * wx * 0.16, ty - py * wy * 0.16, tz,
+                                                   0.0, 0.0, 1.0, 0.25f, 1.0f, (int)gn, (int)pi, 5.0f, 1.0f);
+                            uint32_t vt1 = addVert(tx + px * wx * 0.16, ty + py * wy * 0.16, tz,
+                                                   0.0, 0.0, 1.0, 0.75f, 1.0f, (int)gn, (int)pi, 5.0f, 1.0f);
+                            idx.push_back(vb0); idx.push_back(vb1); idx.push_back(vt0);
+                            idx.push_back(vb1); idx.push_back(vt1); idx.push_back(vt0);
                         }
                         // yellow centre
                         double cr = rr * 0.24;
@@ -1186,7 +1179,7 @@ void Renderer::rebuildFoliageMesh(){
                     }
                 } else if(lf.shape == phys::fol::LeafShape::SeedHead){
                     // culm + alternating grain spikelets (sea-oats panicle)
-                    int ns = 5;
+                    int ns = 4;
                     std::vector<double> lx(ns), ly(ns), lz(ns), rx(ns), ry(ns), rz(ns);
                     for(int k = 0; k < ns; ++k){
                         double t = (double)k / (double)(ns - 1);
@@ -1197,7 +1190,7 @@ void Renderer::rebuildFoliageMesh(){
                         rx[k] = w; ry[k] = yy; rz[k] = zz;
                     }
                     addRibbon(lx, ly, lz, rx, ry, rz, 0.0, 0.0, 1.0, 6.0f, 0.6f, 1.0f);
-                    int nsp = 9;
+                    int nsp = 6;
                     for(int k = 0; k < nsp; ++k){
                         double t = 0.40 + 0.58 * ((double)k / (double)(nsp - 1));
                         double side = (k & 1) ? 1.0 : -1.0;
@@ -1210,14 +1203,13 @@ void Renderer::rebuildFoliageMesh(){
                         double ww = std::max(0.010, sl * 0.16);
                         double mx = dx * sl * 0.45, my = by + dy * sl * 0.45, mz = bz + dz * sl * 0.45;
                         double tx = dx * sl, ty = by + dy * sl, tz = bz + dz * sl;
+                        (void)mx; (void)my; (void)mz;
                         uint32_t a0 = addVert(0 - px*ww*0.5, by - py*ww*0.5, bz, 0,0,1, 0.0f, 0.0f, (int)gn, (int)pi, 6.0f, 0.75f);
                         uint32_t a1 = addVert(0 + px*ww*0.5, by + py*ww*0.5, bz, 0,0,1, 1.0f, 0.0f, (int)gn, (int)pi, 6.0f, 0.75f);
-                        uint32_t a2 = addVert(mx - px*ww, my - py*ww, mz, 0,0,1, 0.0f, 0.55f, (int)gn, (int)pi, 6.0f, 0.9f);
-                        uint32_t a3 = addVert(mx + px*ww, my + py*ww, mz, 0,0,1, 1.0f, 0.55f, (int)gn, (int)pi, 6.0f, 0.9f);
-                        uint32_t a4 = addVert(tx, ty, tz, 0,0,1, 0.5f, 1.0f, (int)gn, (int)pi, 6.0f, 1.0f);
+                        uint32_t a2 = addVert(tx - px*ww*0.25, ty - py*ww*0.25, tz, 0,0,1, 0.2f, 1.0f, (int)gn, (int)pi, 6.0f, 1.0f);
+                        uint32_t a3 = addVert(tx + px*ww*0.25, ty + py*ww*0.25, tz, 0,0,1, 0.8f, 1.0f, (int)gn, (int)pi, 6.0f, 1.0f);
                         idx.push_back(a0); idx.push_back(a1); idx.push_back(a2);
                         idx.push_back(a1); idx.push_back(a3); idx.push_back(a2);
-                        idx.push_back(a2); idx.push_back(a3); idx.push_back(a4);
                     }
                 } else if(lf.shape == phys::fol::LeafShape::CoconutCluster){
                     // short stalk + low-poly coconuts (green/brown husk in shader)
@@ -1290,6 +1282,42 @@ void Renderer::rebuildFoliageMesh(){
         }
         nodeBase += (uint32_t)p.nodes.size();
     }
+    // Group triangles into 24 m spatial cells so the renderer can frustum-cull entire plant
+    // clusters (main + shadow pass) instead of submitting every plant every frame.
+    foliageRanges.clear();
+    if(!idx.empty()){
+        struct RangeBuild {
+            std::vector<uint32_t> tris;
+            float minx = 1e9f, maxx = -1e9f, minz = 1e9f, maxz = -1e9f;
+        };
+        std::map<uint64_t, RangeBuild> buckets;
+        for(size_t t = 0; t + 2 < idx.size(); t += 3){
+            uint32_t vi = idx[t];
+            uint32_t plantIdx = (uint32_t)v[(size_t)vi * 12 + 9];
+            float px = 0.0f, pz = 0.0f;
+            if(plantIdx < foliage.plants.size()){ px = (float)foliage.plants[plantIdx].x; pz = (float)foliage.plants[plantIdx].z; }
+            int gx = (int)std::floor(px / 24.0f), gz = (int)std::floor(pz / 24.0f);
+            uint64_t key = ((uint64_t)(uint32_t)(gx + 2048) << 32) | (uint32_t)(gz + 2048);
+            RangeBuild& rb = buckets[key];
+            rb.tris.push_back(idx[t]); rb.tris.push_back(idx[t+1]); rb.tris.push_back(idx[t+2]);
+            rb.minx = std::min(rb.minx, px); rb.maxx = std::max(rb.maxx, px);
+            rb.minz = std::min(rb.minz, pz); rb.maxz = std::max(rb.maxz, pz);
+        }
+        std::vector<uint32_t> sortedIdx; sortedIdx.reserve(idx.size());
+        for(auto& kv : buckets){
+            RangeBuild& rb = kv.second;
+            FoliageDrawRange dr;
+            dr.first = (uint32_t)sortedIdx.size();
+            dr.count = (uint32_t)rb.tris.size();
+            sortedIdx.insert(sortedIdx.end(), rb.tris.begin(), rb.tris.end());
+            dr.cx = 0.5f * (rb.minx + rb.maxx);
+            dr.cz = 0.5f * (rb.minz + rb.maxz);
+            float dx = rb.maxx - rb.minx, dz = rb.maxz - rb.minz;
+            dr.radius = 0.5f * std::sqrt(dx*dx + dz*dz) + 11.0f;
+            foliageRanges.push_back(dr);
+        }
+        idx.swap(sortedIdx);
+    }
     foliageVertexCount = (uint32_t)(v.size() / 12);
     foliageIndexCount = (uint32_t)idx.size();
     if(foliageVertexCount == 0){ foliageMeshVersion = foliage.structureVersion; return; }
@@ -1322,9 +1350,24 @@ void Renderer::uploadFoliageBuffers(){
     if(foliagePlantBuf.mapped) g.writeBuffer(foliagePlantBuf, foliage.snapshot.plants.data(), np * sizeof(phys::fol::FoliageGpuPlant));
 }
 
+int Renderer::harvestNear(float x, float z, float vx, float vz){
+    if(!gpu || !world || !foliageReady) return -1;
+    int shape = foliage.harvestNearest((double)x, (double)z, (double)vx, (double)vz);
+    if(shape >= 0){
+        uploadFoliageBuffers();
+        shadowDirty = true;
+    }
+    return shape;
+}
+
 void Renderer::stepFoliage(double time, float dt){
     if(!gpu || !world || !foliageReady) return;
     auto& P = Params::I();
+    // terrain height callback for detached harvested organs (ground collision/resting)
+    foliageWeather.groundAt = +[](void* user, double x, double z) -> double {
+        return (double)((World*)user)->heightAt((float)x, (float)z);
+    };
+    foliageWeather.groundUser = world;
     if(P.get("foliage.enabled", 1.0) <= 0.5) return;
     // Live parameters always reflected; external weather supplies temperature/humidity/rain/soil.
     foliageWeather.windSpeed = P.getf("wind.speed", 4.5f) * P.getf("foliage.windResponse", 1.0f);
@@ -1378,8 +1421,8 @@ void Renderer::stepFoliage(double time, float dt){
             rebuildFoliageMesh();
             shadowDirty = true;
         }
-        uploadFoliageBuffers();
     }
+    uploadFoliageBuffers();
 }
 
 void Renderer::initParticles(){
@@ -2407,11 +2450,40 @@ void Renderer::computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget){
 }
 
 void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time, float dt, bool advanceParticles){
-    (void)cam;
     if(skyDirty){ cmdGenerateSky(cmd); skyDirty = false; }
     if(advanceParticles) cmdParticles(cmd, true, time, dt);
     tsWrite(cmd, 2);
 
+    // foliage draw ranges visible in the active camera / shadow region (spatial cell culling)
+    V3 folFwd, folRight, folUp;
+    World::cameraBasis(cam.yawDeg, cam.pitchDeg, folFwd, folRight, folUp);
+    const float folTan = std::tan(radians(cam.fovDeg) * 0.5f);
+    const float folAspect = (float)W / (float)std::max(1, H);
+    const float folDiagHalf = std::atan(std::sqrt(folTan * folTan * (1.0f + folAspect * folAspect)));
+    const float folCosHalf = std::cos(folDiagHalf + 0.30f);
+    auto drawFoliagePass = [&](VkCommandBuffer c, bool shadowPass, VkPipeline pipe, VkDescriptorSet ds){
+        if(!foliageReady || foliageIndexCount == 0 || !pipe) return;
+        vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &ds, 0, nullptr);
+        VkDeviceSize foff = 0;
+        vkCmdBindVertexBuffers(c, 0, 1, &foliageVB.handle, &foff);
+        vkCmdBindIndexBuffer(c, foliageIB.handle, 0, VK_INDEX_TYPE_UINT32);
+        if(foliageRanges.empty()){ vkCmdDrawIndexed(c, foliageIndexCount, 1, 0, 0, 0); return; }
+        for(const auto& dr : foliageRanges){
+            float dx = dr.cx - cam.pos.x, dz = dr.cz - cam.pos.z;
+            float dist = std::sqrt(dx*dx + dz*dz);
+            float maxDist = shadowPass ? (92.0f + dr.radius) : (235.0f + dr.radius);
+            if(dist > maxDist) continue;
+            if(dist > dr.radius){
+                float inv = 1.0f / dist;
+                float dotf = (dx * folFwd.x + dz * folFwd.z) * inv;
+                float marg = dr.radius * inv;
+                if(dotf < -marg) continue;
+                if(!shadowPass && dotf < folCosHalf - marg) continue;
+            }
+            vkCmdDrawIndexed(c, dr.count, 1, dr.first, 0, 0);
+        }
+    };
     // ---- shadow map pass (cached; static sun + static rocks => only update on light change)
     if(shadowDirty) {
         VkClearValue cv{}; cv.depthStencil = {1.0f, 0};
@@ -2425,14 +2497,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         VkDeviceSize off=0; vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
         vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, rockIndexCount, 1, 0, 0, 0);
-        if(foliageReady && foliageIndexCount > 0 && Params::I().get("foliage.enabled", 1.0) > 0.5 && pipeFoliageDepth){
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFoliageDepth);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetShadow, 0, nullptr);
-            VkDeviceSize foff=0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &foliageVB.handle, &foff);
-            vkCmdBindIndexBuffer(cmd, foliageIB.handle, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, foliageIndexCount, 1, 0, 0, 0);
-        }
+        if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, true, pipeFoliageDepth, dsetShadow);
         vkCmdEndRenderPass(cmd);
         shadowImg.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         shadowDirty = false;
@@ -2492,13 +2557,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, rockIndexCount, 1, 0, 0, 0);
         // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
-        if(foliageReady && foliageIndexCount > 0 && Params::I().get("foliage.enabled", 1.0) > 0.5 && pipeFoliage){
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFoliage);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetMain, 0, nullptr);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &foliageVB.handle, &off);
-            vkCmdBindIndexBuffer(cmd, foliageIB.handle, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, foliageIndexCount, 1, 0, 0, 0);
-        }
+        if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, false, pipeFoliage, dsetMain);
         // ocean
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeOcean);
         vkCmdBindVertexBuffers(cmd, 0, 1, &oceanVB.handle, &off);

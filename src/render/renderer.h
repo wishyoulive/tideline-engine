@@ -66,6 +66,7 @@ public:
     void rebuildFoliageMesh();
     void uploadFoliageBuffers();
     void stepFoliage(double time, float dt);
+    int harvestNear(float x, float z, float vx, float vz); // E key harvest/detach foliage organ
     // Player interaction state (walk mode): feet world position, velocity, and a 0..1
     // footstep impulse (non-zero on the frame a foot lands). Feeds the particle emission
     // and swash wading kernels; zero in headless --shot so the deterministic baseline holds.
@@ -175,6 +176,8 @@ private:
     std::vector<phys::fol::FoliageLocalEnv> foliageLocals;
     uint64_t foliageMeshVersion = 0;
     uint32_t foliageIndexCount = 0, foliageVertexCount = 0;
+    struct FoliageDrawRange { float cx=0, cz=0, radius=0; uint32_t first=0, count=0; };
+    std::vector<FoliageDrawRange> foliageRanges;
     uint32_t foliageNodeCap = 0, foliagePlantCap = 0;
     Buf foliageVB, foliageIB, foliageNodeBuf, foliagePlantBuf;
 

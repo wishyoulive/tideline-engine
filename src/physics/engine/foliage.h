@@ -40,6 +40,23 @@ struct FoliageWeather {
     double saltSpray = 0.10;       // 0..1 airborne salt deposition rate
     double time = 0.0;
     double playerX = 0.0, playerZ = 0.0, playerRadius = 0.0, playerPush = 0.0;
+    double (*groundAt)(void*, double x, double z) = nullptr; // terrain height for detached debris
+    void* groundUser = nullptr;
+};
+
+// A detached harvestable organ (flower, seed head, coconut cluster, cone) simulated as a
+// rigid ballistic body with wind drag, angular motion, gravity, ground/water contact.
+struct DetachedPart {
+    uint32_t plant = 0, node = 0, leaf = 0;
+    uint8_t shape = 0;
+    double pos[3] = {0,0,0};
+    double vel[3] = {0,0,0};
+    double quat[4] = {0,0,0,1};
+    double angVel[3] = {0,0,0};
+    double centerLocal[3] = {0,0,0};
+    double massKg = 0.05, radius = 0.08, dragArea = 0.01;
+    double ageS = 0.0, groundY = 0.0;
+    bool resting = false;
 };
 
 // Optional per-plant local environment sampled from the live coastal solver (tile readback):
@@ -181,8 +198,13 @@ struct FoliageSystem {
 
     void clear();
     void initialize(const std::vector<PlantPlacement>& placements, const FoliageWeather& env);
+    std::vector<DetachedPart> detached; // harvested organs in free rigid motion
     void step(double dt, const FoliageWeather& env, double growthScale = 1.0,
               const std::vector<FoliageLocalEnv>* locals = nullptr);
+    void stepDetached(double dt, const FoliageWeather& env);
+    // Detach the nearest reachable flower / seed head / coconut cluster / cone around (x,z).
+    // Returns leaf shape value (4..7) on success, -1 if nothing is in reach.
+    int harvestNearest(double x, double z, double vx, double vz);
     void updateSnapshot();
     uint32_t totalCells() const;
     uint32_t totalLeaves() const;

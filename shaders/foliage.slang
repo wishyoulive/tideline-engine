@@ -6,6 +6,8 @@
 [[vk::binding(1, 0)]] SamplerState sampClamp;
 [[vk::binding(2, 0)]] Texture2D<float4> skyTex;
 [[vk::binding(3, 0)]] Texture2D<float> shadowTex;
+[[vk::binding(5, 0)]] Texture2D<float> heightTex;
+[[vk::binding(12, 0)]] Texture2D<float> swashElevTex;
 [[vk::binding(7, 0)]] SamplerState sampSky;
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
@@ -64,6 +66,18 @@ VSOut foliage_vs_main(VSIn i) {
     float sc = nd.posScale.w;
     float3 localScaled = lpos * sc;
     float3 wp = nd.posScale.xyz + qrotF(q, localScaled);
+    // Per-leaf terrain / rock collision: keep photosynthetic blades, fronds and reproductive
+    // parts from sinking through the sand or boulder obstacle surface.
+    if (tissue > 0.5 && sc > 0.5) {
+        float ground = heightSample(heightTex, sampClamp, wp.xz);
+        float2 gs = (wp.xz - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL - 0.5;
+        if (gs.x > -0.5 && gs.y > -0.5 && gs.x < float(SWASH_NX) - 0.5 && gs.y < float(SWASH_NZ) - 0.5) {
+            int2 gi = clamp(int2(floor(gs + 0.5)), int2(0, 0), int2(SWASH_NX - 1, SWASH_NZ - 1));
+            ground = max(ground, swashElevTex.Load(int3(gi, 0)));
+        }
+        float minY = ground + 0.018;
+        if (wp.y < minY) wp.y = minY;
+    }
     o.pos = worldToClip(wp);
     o.wp = wp;
     o.nrm = qrotF(q, i.nrm);

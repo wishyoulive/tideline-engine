@@ -206,6 +206,28 @@ int main(){
         chk((size_t)alive < g.leaves.size() || g.dead, "severe_drought_abscission_or_death", d2);
         chk(finitePlant(g), "stressed_finite", "");
     }
+    // 8) harvesting: flower/coconut detach becomes free rigid ballistic debris with ground contact
+    {
+        auto groundZero = +[](void*, double, double) -> double { return 0.0; };
+        std::vector<PlantPlacement> pls;
+        PlantPlacement sh; sh.species = Species::BeachShrub; sh.x = 0.0; sh.y = 0.0; sh.z = 0.0; sh.seed = 4242; pls.push_back(sh);
+        PlantPlacement pa; pa.species = Species::CoconutPalm; pa.x = 6.0; pa.y = 0.0; pa.z = 0.0; pa.seed = 5151; pls.push_back(pa);
+        FoliageSystem sys; sys.initialize(pls, env);
+        int shape = sys.harvestNearest(0.0, 0.0, 0.0, 0.0);
+        if(shape < 0) shape = sys.harvestNearest(6.0, 0.0, 0.0, 0.0);
+        char d[192]; snprintf(d,sizeof(d),"shape=%d detached=%zu", shape, sys.detached.size());
+        chk(shape >= 4 && shape <= 7 && sys.detached.size() == 1, "harvest_detaches_reproductive_part", d);
+        if(!sys.detached.empty()){
+            double y0 = sys.detached[0].pos[1];
+            FoliageWeather eg = env; eg.groundAt = groundZero; eg.groundUser = nullptr;
+            for(int i=0;i<240;i++) sys.stepDetached(0.05, eg);
+            auto& dp = sys.detached[0];
+            char d2[192]; snprintf(d2,sizeof(d2),"y %.3f -> %.3f rest=%d vel=(%.2f,%.2f,%.2f)", y0, dp.pos[1], (int)dp.resting, dp.vel[0], dp.vel[1], dp.vel[2]);
+            chk(dp.pos[1] < y0 + 1.0 && std::isfinite(dp.pos[1]) && dp.pos[1] >= dp.radius * 0.8, "detached_falls_and_lands", d2);
+            chk(dp.resting || (std::fabs(dp.vel[1]) < 0.5 && std::fabs(dp.vel[0]) < 0.5), "detached_settles_rigid_body", d2);
+            chk(sys.snapshot.nodes.size() == sys.totalNodes(), "detached_kept_in_snapshot", d2);
+        }
+    }
     printf("FOLIAGE TEST: %d PASS, %d FAIL\n", passes, fails);
     return fails ? 1 : 0;
 }

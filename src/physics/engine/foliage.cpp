@@ -1232,8 +1232,143 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
     computeTransforms(p);
 }
 
+void FoliageSystem::stepDetached(double dt, const FoliageWeather& env){
+    if(dt <= 0.0) return;
+    dt = clampd(dt, 0.0, 0.25);
+    const double rho = 1.225;
+    V3d wbase{std::sin(env.windDirRad), 0.0, std::cos(env.windDirRad)};
+    for(auto& part : detached){
+        part.ageS += dt;
+        if(part.resting) continue;
+        double gust = 1.0 + 0.20 * std::sin(env.time * 1.7 + part.plant * 0.7);
+        V3d wind = wbase * (env.windSpeed * gust);
+        V3d vel{part.vel[0], part.vel[1], part.vel[2]};
+        V3d rel = wind - vel;
+        double rs = len(rel);
+        V3d drag = rel * (0.5 * rho * 1.1 * std::max(part.dragArea, 1e-4) * rs / std::max(part.massKg, 1e-3));
+        vel.y += (-9.81 + drag.y) * dt;
+        vel.x += drag.x * dt;
+        vel.z += drag.z * dt;
+        part.pos[0] += vel.x * dt;
+        part.pos[1] += vel.y * dt;
+        part.pos[2] += vel.z * dt;
+        // integrate orientation quaternion from angular velocity
+        V3d av{part.angVel[0], part.angVel[1], part.angVel[2]};
+        av = av * std::exp(-0.35 * dt);
+        part.angVel[0] = av.x; part.angVel[1] = av.y; part.angVel[2] = av.z;
+        Q q = qFromNode(part.quat);
+        Q wq{av.x, av.y, av.z, 0.0};
+        Q dq = qmul(wq, q);
+        q = qnorm({q.x + 0.5 * dq.x * dt, q.y + 0.5 * dq.y * dt, q.z + 0.5 * dq.z * dt, q.w + 0.5 * dq.w * dt});
+        qToNode(q, part.quat);
+        double ground = part.groundY;
+        if(env.groundAt){
+            double gy = env.groundAt(env.groundUser, part.pos[0], part.pos[2]);
+            if(std::isfinite(gy)) ground = gy;
+        }
+        bool water = false;
+        double surf = ground;
+        if(env.seaLevel > ground + 0.02){ surf = env.seaLevel; water = true; }
+        if(part.pos[1] - part.radius < surf){
+            part.pos[1] = surf + part.radius * (water ? 0.35 : 1.0);
+            if(water){
+                if(vel.y < 0.0) vel.y = 0.0;
+                vel.x *= std::exp(-2.2 * dt); vel.z *= std::exp(-2.2 * dt);
+                av = av * std::exp(-1.8 * dt);
+                part.angVel[0] = av.x; part.angVel[1] = av.y; part.angVel[2] = av.z;
+                if(rs < 0.2) part.resting = true;
+            } else {
+                if(vel.y < 0.0) vel.y = -vel.y * 0.26;
+                vel.x *= 0.55; vel.z *= 0.55;
+                av = av * 0.58;
+                part.angVel[0] = av.x; part.angVel[1] = av.y; part.angVel[2] = av.z;
+                if(std::fabs(vel.y) < 0.22 && (std::fabs(vel.x) + std::fabs(vel.z)) < 0.20){
+                    part.resting = true;
+                    vel = V3d{0,0,0};
+                    part.angVel[0] = part.angVel[1] = part.angVel[2] = 0.0;
+                }
+            }
+        }
+        part.vel[0] = vel.x; part.vel[1] = vel.y; part.vel[2] = vel.z;
+    }
+}
+
+int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
+    int bestPlant = -1, bestLeaf = -1;
+    double bestScore = 1e30;
+    for(size_t pi = 0; pi < plants.size(); ++pi){
+        Plant& p = plants[pi];
+        for(size_t li = 0; li < p.leaves.size(); ++li){
+            Leaf& lf = p.leaves[li];
+            if(lf.shape < LeafShape::FlowerCluster || !lf.alive || lf.abscised) continue;
+            if(lf.node < 0 || lf.node >= (int)p.nodes.size()) continue;
+            const SkeletonNode& nd = p.nodes[(size_t)lf.node];
+            double cx = nd.worldPos[0], cy = nd.worldPos[1], cz = nd.worldPos[2];
+            double dh = std::hypot(cx - x, cz - z);
+            double reachH = (lf.shape == LeafShape::CoconutCluster) ? 2.9 : 2.4;
+            double reachY = (lf.shape == LeafShape::CoconutCluster) ? 8.5 : 2.8;
+            if(dh > reachH) continue;
+            if(std::fabs(cy - (p.y + 1.4)) > reachY && p.y > cy - 0.5) continue;
+            double score = dh + 0.15 * std::max(0.0, cy - p.y);
+            if(score < bestScore){ bestScore = score; bestPlant = (int)pi; bestLeaf = (int)li; }
+        }
+    }
+    if(bestPlant < 0) return -1;
+    Plant& p = plants[(size_t)bestPlant];
+    Leaf& lf = p.leaves[(size_t)bestLeaf];
+    SkeletonNode& nd = p.nodes[(size_t)lf.node];
+    DetachedPart part;
+    part.plant = (uint32_t)bestPlant; part.node = (uint32_t)lf.node; part.leaf = (uint32_t)bestLeaf;
+    part.shape = (uint8_t)lf.shape;
+    double L = lf.length, W = lf.width;
+    double cyLocal = 0.0, r = 0.09;
+    if(lf.shape == LeafShape::CoconutCluster){
+        cyLocal = -L * 0.56; r = std::max(0.16, W * 0.50);
+        part.massKg = 3.2; part.dragArea = 0.09;
+    } else if(lf.shape == LeafShape::FlowerCluster){
+        cyLocal = L * 0.68; r = std::max(0.07, W * 0.55);
+        part.massKg = 0.03; part.dragArea = 0.008;
+    } else if(lf.shape == LeafShape::SeedHead){
+        cyLocal = L * 0.68; r = std::max(0.08, W * 1.6);
+        part.massKg = 0.045; part.dragArea = 0.014;
+    } else { // PineCone
+        cyLocal = L * 0.35; r = std::max(0.07, W * 0.55);
+        part.massKg = 0.12; part.dragArea = 0.012;
+    }
+    part.centerLocal[0] = 0.0; part.centerLocal[1] = cyLocal; part.centerLocal[2] = 0.0;
+    part.radius = r;
+    Q nq = qFromNode(nd.worldQuat);
+    V3d off = qrot(nq, V3d{part.centerLocal[0], part.centerLocal[1], part.centerLocal[2]});
+    part.pos[0] = nd.worldPos[0] + off.x;
+    part.pos[1] = nd.worldPos[1] + off.y;
+    part.pos[2] = nd.worldPos[2] + off.z;
+    double dx = part.pos[0] - x, dz = part.pos[2] - z;
+    double dl = std::hypot(dx, dz);
+    if(dl < 1e-4){ dx = 1.0; dz = 0.0; dl = 1.0; }
+    double up = (lf.shape == LeafShape::CoconutCluster) ? 0.25 : 0.55;
+    part.vel[0] = dx / dl * 0.8 + vx * 0.4;
+    part.vel[1] = up;
+    part.vel[2] = dz / dl * 0.8 + vz * 0.4;
+    part.quat[0] = nd.worldQuat[0]; part.quat[1] = nd.worldQuat[1];
+    part.quat[2] = nd.worldQuat[2]; part.quat[3] = nd.worldQuat[3];
+    uint32_t hsh = p.seed * 747796405u + (uint32_t)bestLeaf * 2891336453u + 12345u;
+    auto hf = [&](int k){ hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13; return ((double)(hsh & 0xFFFFu) / 32768.0 - 1.0); };
+    part.angVel[0] = hf(1) * 2.4; part.angVel[1] = hf(2) * 1.6; part.angVel[2] = hf(3) * 2.4;
+    part.groundY = p.y;
+    // detach from plant: cells die, physiology stops investing in it, geometry is reposed in snapshot
+    lf.abscised = true; lf.alive = false; lf.health = 0.0;
+    for(uint32_t c = 0; c < lf.cellCount; ++c){
+        uint32_t ci = lf.firstCell + c;
+        if(ci < p.cells.size()){ p.cells[ci].alive = 0; p.cells[ci].chlorophyll = 0.0; }
+    }
+    p.deadLeaves++;
+    detached.push_back(part);
+    updateSnapshot();
+    return (int)lf.shape;
+}
+
 void FoliageSystem::clear(){
-    plants.clear(); snapshot = FoliageSnapshot{};
+    plants.clear(); detached.clear(); snapshot = FoliageSnapshot{};
     structureVersion = 1;
 }
 
@@ -1259,6 +1394,7 @@ void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScal
         if(p.nodes.size() != beforeNodes || p.leaves.size() != beforeLeaves) structureChanged = true;
     }
     if(structureChanged) structureVersion++;
+    stepDetached(dt, env);
     updateSnapshot();
 }
 
@@ -1269,6 +1405,20 @@ void FoliageSystem::updateSnapshot(){
     snapshot.nodes.reserve((size_t)totalNodes);
     snapshot.plants.reserve((size_t)totalPlants);
     snapshot.nodePlant.reserve((size_t)totalNodes);
+    std::vector<std::pair<uint64_t, size_t>> detMap;
+    detMap.reserve(detached.size());
+    for(size_t di = 0; di < detached.size(); ++di)
+        detMap.push_back({((uint64_t)detached[di].plant << 32) | detached[di].node, di});
+    auto findDetached = [&](uint32_t pl, uint32_t nd) -> const DetachedPart* {
+        uint64_t key = ((uint64_t)pl << 32) | nd;
+        for(const auto& kv : detMap) if(kv.first == key) return &detached[kv.second];
+        return nullptr;
+    };
+    // map snapshot node index per plant for detached override
+    const DetachedPart* dummy = nullptr; (void)dummy;
+    uint64_t globalNodeBase = 0;
+    std::vector<uint64_t> plantNodeBase(plants.size(), 0);
+    for(size_t i = 0; i < plants.size(); ++i){ plantNodeBase[i] = globalNodeBase; globalNodeBase += plants[i].nodes.size(); }
     for(size_t pi = 0; pi < plants.size(); ++pi){
         const Plant& p = plants[pi];
         // aggregate leaf optics
@@ -1292,16 +1442,29 @@ void FoliageSystem::updateSnapshot(){
         gp.b[3] = (float)(p.species == Species::CoconutPalm ? 1.0 : (p.species == Species::CoastalPine ? 2.0 :
                          (p.species == Species::DuneGrass ? 3.0 : 4.0)));
         snapshot.plants.push_back(gp);
-        for(const auto& n : p.nodes){
+        for(uint32_t ni = 0; ni < (uint32_t)p.nodes.size(); ++ni){
+            const auto& n = p.nodes[ni];
             FoliageGpuNode gn{};
             gn.pos[0] = (float)n.worldPos[0]; gn.pos[1] = (float)n.worldPos[1]; gn.pos[2] = (float)n.worldPos[2];
             gn.scale = 1.0f;
-            if(n.kind == NodeKind::Leaf && n.leafIndex < p.leaves.size()){
-                const Leaf& lf = p.leaves[n.leafIndex];
-                if(lf.abscised || !lf.alive) gn.scale = 0.0f;
+            const DetachedPart* dp = findDetached((uint32_t)pi, ni);
+            if(dp){
+                Q pq = qFromNode(dp->quat);
+                V3d off = qrot(pq, V3d{dp->centerLocal[0], dp->centerLocal[1], dp->centerLocal[2]});
+                gn.pos[0] = (float)(dp->pos[0] - off.x);
+                gn.pos[1] = (float)(dp->pos[1] - off.y);
+                gn.pos[2] = (float)(dp->pos[2] - off.z);
+                gn.quat[0] = (float)dp->quat[0]; gn.quat[1] = (float)dp->quat[1];
+                gn.quat[2] = (float)dp->quat[2]; gn.quat[3] = (float)dp->quat[3];
+                gn.scale = 1.0f;
+            } else {
+                if(n.kind == NodeKind::Leaf && n.leafIndex < p.leaves.size()){
+                    const Leaf& lf = p.leaves[n.leafIndex];
+                    if(lf.abscised || !lf.alive) gn.scale = 0.0f;
+                }
+                gn.quat[0] = (float)n.worldQuat[0]; gn.quat[1] = (float)n.worldQuat[1];
+                gn.quat[2] = (float)n.worldQuat[2]; gn.quat[3] = (float)n.worldQuat[3];
             }
-            gn.quat[0] = (float)n.worldQuat[0]; gn.quat[1] = (float)n.worldQuat[1];
-            gn.quat[2] = (float)n.worldQuat[2]; gn.quat[3] = (float)n.worldQuat[3];
             snapshot.nodes.push_back(gn);
             snapshot.nodePlant.push_back((uint32_t)pi);
         }

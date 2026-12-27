@@ -642,6 +642,12 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     }
                 }
             }
+            if(in.keyPressed[0x45]){ // E: harvest nearby flower / seed head / coconut / pine cone
+                int hv = renderer.harvestNear(cam.pos.x, cam.pos.z, ctl.vel.x, ctl.vel.z);
+                const char* nm = (hv == 4) ? "flower" : (hv == 5) ? "seed head" : (hv == 6) ? "coconut" : (hv == 7) ? "pine cone" : nullptr;
+                if(nm) consoleSetStatus(console, std::string("harvested ") + nm);
+                else consoleSetStatus(console, "nothing ripe within reach");
+            }
             for(int k = 0; k < 4; ++k){
                 if(in.keyPressed['1' + k] && k < (int)world.presets.size()){
                     applyPreset(k + 1);

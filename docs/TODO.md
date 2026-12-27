@@ -158,10 +158,20 @@
 - DONE: coastal tile readback second stream (shore wetness, bed dz, wet+foam) feeds per-plant local
   soil moisture, sand burial/erosion stress and salt multiplier; foliage_test 44/0 (adds local
   wetness/turgor, burial senescence, reproductive tissue checks).
-- REMAINING foliage extensions: harvestable fruit/coconut consumption + tools later (content tier),
-  more species/ecology succession, GPU instancing/LOD for massive forests, exact leaf collision with
-  terrain/player/rocks (currently wind/player push + droop/terrain clamp not done), visual secondary
-  growth rings, GPU thermal throttling optimization.
+- DONE (caveats pass):
+  - Performance: geometry budget 266k -> 181k tris (reduced flower petals, seed-head spikelets, palm
+    leaflets, grass segments; trimmed plant counts); triangles grouped into 24 m spatial cells and
+    frustum/shadow distance-culled per range in main + shadow passes; 20 Hz physiology with
+    per-frame upload; GPU ~15 ms at 960x540.
+  - Harvesting: `E` harvests nearest flower / seed head / coconut cluster / pine cone; engine detaches
+    it into a free rigid ballistic body (`DetachedPart`: mass, velocity, quaternion + angular velocity,
+    gravity, wind drag, ground/water contact, bounce/friction/resting), re-posed through snapshot
+    nodes with terrain-height callback; console status shows what was harvested; tests added.
+  - Leaf collision: foliage vertex shader now samples terrain height + canonical swash/rock obstacle
+    elevation and clamps leaf/frond/flower/coconut/cone vertices above the surface (per-vertex contact).
+- REMAINING foliage extensions: eating/using harvested coconuts/flowers (consumption/content tier),
+  more species/ecology succession, GPU instancing/LOD for massive forests, leaf-vs-branch collision,
+  visual secondary growth rings.
 
 ## SOON AFTER — Visual/world fidelity
 - Tree/vegetation system (procedural growth, wind response, materials, ecology) — later per user.
