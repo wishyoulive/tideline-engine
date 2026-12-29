@@ -10,7 +10,11 @@ texture estimate, memory budget and chosen dimensions at startup and on changes.
 | `render.targetFps` | 0 | Opt in to adaptive resolution in the interactive viewer. Set 0 for fixed resolution. |
 | `refl.scale` | 0.5 | Fraction of scene width and height for planar reflections, down to 0.25. |
 | `post.bloomScale` | 0.5 | Same range for both bloom buffers. |
-| `shadow.size` | 2048 | Preferred depth map width. Hardware dimensions, heap size and texture pressure can lower it. |
+| `shadow.size` | 2048 | Requested inner shadow density over 56 m, from 512 to 32768 texels. |
+| `shadow.atlasMax` | 4096 | Maximum resident atlas width from 512 to 8192. The memory planner can reduce this. |
+| `shadow.rate` | 12 | Inner tile refresh in Hz for motion. Set 0 to redraw only on edits and view changes. |
+| `shadow.terrain` | 1 | Include the height field and deformed sand in the sun pass. |
+| `shadow.sunRadius` | 0.2665 | Angular radius in degrees used to estimate the shadow penumbra. |
 
 For a fixed quality comparison, run the same camera, seed and warmup twice.
 
@@ -42,6 +46,27 @@ hardware and content.
   and raises it slowly when spare time returns. It cannot fix CPU bottlenecks or
   guarantee a minimum frame rate. Headless renders and benchmarks ignore this
   controller.
+
+## Tiled shadows
+
+The atlas has four independently cached square depth tiles. The innermost
+uses the requested pitch. Each following tile covers a wider area up to
+224 m across. Moving the camera repositions each tile in fixed texel steps.
+The projections share a light direction and depth range. An overlap blends
+the filtered comparisons between levels without reading across atlas edges.
+Edits, moving clasts and changes to the sun invalidate all tiles. Motion
+updates run at half the frequency on each successive level.
+
+A request for 32768 with a 4096 atlas yields 1.709 mm per inner texel,
+a 3.5 m inner footprint and 64 MiB of resident D32 storage. With a 1024
+atlas that same pitch covers 0.875 m. Outer shadows have lower resolution.
+The filter uses local blocker distance and a bounded four-tap bilinear
+kernel. Translucent leaves cast opaque silhouettes. Very long shadows from
+outside the last tile are omitted.
+
+Run `tests/shadow_clipmaps.cpp` via `python3 tests/run_features.py` to
+check projected positions and cache invalidation. Run
+`python3 tests/shadow_visual.py` to check the animated atlas in Vulkan.
 
 ## Geometry
 

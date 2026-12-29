@@ -37,7 +37,11 @@ const Item kGraphics[] = {
     {"post.vignette", "Vignette"},
     {"refl.enabled", "Planar reflections (0/1)"},
     {"shadow.strength", "Shadow strength"},
-    {"shadow.size", "Shadow map size (px)"},
+    {"shadow.size", "Near shadow density (px)"},
+    {"shadow.atlasMax", "Shadow atlas limit (px)"},
+    {"shadow.rate", "Moving shadows (Hz)"},
+    {"shadow.sunRadius", "Solar radius (degrees)"},
+    {"shadow.terrain", "Terrain shadows"},
     {"render.textureMiB", "Texture budget (0 auto)"},
     {"render.targetFps", "Adaptive FPS (0 off)"},
     {"lod.enabled", "Adaptive detail"},
@@ -186,7 +190,7 @@ bool isToggle(const Param* p){
     // Several continuous physical parameters also happen to span [0, 1].
     if(!p) return false;
     const auto& key = p->path;
-    return key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
+    return key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
            key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy";
 }
@@ -289,7 +293,7 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
                     nv = index ? (128 << index) : 0;
                 }
                 if(p->path == "render.targetFps") nv = std::round(nv);
-                if(p->path == "shadow.size") nv = 512 << (int)std::round(frac * 6.0f);
+                if(p->path == "shadow.size" || p->path == "shadow.atlasMax") nv = 512 << (int)std::round(frac * std::log2(p->softMax/512.0));
                 if(std::fabs(nv - p->value) > 1e-9){
                     P.set(p->path, nv, true);
                     changed = true; g.dirty = true;
@@ -400,7 +404,7 @@ void settingsDraw(UiImage& ui, SettingsGui& g){
             int tty = y + L.rowH / 2 - 3;
             float frac = (float)((p->value - p->softMin) / std::max(1e-9, p->softMax - p->softMin));
             if(p->path == "render.textureMiB") frac = (float)std::log2(std::max(128.0, p->value) / 128.0) / 6.0f;
-            if(p->path == "shadow.size") frac = (float)std::log2(std::max(512.0, p->value) / 512.0) / 6.0f;
+            if(p->path == "shadow.size" || p->path == "shadow.atlasMax") frac = (float)(std::log2(std::max(512.0, p->value) / 512.0) / std::log2(p->softMax/512.0));
             frac = clampf(frac, 0.0f, 1.0f);
             cv.rect(L.trackX, tty, L.trackW, 6, 36, 43, 51, 245);
             int fw = (int)(L.trackW * frac);
@@ -409,7 +413,7 @@ void settingsDraw(UiImage& ui, SettingsGui& g){
             hx = std::max(L.trackX - 4, std::min(L.trackX + L.trackW - 4, hx));
             cv.rect(hx, tty - 5, 8, 16, hover ? 240 : 210, hover ? 246 : 224, hover ? 250 : 236, 255);
             char vb[48]; fmtVal(vb, sizeof(vb), p->value);
-            if(p->path == "shadow.size" && p->value >= 8192.0){
+            if(p->path == "shadow.atlasMax"){
                 std::snprintf(vb, sizeof(vb), "%.0f / %.0f MiB", p->value, p->value * p->value / 262144.0);
                 cv.text(L.valueX, ty, L.ts, vb, 255, 183, 75, 255);
                 continue;

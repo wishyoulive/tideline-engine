@@ -40,7 +40,7 @@ struct FrameUB {
     float4 p4;           // x=exposure, y=bloom, z=grain, w=vignette
     float4 p5;           // x=passMode, y=time, z=shore.capillary [m], w=shadowStrength
     float4 p6;           // x=near, y=far, z=?, w=?
-    float4 p7;           // x=shadowBias, y=shadowTexel, z=?, w=?
+    float4 p7;           // x=shadowBias, y=inverse atlas width, z=near texel depth, w=foam population
     float4 p8;           // x=particles.dust, y=particles.spray, z=?, w=?
     float4 p9;           // scene xy=strike XZ, z=mirrorY; post and compute reuse this slot
     float4 p10;          // xyz=player feet world pos, w=player speed m/s
@@ -57,7 +57,8 @@ struct FrameUB {
     float4 reflVP_R3;
     WaveUB wave;         // W1: shared WaveUB (23 float4 = 368 B)
     float4 p18;          // x=water clarity, y=planar reflections, z=precipitation, w=snow fraction
-    float4 p19;          // x=foliage mechanical wind response
+    float4 p19;          // wind response, near texel (m), depth range (m), tan(solar radius)
+    float4 shadowTile[3]; // offset xy, relative scale, texel pitch (m)
 };
 
 struct Particle {
@@ -558,27 +559,87 @@ float oceanWaveHeight(float2 p, float t, float swell, float depth,
 // ---------------------------------------------------------------- shadow map
 [[vk::binding(30, 0)]] SamplerComparisonState shadowSampler;
 
+// Map a point in the finest projection into a tile. The offset accounts for
+// independent texel-snapped focus positions in each clipmap.
+float4 sunTile(int k) {
+    if (k==0) return float4(0,0,1,u.p19.y);
+    if (k==1) return u.shadowTile[0];
+    if (k==2) return u.shadowTile[1];
+    return u.shadowTile[2];
+}
+
+float sampleSunTile(int k, float2 xy, float dist, float pitch, float2 slope,
+                    Texture2D<float> shadowTex) {
+    float2 center=float2(0.25+0.5*(k&1),0.25+0.5*(k>>1));
+    float2 uv=center+xy*0.25;
+    float texel=u.p7.y;
+    float zStep=pitch/u.p19.z;
+    // A local estimate of the blocker distance sets the cone of the solar
+    // disk. A contact stays sharp. Empty texels do not widen the filter.
+    float occluder=shadowTex.Load(int3(int2(uv/texel),0));
+    float separation=max(0.0,dist-occluder)*u.p19.z;
+    float r=clamp(0.55*separation*u.p19.w/pitch,0.48,3.0);
+    // Bilinear depth comparisons need up to one more texel of slope bias
+    // after shifting the comparison plane to each tap. The blend starts
+    // well inside the tile so these taps never reach a neighbouring tile.
+    float z=dist-u.p7.x-zStep*(0.22+0.96*length(slope));
+    float2 d=float2(r,r);
+    float2 dz=float2(dot(slope,d),dot(slope,float2(-r,r)))*zStep;
+    float lit=shadowTex.SampleCmpLevelZero(shadowSampler,uv+texel*d,z+dz.x);
+    lit+=shadowTex.SampleCmpLevelZero(shadowSampler,uv-texel*d,z-dz.x);
+    d.x=-d.x;
+    lit+=shadowTex.SampleCmpLevelZero(shadowSampler,uv+texel*d,z+dz.y);
+    lit+=shadowTex.SampleCmpLevelZero(shadowSampler,uv-texel*d,z-dz.y);
+    return lit*0.25;
+}
+
+float sunVisibility(float3 wp, float2 slope, Texture2D<float> shadowTex) {
+    if (u.p5.w<=0.0 || u.sunDir.y<=0.0) return 1.0;
+    float3 ndc=sunWorldToClip(wp).xyz;
+    if (ndc.z<=0.0 || ndc.z>=1.0) return 1.0;
+    // Coarsest extent is 224 m. A four-texel guard band at the minimum
+    // supported tile size (256 px) prevents atlas leakage for wide filters.
+    float2 outer=ndc.xy*u.shadowTile[2].z+u.shadowTile[2].xy;
+    if (max(abs(outer.x),abs(outer.y))>=0.96) return 1.0;
+    int k=0;
+    float2 xy=ndc.xy;
+    if (max(abs(xy.x),abs(xy.y))>=0.96) {
+        xy=ndc.xy*u.shadowTile[0].z+u.shadowTile[0].xy;
+        k=1;
+        if (max(abs(xy.x),abs(xy.y))>=0.96) {
+            xy=ndc.xy*u.shadowTile[1].z+u.shadowTile[1].xy;
+            k=2;
+            if (max(abs(xy.x),abs(xy.y))>=0.96) {
+                xy=outer;
+                k=3;
+            }
+        }
+    }
+    float lit=sampleSunTile(k,xy,ndc.z,sunTile(k).w,slope,shadowTex);
+    float edge=max(abs(xy.x),abs(xy.y));
+    if (edge>0.78) {
+        float next=1.0;
+        if (k<3) {
+            float4 tile=sunTile(k+1);
+            next=sampleSunTile(k+1,ndc.xy*tile.z+tile.xy,ndc.z,tile.w,slope,shadowTex);
+        }
+        lit=lerp(lit,next,smoothstep(0.78,0.96,edge));
+    }
+    return lerp(1.0,lit,u.p5.w);
+}
+
+float shadowOnPlane(float3 wp,float3 N,Texture2D<float> shadowTex) {
+    float c=dot(u.sunDir.xyz,N);
+    float2 slope=float2(dot(N,u.sunVP_R0.xyz),dot(N,u.sunVP_R1.xyz));
+    float invScale=u.p19.y*(0.25/u.p7.y);
+    slope*=invScale*sign(c)/max(0.075,abs(c));
+    return sunVisibility(wp,slope,shadowTex);
+}
+
 float shadowFactor(float3 wp, float ndl, Texture2D<float> shadowTex) {
-    float4 sp = sunWorldToClip(wp);
-    float3 ndc = sp.xyz / sp.w;
-    float2 uv = ndc.xy * 0.5 + 0.5;
-    float2 edge = min(uv, 1.0 - uv);
-    float strength = u.p5.w * smoothstep(0.0, 0.04, min(edge.x, edge.y));
-    if (strength <= 0.0 || ndc.z <= 0.0 || ndc.z >= 1.0) return 1.0;
-    // At grazing angles one texel on a receiver spans several texels
-    // in light-space depth. Bound tan(theta) at silhouettes.
-    float cosine = saturate(ndl);
-    float slope = sqrt(max(0.0, 1.0 - cosine * cosine)) / max(cosine, 0.10);
-    float z = ndc.z - u.p7.x - u.p7.z * slope;
-    // Four bilinear comparison taps. Compare depths before filtering for
-    // smooth sub-texel coverage at silhouettes, including shallow sun angles.
-    float2 d = float2(0.75, 0.75) * u.p7.y;
-    float lit = shadowTex.SampleCmpLevelZero(shadowSampler, uv + d, z);
-    lit += shadowTex.SampleCmpLevelZero(shadowSampler, uv - d, z);
-    d.x = -d.x;
-    lit += shadowTex.SampleCmpLevelZero(shadowSampler, uv + d, z);
-    lit += shadowTex.SampleCmpLevelZero(shadowSampler, uv - d, z);
-    return lerp(1.0, 0.25 * lit, strength);
+    float c=saturate(ndl);
+    float slope=sqrt(max(0.0,1.0-c*c))/max(0.10,c);
+    return sunVisibility(wp,float2(slope,0),shadowTex);
 }
 
 // ---------------------------------------------------------------- misc shading

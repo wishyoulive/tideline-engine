@@ -300,7 +300,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     }
 
     float ndl = saturate(dot(N, L));
-    float sh = shadowFactor(wp + N * 0.025, ndl, shadowTex) * cloudShadowTrans(wp, u.sunDir.xyz);
+    float sh = shadowOnPlane(wp, normalize(i.wn), shadowTex) * cloudShadowTrans(wp, u.sunDir.xyz);
     // Evaporating spray leaves a pale, rough halite bloom. Wetness carries
     // the shore's drying history. Rewetting redissolves the equilibrium solid.
     float sunFlux = saturate(dot(sunRadFull, float3(0.2126, 0.7152, 0.0722)) / 6.0);

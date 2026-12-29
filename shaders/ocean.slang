@@ -320,7 +320,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 sunRadFull = sunLightRadiance();
     float3 sunRad = sunRadFull;
     float ndl = saturate(dot(N, L));
-    float sh = shadowFactor(wp, ndl, shadowTex) * cloudShadowTrans(wp, L);
+    float sh = shadowOnPlane(wp, float3(0,1,0), shadowTex) * cloudShadowTrans(wp, L);
     float3 E_sky = skyIrradiance(skyTex, sampSky, L);
     float3 skyAmb = E_sky / PI;
     float sedTint = 1.0-exp(-sed*6.0/max(depthEff,0.08));

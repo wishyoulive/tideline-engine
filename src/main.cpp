@@ -77,9 +77,13 @@ static void defineParams(){
     P.define("perf.log", 1.0, "1", "Log per-pass GPU timestamp diagnostics (1 = on)", 0.0, 1.0);
     P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);
     P.define("post.vignette", 1.0, "1", "Vignette strength", 0.0, 2.0);
-    P.define("shadow.bias", 0.00008, "1", "Shadow depth bias", 0.0, 0.05);
+    P.define("shadow.bias", 0.000004, "1", "Shadow depth bias", 0.0, 0.05);
     P.define("shadow.strength", 1.0, "1", "Shadow strength 0..1", 0.0, 1.0);
-    P.define("shadow.size", 2048.0, "px", "Requested D32 shadow width (power of two, limited by GPU dimensions and memory)", 512.0, 32768.0);
+    P.define("shadow.atlasMax", 4096, "px", "Maximum resident D32 atlas width before memory budgeting", 512, 8192);
+    P.define("shadow.rate", 12, "Hz", "Nearest moving shadow refresh frequency, 0 for edits and camera changes only", 0, 120);
+    P.define("shadow.sunRadius", 0.2665, "deg", "Apparent solar radius for contact hardening", 0, 2);
+    P.define("shadow.terrain", 1, "1", "Terrain and deformed shore cast shadows", 0, 1);
+    P.define("shadow.size", 2048.0, "px", "Near shadow texel density over 56 m, implemented with four nested tiles", 512.0, 32768.0);
     P.define("particles.dustDensity", 1.0, "1", "Ambient dust/salt mote density multiplier (applied at world start)", 0.0, 3.0);
     P.define("render.fov", 56.0, "deg", "Vertical field of view", 20.0, 110.0);
     P.define("refl.enabled", 1.0, "1", "Planar water/wet-sand reflections (0 = sky reflection only)", 0.0, 1.0);

@@ -1,6 +1,7 @@
 #pragma once
 #include "gpu/vk.h"
 #include "render/target_budget.h"
+#include "render/shadow_clipmaps.h"
 #include "audio/rock_mesh.h"
 #include "world/world.h"
 #include "core/math.h"
@@ -18,10 +19,11 @@
 
 namespace tl {
 
-// UBO layout: 60 float4 slots, must match shaders/common.slang FrameUB exactly.
+// UBO layout: 64 float4 slots, must match shaders/common.slang FrameUB exactly.
 // 0..26 = legacy slots, 27..31 = W5 p13..p17 (quality/clouds/flare), 32..35 = reflection VP rows,
 // 36..58 = shared WaveUB (hdr[3], compA[10], compB[10], 368 B), 59..60 = p18..19 (water optics, precipitation, wind).
-struct UboData { float f[61][4]; };
+// 61..63 = outer shadow projection offsets, scale and texel pitch.
+struct UboData { float f[64][4]; };
 struct WaveUboData { float f[23][4]; };
 
 struct CameraState {
@@ -170,7 +172,7 @@ private:
     void updateClasts(bool force=false);
     void drawClasts(VkCommandBuffer cmd);
     void advanceLooseBodies(double dt);
-    Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore, uboFoam;
+    Buf uboMain, uboReflect, uboShadow[SunClipmaps::count], uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore, uboFoam;
     Buf waveUbo;                 // 368 B shared WaveUB for GPU coast boundary
     Buf impulseBuf;
     ImpulseTiles impulseTiles;
@@ -240,7 +242,7 @@ private:
         float y=0, halfY=0;
         uint32_t reduced[2]{}, reducedSize[2]{};
         float error[2]{};
-        int level[2]{}; // main and reflection have independent histories
+        int level[2+SunClipmaps::count]{}; // independent view histories
     };
     std::vector<Batch> terrainBatches, oceanBatches, rockBatches;
     std::vector<float> terrainX, terrainZ;
@@ -278,7 +280,7 @@ private:
                      bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE, shorePipeLayout = VK_NULL_HANDLE,
                      tilePipeLayout = VK_NULL_HANDLE;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
-    VkDescriptorSet dsetShadow = VK_NULL_HANDLE, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
+    VkDescriptorSet dsetShadow[SunClipmaps::count]{}, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
                       dsetSim = VK_NULL_HANDLE, dsetSky = VK_NULL_HANDLE,
                       dsetBloomPre = VK_NULL_HANDLE, dsetBloomH = VK_NULL_HANDLE, dsetBloomV = VK_NULL_HANDLE,
                       dsetPost = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE},
@@ -289,7 +291,7 @@ private:
     VkFramebuffer fbShadow = VK_NULL_HANDLE, fbRefl = VK_NULL_HANDLE, fbMain = VK_NULL_HANDLE, fbLdr = VK_NULL_HANDLE;
 
     // pipelines
-    VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE,
+    VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE, pipeTerrainDepth = VK_NULL_HANDLE,
                pipeOcean = VK_NULL_HANDLE, pipeOceanCover = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,
                pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE, pipeShore = VK_NULL_HANDLE,
@@ -316,10 +318,12 @@ private:
     std::string shotPath;
 
     // sun/shadow state computed per frame
-    float clipMain[4][4]{}, clipRefl[4][4]{}, clipShadow[4][4]{};
+    float clipMain[4][4]{}, clipRefl[4][4]{};
     V4 sunDirIntensity{}, sunColor{};
     V3 lightDir{};
-    float shadowKey[5] = {-999.0f,-999.0f,-999.0f,-999.0f,-999.0f};
+    SunClipmaps shadows;
+    int shadowCasters=-1;
+    unsigned shadowMask=0;
     float seaLevel = 0.0f;
 
     // swash sim state

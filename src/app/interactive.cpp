@@ -280,9 +280,9 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         windowDestroy(win);
         return 3;
     }
-    P.onSet([&](const std::string& path, double v){
+    P.onSet([&](const std::string& path, double){
         if(path.rfind("sun.", 0) == 0 || path.rfind("sky.", 0) == 0) renderer.skyDirty = true;
-        if(path == "shadow.size") renderer.setShadowSize((int)v);
+        if(path == "shadow.size" || path == "shadow.atlasMax") renderer.setShadowSize((int)P.get("shadow.size",2048));
     });
     renderer.preferNoVsync = opt.noVsync || P.getf("window.vsync", 1.0f) < 0.5f;
     if(!renderer.initSwapchain(gpu.surface, initW, initH)){

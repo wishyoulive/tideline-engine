@@ -297,7 +297,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         amb = skyAmb * exp(-WATER_KD * wDepth) * 0.92;
     }
     float ndl = saturate(dot(Ns, L));
-    float sh = shadowFactor(wp, dot(normalize(float3(-g.x, 1.0, -g.y)), u.sunDir.xyz), shadowTex) * cloudShadowTrans(wp, u.sunDir.xyz);
+    float sh = shadowOnPlane(wp, normalize(float3(-g.x, 1.0, -g.y)), shadowTex) * cloudShadowTrans(wp, u.sunDir.xyz);
     // Physical 1/pi Lambert with the same sun + 5-tap sky irradiance as the ocean/shore, so the
     // dry beach and wet sand bed share one radiometric scale (no ad-hoc sun multipliers).
     float3 litSand = sand * (sunRad * ndl * sh / PI + amb);
