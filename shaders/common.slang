@@ -56,7 +56,7 @@ struct FrameUB {
     float4 reflVP_R2;
     float4 reflVP_R3;
     WaveUB wave;         // W1: shared WaveUB (23 float4 = 368 B)
-    float4 p18;          // x=water clarity, y=planar reflections, z=precipitation, w=snow fraction
+    float4 p18;          // x=short-wave slope variance, y=planar reflections, z=precipitation, w=snow fraction
     float4 p19;          // wind response, near texel (m), depth range (m), tan(solar radius)
     float4 shadowTile[3]; // offset xy, relative scale, texel pitch (m)
     float4 weather;       // grid blend, model time, mean extinction, fractional model time
@@ -809,18 +809,23 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
                              float planarStrength, float2 uvS,
                              Texture2D<float4> skyTex, SamplerState sampSky,
                              Texture2D<float4> reflTex, SamplerState sampClamp,
-                             FoamSample foamState, float2 bubbles, float populationOn, float pixFoot) {
+                             FoamSample foamState, float2 bubbles, float populationOn, float pixFoot,
+                             bool resolvedPackets = false, float2 slopeVariance = 0) {
     float dep = max(depth,0.0);
     float roughMultiplier = clamp(u.p2.w / 0.09,0.30,4.0);
-    float unresolved = u.wave.hdr[1].w;
-    // Carry the integrated slope variance into the microfacet lobe as the
-    // projected surface loses resolvable wavelengths. Mask backward-facing
-    // facets near grazing instead of folding every dark ray onto the horizon.
-    float waveRms = u.wave.hdr[0].z;
-    float packetStrength = saturate(u.p2.y*1.33)*smoothstep(0.006,0.27,dep);
-    float residual = unresolved * sqrt(max(0.18,1.0-0.89*packetStrength*packetStrength));
-    float alpha = clamp(roughMultiplier * lerp(residual,waveRms,
-                        smoothstep(0.015,0.85,pixFoot)),0.021,0.60);
+    // The ocean projects each packet into crosswind and along-wind slope
+    // variances. The thin terrain sheet has no packet spectrum.
+    float2 widths2 = 0;
+    float alpha;
+    if (resolvedPackets) {
+        widths2 = clamp(2.0*slopeVariance*(roughMultiplier*roughMultiplier),0.021*0.021,0.36);
+        alpha = sqrt(0.5*(widths2.x+widths2.y));
+    } else {
+        float packetStrength = saturate(u.p2.y*1.33)*smoothstep(0.006,0.27,dep);
+        float residual = u.wave.hdr[1].w*sqrt(max(0.18,1.0-0.89*packetStrength*packetStrength));
+        alpha = clamp(roughMultiplier*lerp(residual,u.wave.hdr[0].z,
+                    smoothstep(0.015,0.85,pixFoot)),0.021,0.60);
+    }
     float nv = saturate(dot(N,V));
     float cosT = sqrt(nv*nv + alpha*alpha*0.35*(1.0-nv*nv));
     float F = fresnelDielectric(cosT,1.0,WATER_IOR);
@@ -890,7 +895,19 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     float cosH = saturate(dot(N,H));
     float cos2 = max(cosH*cosH,1e-4);
     float a2 = alpha*alpha;
-    float D = exp((cos2-1.0)/(a2*cos2)) / (PI*a2*cos2*cos2);
+    float D;
+    if (resolvedPackets) {
+        // Anisotropic Beckmann density on the resolved tangent plane.
+        // Each squared width is twice the corresponding slope variance.
+        float3 crosswind = cross(N,float3(u.wave.hdr[2].x,0,u.wave.hdr[2].y));
+        float x = dot(crosswind,H);
+        float x2 = x*x/max(1e-8,dot(crosswind,crosswind));
+        float y2 = max(0.0,1.0-cos2-x2);
+        D = exp(-(x2/widths2.x+y2/widths2.y)/cos2)
+            /(PI*sqrt(widths2.x*widths2.y)*cos2*cos2);
+    } else {
+        D = exp((cos2-1.0)/(a2*cos2))/(PI*a2*cos2*cos2);
+    }
     float facetF = fresnelDielectric(saturate(dot(H,V)),1.0,WATER_IOR);
     float mask = 2.0*ndl/max(ndl+sqrt(a2+(1.0-a2)*ndl*ndl),1e-6);
     float visibility = mask/(2.0*max(nv+sqrt(a2+(1.0-a2)*nv*nv),1e-6));

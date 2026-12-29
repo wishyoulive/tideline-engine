@@ -233,6 +233,7 @@ private:
     uint32_t swashUboStride = 256;
     Buf worldDataBuf;            // SSBO: MaterialRec[32] + RockRec[64]
     WaveUboData waveData{};
+    float shortWaveVariance = 0.0f; // optical bands omitted by shallow-water displacement
     float waveKey[8] = {-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f};
     VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE, sampNoise = VK_NULL_HANDLE, sampShadow = VK_NULL_HANDLE;
     // GPU timestamp query pool (per-pass performance diagnostics; gracefully disabled if unsupported)

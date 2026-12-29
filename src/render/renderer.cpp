@@ -1999,17 +1999,24 @@ void Renderer::refreshWaveField(){
     }
     int nComps = idx;
     float sumA = 0.0f;
-    float mssResolved = 0.0f;
+    float mssResolved = 0.0f, mssShort = 0.0f;
     for(int i=0;i<nComps;i++){
         float A = waveData.f[3+i][3];
         float k0 = waveData.f[3+i][2];
         sumA += A;
         mssResolved += 0.5f * A * A * k0 * k0;
+        if(waveData.f[13+i][3] >= 3.5f){
+            float slope = A * k0;
+            mssShort += 0.5f * slope * slope;
+        }
     }
     float mssTotal = 0.003f + 0.00512f * Uc;
     mssTotal = std::min(std::max(mssTotal, 0.003f), 0.35f);
     float sigmaTotal = std::sqrt(mssTotal);
     float sigmaUnres = std::sqrt(std::max(mssTotal - mssResolved, 0.0004f));
+    // The solver carries no normal-only bands. Supply their variance
+    // once per spectrum change, capped by the wind budget at short fetch.
+    shortWaveVariance = std::min(mssShort, std::max(0.0f, mssTotal - sigmaUnres*sigmaUnres));
     float whitecap = 3.84e-6f * std::pow(std::max(Uc, 0.0f), 3.41f) * std::max(foamParam, 0.0f);
     float cd = (0.8f + 0.065f * Uc) * 1e-3f;
     float uStar = std::sqrt(0.0012f * std::max(cd, 0.0f)) * Uc;
@@ -2142,9 +2149,9 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
         set4(d,U_WEATHER,P.getf("weather.volume",1),float(air.elapsed()),float(out.extinction),
              float(airClock*(scale>0 ? scale : 1)));
     }
-    // W1 water optics clarity -> p18 slot 59
+    // Slot 59 carries the omitted short-wave variance, reflection weight and precipitation.
     precipitationCount = !lastCamUnder && d.f[U_P6][2] == 0.0f ? uint32_t(24000 * precip.intensity) : 0;
-    set4(d, U_P18, 0.35f, (float)P.get("refl.enabled", 1.0), precip.intensity, precip.snowFraction);
+    set4(d, U_P18, shortWaveVariance, (float)P.get("refl.enabled", 1.0), precip.intensity, precip.snowFraction);
     set4(d,U_P19,P.getf("foliage.windResponse",1.0f),shadows.pitch,SunClipmaps::depth,
          std::tan(radians(P.getf("shadow.sunRadius",0.2665f))));
     for(int k=1;k<SunClipmaps::count;++k){
