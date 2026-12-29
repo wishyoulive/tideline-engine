@@ -13,6 +13,7 @@ def main():
     cli = ArgumentParser(description=__doc__)
     cli.add_argument("--exe", default=EXE)
     cli.add_argument("--size", nargs=2, type=int, default=(640, 360))
+    cli.add_argument("--check-culling", action="store_true", help="compare clipped and complete geometry")
     cli.add_argument("--frames", type=int, default=6)
     args = cli.parse_args()
     cases = [
@@ -24,6 +25,14 @@ def main():
         ("under", ["--camera", "-8", "-1.7", "-37", "12", "45"], ""),
         ("dry", ["--sim-init", "dry", "--preset", "4"], ""),
     ]
+    setting="render.waterPrepass"
+    if args.check_culling:
+        setting="render.culling"
+        cases.extend([
+            ("overhead", ["--camera","0","55","16","0","-88"], ""),
+            ("grove", ["--preset","4"], "set sun.elevation 15; set sun.azimuth 148"),
+            ("rear", ["--camera","-10","2","6","180","-7"], ""),
+        ])
     with tempfile.TemporaryDirectory() as temp:
         for index, (name, camera, mode) in enumerate(cases):
             frames={}
@@ -32,7 +41,7 @@ def main():
                 shot=Path(temp)/f"{name}-{pre}.png"
                 command = [args.exe, "--seed", "1337", *camera, "--width", str(args.size[0]),
                            "--height", str(args.size[1]), "--warmup", "5", "--bench", str(args.frames),
-                           "--exec", f"set render.waterPrepass {pre}; {mode}", "--shot", str(shot)]
+                           "--exec", f"set {setting} {pre}; {mode}", "--shot", str(shot)]
                 result=subprocess.run(command, capture_output=True, text=True, timeout=180)
                 log=result.stdout+result.stderr
                 if result.returncode or not shot.exists():

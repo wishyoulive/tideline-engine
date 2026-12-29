@@ -249,7 +249,7 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
             return action=='B' ? "No sand to deposit" : "Unload sand or repair the tool";
         gpu->waitIdle();
         world->heights[index]=work.elevation[index];
-        uploadHeightmap();
+        uploadHeightmap(int(index));
         refreshBed(i+0.5f+World::HM_MIN,j+0.5f+World::HM_MIN,1.f);
         return action=='B' ? "Sand deposited" : "Sand excavated";
     }

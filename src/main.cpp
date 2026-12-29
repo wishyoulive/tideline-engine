@@ -69,6 +69,7 @@ static void defineParams(){
     P.define("ocean.lod", 1.0, "1", "Offshore geometry error sensitivity", 0.5, 3.0);
     P.define("terrain.detail", 1.0, "1", "Terrain geometry error sensitivity", 0.5, 3.0);
     P.define("lod.waveCfl", 1.0, "1", "Plan coastal steps from measured wave speeds with a safety margin", 0.0, 1.0);
+    P.define("render.culling",1,"1","Cull geometry against each view volume, including the sun and reflection",0,1);
     P.define("render.waterPrepass", 1, "1", "Reject hidden material shading beneath opaque water", 0, 1);
     P.define("refl.scale", 0.5, "1", "Reflection width and height relative to scene", 0.25, 0.5);
     P.define("post.bloomScale", 0.5, "1", "Bloom width and height relative to scene", 0.25, 0.5);

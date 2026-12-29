@@ -2,6 +2,7 @@
 #include "physics/engine/timestep.h"
 #include "render/renderer.h"
 #include "render/grid_lod.h"
+#include "render/frustum.h"
 #include <cstdlib>
 #include "core/params.h"
 #include "core/precipitation.h"
@@ -777,14 +778,18 @@ void Renderer::restoreTerrain(const Checkpoint& session){
     uploadHeightmap();
 }
 
-void Renderer::uploadHeightmap(){
+void Renderer::uploadHeightmap(int changed){
+    updateTerrainErrors(changed);
+    shadowDirty=true;
     auto& g = *gpu;
-    size_t bytes = (size_t)World::HM * World::HM * sizeof(float);
+    const int side=changed<0 ? World::HM : 1;
+    const size_t bytes=size_t(side)*side*sizeof(float);
     Buf stg = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    g.writeBuffer(stg,world->heights.data(),bytes);
+    g.writeBuffer(stg,world->heights.data()+std::max(changed,0),bytes);
     g.immediateSubmit([&](VkCommandBuffer cmd){
         g.transition(cmd, heightTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
-        VkBufferImageCopy c{}; c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}; c.imageExtent={(uint32_t)World::HM,(uint32_t)World::HM,1};
+        VkBufferImageCopy c{}; c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}; c.imageExtent={uint32_t(side),uint32_t(side),1};
+        if(changed>=0) c.imageOffset={changed%World::HM,changed/World::HM,0};
         vkCmdCopyBufferToImage(cmd, stg.handle, heightTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
         g.transition(cmd, heightTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     });
@@ -929,12 +934,7 @@ void Renderer::generateMeshes(bool rocksOnly){
         return a;
     };
     auto gridIndices = [&](int nx, int nz, const std::vector<float>& v, std::vector<Batch>& batches, bool ocean){
-        constexpr int tile=32;
-        std::vector<float> y;
-        if(!ocean){
-            y.resize(size_t(nx)*nz);
-            for(size_t n=0;n<y.size();++n) y[n]=world->heightAt(v[2*n],v[2*n+1]);
-        }
+        constexpr int tile=gridTile;
         batches.clear();
         std::vector<uint32_t> idx;
         idx.reserve((nx-1)*(nz-1)*10);
@@ -951,15 +951,6 @@ void Renderer::generateMeshes(bool rocksOnly){
                         (v[lo]+v[hi])*0.5f, (v[lo+1]+v[hi+1])*0.5f,
                         (v[hi]-v[lo])*0.5f, (v[hi+1]-v[lo+1])*0.5f};
                     if(ocean) batch.halfY=6;
-                    else {
-                        float ymin=y[lo/2], ymax=ymin;
-                        for(int j=z;j<=z1;++j) for(int i=x;i<=x1;++i){
-                            ymin=std::min(ymin,y[j*nx+i]);
-                            ymax=std::max(ymax,y[j*nx+i]);
-                        }
-                        batch.y=0.5f*(ymin+ymax);
-                        batch.halfY=0.5f*(ymax-ymin)+0.12f;
-                    }
                     batches.push_back(batch);
                     continue;
                 }
@@ -978,7 +969,6 @@ void Renderer::generateMeshes(bool rocksOnly){
                 // In the coupled coastal grid, preserve geometry across the
                 // moving wet/dry front. Offshore, scale the error with swell.
                 if(ocean) batch.error[l]=active ? 1.0e8f : (level==1 ? 0.20f : 0.75f);
-                else batch.error[l]=gridError(idx,first,v,y,nx)+(active ? 0.08f : 0.003f);
             }
         }
         return idx;
@@ -992,6 +982,8 @@ void Renderer::generateMeshes(bool rocksOnly){
         std::vector<float> v; v.reserve((size_t)NX*NZ*2);
         for(int j=0;j<NZ;j++) for(int i=0;i<NX;i++){ v.push_back(xs[i]); v.push_back(zs[j]); }
         auto idx = gridIndices(NX, NZ, v, terrainBatches, false);
+        terrainX=std::move(xs); terrainZ=std::move(zs);
+        updateTerrainErrors();
         terrainIndexCount=uint32_t((NX-1)*(NZ-1)*6);
         uploadMesh(terrainVB, terrainIB, v, idx);
     }
@@ -1019,13 +1011,16 @@ void Renderer::generateMeshes(bool rocksOnly){
         for(uint32_t first = 0; first < idx.size(); ){
             uint32_t count = std::min<uint32_t>(3072, (uint32_t)idx.size() - first);
             float x0 = v[12*idx[first]], z0 = v[12*idx[first]+2], x1 = x0, z1 = z0;
+            float y0=v[12*idx[first]+1], y1=y0;
             for(uint32_t j = first; j < first + count; ++j){
+                float y=v[12*idx[j]+1];
+                y0=std::min(y0,y); y1=std::max(y1,y);
                 float x = v[12*idx[j]], z = v[12*idx[j]+2];
                 x0 = std::min(x0,x); x1 = std::max(x1,x);
                 z0 = std::min(z0,z); z1 = std::max(z1,z);
             }
             rockBatches.push_back({first, count, (x0+x1)*0.5f, (z0+z1)*0.5f,
-                                   (x1-x0)*0.5f, (z1-z0)*0.5f});
+                                   (x1-x0)*0.5f, (z1-z0)*0.5f, (y0+y1)*0.5f, (y1-y0)*0.5f});
             first += count;
         }
         rockIndexCount=(uint32_t)idx.size();
@@ -1352,17 +1347,20 @@ void Renderer::stepFoliage(double time, float dt){
         shadowDirty = true;
     }
     advanceLooseBodies(dt);
-    if(!foliage.detached.empty()){
-        foliage.updateDetachedTransforms();
-        // A carried or dropped organ can travel beyond its parent cell's bounds.
-        for(auto& range : foliageRanges) range.radius = range.plantRadius;
-        for(const auto& part : foliage.detached){
-            if(part.stowed || part.plant >= foliagePlantRange.size()) continue;
-            auto& range = foliageRanges[foliagePlantRange[part.plant]];
-            float distance = std::hypot(float(part.pos[0])-range.cx, float(part.pos[2])-range.cz);
-            range.radius = std::max(range.radius, distance + 1.0f);
-        }
-    }
+    if(!foliage.detached.empty()) foliage.updateDetachedTransforms();
+    // Keep the static bound and include the actual tracked motion of organs
+    // and wildlife, in three dimensions including the reflected camera.
+    for(auto& dr:foliageRanges) dr.radius=dr.plantRadius;
+    auto extend=[&](uint32_t plant,double x,double y,double z,float padding){
+        if(plant>=foliagePlantRange.size() || foliagePlantRange[plant]>=foliageRanges.size()) return;
+        auto& dr=foliageRanges[foliagePlantRange[plant]];
+        V3 d{float(x)-dr.cx,float(y)-dr.cy,float(z)-dr.cz};
+        dr.radius=std::max(dr.radius,std::sqrt(dot(d,d))+padding);
+    };
+    for(const auto& part:foliage.detached) if(!part.stowed)
+        extend(part.plant,part.pos[0],part.pos[1],part.pos[2],float(part.length+part.width));
+    for(const auto& c:foliage.crabs) if(c.alive && c.rig<foliage.plants.size())
+        extend(c.rig,c.x,foliage.plants[c.rig].y,c.z,0.45f);
     if(plantsDue || structureChanged || !foliage.detached.empty()) uploadFoliageBuffers();
 }
 
@@ -2493,33 +2491,27 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
     if(advanceParticles) cmdParticles(cmd, true, time, dt);
     tsWrite(cmd, 2);
 
-    // Project the frustum onto XZ. Its widest horizontal angle occurs at the
-    // corner with least forward reach. Looking straight up/down sees all azimuths.
-    float tanY = std::tan(radians(cam.fovDeg)*0.5f);
-    float pitch = radians(cam.pitchDeg), yaw = radians(cam.yawDeg);
-    float reach = std::cos(pitch) - std::abs(std::sin(pitch))*tanY;
-    float span = tanY * (float)W/H;
-    float sx = std::sin(yaw), cz = std::cos(yaw);
+    const Frustum volumes[]={Frustum(clipMain),Frustum(clipRefl),Frustum(clipShadow)};
     const auto& params=Params::I();
+    const bool cull=params.get("render.culling",1)>0.5;
+    const float bedMargin=std::max(0.0f,params.getf("shore.maxDz",0.06f)-0.06f);
     const float waveScale=std::max(1.0f,params.getf("ocean.swell",1))*
                           std::max(1.0f,params.getf("wind.speed",4.5f)/10);
     auto drawVisible = [&](std::vector<Batch>& batches, int pass=0, bool prepass=false){
         bool grid=&batches!=&rockBatches, ocean=&batches==&oceanBatches;
         float sensitivity=grid ? params.getf(ocean?"ocean.lod":"terrain.detail",1) : 1;
         if(ocean) sensitivity*=waveScale;
-        if(pass) sensitivity*=float(RH)/std::max(1,VH);
+        if(pass==1) sensitivity*=float(RH)/std::max(1,VH);
         uint32_t first=0, count=0;
         for(auto& b : batches){
-            auto outside = [&](float nx, float nz){
-                return nx*(b.x-cam.pos.x) + nz*(b.z-cam.pos.z)
-                     + std::abs(nx)*b.halfX + std::abs(nz)*b.halfZ < -0.01f;
-            };
-            bool culled = reach > 0 && (outside(span*sx+reach*cz, -span*cz+reach*sx)
-                                     || outside(span*sx-reach*cz, -span*cz-reach*sx));
-            if(culled) continue;
+            const float y=ocean ? seaLevel : b.y;
+            // Include moving fronts and terrain deformation, even when the
+            // centres lie outside the view. The ocean keeps a wider vertical
+            // range to accommodate a storm or a transient column of water.
+            const float dy=ocean ? std::max(32.0f,8*waveScale) : b.halfY+(grid?bedMargin:0);
+            if(cull && !volumes[pass].box({b.x,y,b.z},{b.halfX,dy,b.halfZ})) continue;
             uint32_t next=b.first, n=b.count;
             if(grid){
-                const float y=ocean ? seaLevel : b.y;
                 const float radius=std::sqrt(b.halfX*b.halfX+b.halfY*b.halfY+b.halfZ*b.halfZ);
                 auto feature=detailView.sample({b.x,pass ? 2*seaLevel-y : y,b.z},radius);
                 int& level=b.level[pass];
@@ -2545,13 +2537,8 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         if(count) vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
     };
     // foliage draw ranges visible in the active camera / shadow region (spatial cell culling)
-    V3 folFwd, folRight, folUp;
-    World::cameraBasis(cam.yawDeg, cam.pitchDeg, folFwd, folRight, folUp);
-    const float folTan = std::tan(radians(cam.fovDeg) * 0.5f);
-    const float folAspect = (float)W / (float)std::max(1, H);
-    const float folDiagHalf = std::atan(std::sqrt(folTan * folTan * (1.0f + folAspect * folAspect)));
-    const float folCosHalf = std::cos(folDiagHalf + 0.30f);
-    auto drawFoliagePass = [&](VkCommandBuffer c, bool shadowPass, VkPipeline pipe, VkDescriptorSet ds){
+    auto drawFoliagePass = [&](VkCommandBuffer c, int pass, VkPipeline pipe, VkDescriptorSet ds){
+        const bool shadowPass=pass==2;
         if(!foliageReady || foliageIndexCount == 0 || !pipe) return;
         vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &ds, 0, nullptr);
@@ -2568,17 +2555,8 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             instanceCount[k] = 0;
         };
         for(auto& dr : foliageRanges){
-            float dx = dr.cx - cam.pos.x, dz = dr.cz - cam.pos.z;
-            float dist = std::sqrt(dx*dx + dz*dz);
-            float maxDist = shadowPass ? (92.0f + dr.radius) : (235.0f + dr.radius);
-            if(dist > maxDist) continue;
-            if(dist > dr.radius){
-                float inv = 1.0f / dist;
-                float dotf = (dx * folFwd.x + dz * folFwd.z) * inv;
-                float marg = dr.radius * inv;
-                if(dotf < -marg) continue;
-                if(!shadowPass && dotf < folCosHalf - marg) continue;
-            }
+            V3 center{dr.cx,dr.cy,dr.cz};
+            if(cull && !volumes[pass].sphere(center,dr.radius)) continue;
             for(int k = 0; k < 2; ++k){
                 if(!dr.tubeCount[k]) continue;
                 if(instanceFirst[k] + instanceCount[k] != dr.tubeFirst[k]) drawTubes(k);
@@ -2587,10 +2565,12 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             }
             bool coarse=false;
             if(!shadowPass){
-                auto feature=detailView.sample({dr.cx,world->heightAt(dr.cx,dr.cz),dr.cz},dr.radius);
-                dr.level=feature.meshLevel(0.05f,1e8f,dr.level);
-                coarse=dr.level!=0;
-                ++detailStats.leafGroups[coarse];
+                if(pass) center.y=2*seaLevel-center.y;
+                auto feature=detailView.sample(center,dr.radius);
+                if(pass) feature.pixelsPerMetre*=float(RH)/std::max(1,VH);
+                dr.level[pass]=feature.meshLevel(0.05f,1e8f,dr.level[pass]);
+                coarse=dr.level[pass]!=0;
+                if(!pass) ++detailStats.leafGroups[coarse];
             }
             uint32_t next = coarse ? dr.coarseFirst : dr.first;
             if(count && first + count != next){
@@ -2616,9 +2596,9 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetShadow, 0, nullptr);
         VkDeviceSize off=0; vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
         vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, rockIndexCount, 1, 0, 0, 0);
+        drawVisible(rockBatches,2);
         drawClasts(cmd);
-        if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, true, pipeFoliageDepth, dsetShadow);
+        if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, 2, pipeFoliageDepth, dsetShadow);
         vkCmdEndRenderPass(cmd);
         shadowImg.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         shadowDirty = false;
@@ -2645,8 +2625,9 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeRock);
             vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
-            drawVisible(rockBatches);
+            drawVisible(rockBatches,1);
             drawClasts(cmd);
+            if(params.get("foliage.enabled",1)>0.5) drawFoliagePass(cmd,1,pipeFoliage,dsetReflect);
             // Particles (spray/sand) are omitted from the half-res planar reflection pass: they
             // are sub-pixel at reflection resolution and cost 960k vertex invocations per frame;
             // sky, clouds, terrain and rocks still reflect.
@@ -2692,7 +2673,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             drawVisible(rockBatches);
             drawClasts(cmd);
             // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
-            if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, false, pipeFoliage, dsetMain);
+            if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, 0, pipeFoliage, dsetMain);
             drawWater(false);
         }
         // Transparent particles need the background in the colour buffer.

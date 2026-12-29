@@ -16,6 +16,7 @@ CASES = {
                    "src/physics/engine/mechanics.cpp", "-ffunction-sections", "-Wl,--gc-sections"],
     "targets": ["tests/target_budget.cpp"],
     "detail": ["tests/detail.cpp"],
+    "frustum": ["tests/frustum.cpp"],
     "plant_detail": ["tests/plant_detail.cpp", *PLANTS],
     "canopy_topology": ["tests/canopy_topology.cpp", *PLANTS],
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],

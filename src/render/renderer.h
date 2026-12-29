@@ -230,7 +230,6 @@ private:
     int footprintStamps = 0;
 
     // meshes
-    // Bounds in the horizontal plane also cover moving water and the mirrored camera.
     detail::View detailView;
     struct DetailStats {
         unsigned gridTriangles=0, fullTriangles=0, lod[3]{}, leafGroups[2]{};
@@ -244,6 +243,9 @@ private:
         int level[2]{}; // main and reflection have independent histories
     };
     std::vector<Batch> terrainBatches, oceanBatches, rockBatches;
+    std::vector<float> terrainX, terrainZ;
+    static constexpr int gridTile=32;
+    void updateTerrainErrors(int changed=-1);
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
     // Procedural cellular foliage
     phys::fol::FoliageSystem foliage;
@@ -256,8 +258,8 @@ private:
     uint64_t foliageMeshVersion = 0;
     uint32_t foliageIndexCount = 0, foliageVertexCount = 0;
     struct FoliageDrawRange {
-        float cx=0, cz=0, radius=0, plantRadius=0;
-        int level=0;
+        float cx=0, cy=0, cz=0, radius=0, plantRadius=0;
+        int level[2]{};
         uint32_t first=0, count=0, coarseFirst=0, coarseCount=0;
         uint32_t tubeFirst[2]{}, tubeCount[2]{}; // stems, branches
     };
@@ -379,7 +381,7 @@ private:
     void uploadWorldData();
     void refreshRocks();
     void refreshBed(float cx,float cz,float radius);
-    void uploadHeightmap();
+    void uploadHeightmap(int changed=-1);
     void initParticles();
     void updateUboBuffers(const CameraState& cam, double time, float dt);
     void refreshWaveField();
