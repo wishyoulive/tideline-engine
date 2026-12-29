@@ -3,6 +3,22 @@
 
 namespace tl {
 
+// Use the water surface as the near plane of the reflected camera. Along
+// a ray from the mirrored eye, depth increases as A - height / distance.
+// Offsetting the old far clip plane instead can reverse the depth test.
+// At or below the interface, keep ordinary perspective and let fragments
+// reject submerged material so a zero-height view stays well-conditioned.
+inline M4 mirrorProjection(const M4& clip,float sea,float eyeHeight,float tanY,
+                           V3 forward,V3 up){
+    auto m=clip*mirrorY(sea);
+    if(eyeHeight-sea>0.02f){
+        float top=std::max(0.1f,-forward.y+std::abs(up.y)*tanY);
+        float k=0.9999f/top;
+        m.m[2]=0; m.m[6]=k; m.m[10]=0; m.m[14]=-sea*k;
+    }
+    return m;
+}
+
 // Conservative world-space support tests for a Vulkan clip volume
 // (-w <= x,y <= w and 0 <= z <= w). Extracting the actual planes also
 // handles an oblique mirror and an orthographic sun, at any camera pitch.

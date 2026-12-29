@@ -89,7 +89,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float3 wp = i.wp;
     float passMode = u.p5.x;
     float sea = u.p1.z;
-    if (passMode > 0.5 && wp.y < sea - 0.015) discard;
+    if (passMode > 0.5 && wp.y < sea) discard;
 
     float2 p = wp.xz;
     float t = u.p1.x;

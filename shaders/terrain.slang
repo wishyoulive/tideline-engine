@@ -64,10 +64,12 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float pix = max(0.5*(length(dpx)+length(dpy)),1e-5);
     float t = u.p1.x;
     float sea = u.p1.z;
-    // The oblique clip matrix only rejects the deep bed. The mirror camera
-    // sits below sea level, so even a centimetre of retained sand can mask
-    // almost the entire sky at grazing angles.
-    if (u.p5.x > 0.5 && wp.y < sea - 0.015) discard;
+    // Grazing rays from below the mirror plane first cross the underside
+    // of the beach. Back-facing soil must not reflect sunlight over itself.
+    if (u.p5.x > 0.5) {
+        float3 geom=cross(ddx(wp),ddy(wp));
+        if (wp.y<sea || geom.y*dot(geom,u.camPosTime.xyz-wp)<=0.0) discard;
+    }
     float dbg = u.p6.z;
     float3 cam = u.camPosTime.xyz;
     float3 toCam = cam - wp;

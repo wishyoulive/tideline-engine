@@ -15,7 +15,7 @@ int main(){
         M4 view=lookAt(pos,pos+aim,std::abs(aim.y)>0.99 ? V3{0,0,1} : V3{0,1,0});
         M4 proj=kind==2 ? ortho(-10,10,-12,12,1,40) : perspective(1.1f,1.7f,0.15f,40);
         M4 m=proj*view;
-        if(kind==1){m=m*mirrorY(0.0f); m.m[6]-=0.25f;}
+        if(kind==1) m=mirrorProjection(m,0,pos.y,std::tan(0.55f),aim,{0,1,0});
         float rows[4][4]; matRows(m,rows);
         Frustum frustum(rows);
         for(int i=0;i<1000;++i){
@@ -29,6 +29,22 @@ int main(){
                 if(std::abs(clip.x)>clip.w || std::abs(clip.y)>clip.w || clip.z<0 || clip.z>clip.w) continue;
                 ++retained;
                 assert(visible && frustum.sphere(center,std::sqrt(dot(e,e))));
+            }
+        }
+    }
+    for(float tide:{-3.f,0.f,1.5f,7.2f}) for(float height:{0.03f,0.2f,0.6f,1.2f,5.f,120.f}){
+        V3 eye{0,tide+height,0};
+        V3 fwd{0,0,-1}, up{0,1,0};
+        auto clip=perspective(1.3f,1.7f,0.15f,30000)*lookAt(eye,eye+fwd,up);
+        auto m=mirrorProjection(clip,tide,eye.y,std::tan(0.65f),fwd,up);
+        for(float slope:{0.02f,0.10f,0.55f}){
+            float previous=-1e9f;
+            for(float scale:{0.8f,1.02f,1.20f,2.f,3.f,10.f,15.f}){
+                float d=scale*height/slope;
+                V4 p=mul4(m,{0,tide-height+slope*d,-d,1});
+                float z=p.z/p.w;
+                assert((z<0)==(scale<1) && z<1 && z>previous);
+                previous=z;
             }
         }
     }

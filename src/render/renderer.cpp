@@ -1649,17 +1649,8 @@ void Renderer::buildClipMatrices(const CameraState& cam){
     M4 view = lookAt(cam.pos, cam.pos + fwd, up);
     M4 clip = proj * view;
     matRows(clip, clipMain);
-    M4 mirror = mirrorY(seaLevel);
-    M4 clipR = proj * (view * mirror);
-    matRows(clipR, clipRefl);
-    // Reflection pass clip: shift clip z by -D*(wp.y - seaLevel) so submerged terrain/rocks
-    // mirrored above the water plane fail the far clip (z>w) and do not occlude the reflection;
-    // x/y/w rows are unchanged so the projective water lookup stays exact.
-    {
-        const float clipD = 0.25f;
-        clipRefl[2][1] -= clipD;
-        clipRefl[2][3] += clipD * seaLevel;
-    }
+    M4 clipR=mirrorProjection(clip,seaLevel,cam.pos.y,std::tan(0.5f*fov),fwd,up);
+    matRows(clipR,clipRefl);
 
     // sun / shadow camera
     double el = P.get("sun.elevation", 2.35), az = P.get("sun.azimuth", -9.0);
