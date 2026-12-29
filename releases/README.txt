@@ -1,12 +1,19 @@
-Tideline Engine - latest Windows x64 build
-===========================================
-File:      tideline.exe
-Built from commit: 494f265
-Build date: 2026-12-29 21:02
-Size:      4876800 bytes
-SHA-256:   51bc3f264f3c05e21f394d56f24d91ce0e4ea22f261155f46181f5cc067bd31f
+Tideline Engine for Windows x64
+===============================
+File          tideline.exe
+Source        230df68ed7de20c349c099c57f8590847003e8e0
+Toolchain     Zig 0.14.1 targeting x86_64-windows-gnu, Slang 2026.24.2
+Size          4565504 bytes
+SHA-256       1f80b74ca272b86a32f710b81f65399b0a479e9508b7f1c6aff3c592fcae48d2
 
-Run interactive: tideline.exe --width 960 --height 540
-Headless shot:   tideline.exe --shot beach.png --preset 4 --width 1600 --height 900
-Controls: ~ console, F1 settings, F walk/fly, E harvest ripe foliage, 1-4 presets, F12 screenshot.
-Requires a Vulkan 1.3 capable GPU driver.
+Requires a Vulkan 1.3 driver with shader draw parameters.
+The 31 windowed self-test checks passed through Wine on a Radeon RX 640.
+Native Windows and other drivers still need coverage.
+
+Start         tideline.exe --resolution 720p
+New beach     tideline.exe --resolution 720p --seed 1729
+Screenshot    tideline.exe --resolution 1080p --preset 4 --shot beach.png
+Benchmark     tideline.exe --resolution 720p --preset 1 --warmup 8 --bench 60
+
+F1 settings, ~ console, F walk/fly, E harvest, G pick up or drop, X eat,
+1-4 presets, F12 screenshot. Lightning flashes are off by default.

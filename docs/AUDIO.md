@@ -1,8 +1,9 @@
 # Tideline Engine — Procedural Audio Pillar (Phase 2, max-realism)
 
 All audio is synthesized at runtime from math and simulation state. There are no sample
-files, no third-party audio libraries, and no DSP assets. The module is isolated so it can
-be wired into `interactive.cpp` / later swash readback without touching the renderer.
+files, no third-party audio libraries, and no DSP assets. The game thread samples
+the coastal solver and traces the rock mesh. Only the processed snapshot and physical
+contact parameters reach the realtime audio callback.
 
 Files:
 
@@ -12,6 +13,8 @@ Files:
 | `src/audio/audio.cpp` | Realtime DSP graph, source synthesis, spatial renderer, underwater bus, lock-free plumbing, WASAPI backend, Linux stub |
 | `src/audio/acoustics.h` | Pure deterministic acoustics math API (ISO absorption, Delany-Bazley, Maekawa, HRTF, Minnaert, underwater, propagation snapshot) |
 | `src/audio/acoustics.cpp` | ISO 9613-1 / Delany-Bazley / rough-water / Maekawa / HRTF / Minnaert / Mackenzie / 2-bounce ray tracer + image-source propagation |
+| `src/audio/rock_mesh.h` | Stackless bounding volume hierarchy (BVH) for rock and pebble triangles, with material lookup |
+| `src/audio/shore_events.h` | Coastal tile sampling and foot contact parameters |
 | `tools/audio/audio_test.cpp` | Standalone offline renderer + numeric checks + acoustics physics unit tests + `--live` smoke |
 | `tools/audio/out/*.wav` | Deterministic 48 kHz stereo 16-bit reference renders (ignored) |
 
@@ -133,7 +136,9 @@ gain includes `10^(-α_b·distance/20)`.
   resistivity `σ` ~ 35 kPa·s/m² for sand/grass classes and oblique-incidence factor
   `cosθ`. Wetness raises effective σ and adds a coherent water-film specular component,
   so wet sand is more reflective than dry sand.
-- **Rock** is high-reflectivity (~0.85–0.95) with a gentle HF roll-off.
+- **Rock** has a high base reflectivity with a gentle HF roll-off. On mesh hits, the
+  material porosity sets the fraction of the surface modeled as porous, and the
+  material flow resistivity controls the absorption of that fraction in each band.
 - **Water** uses near-total pressure reflection modulated by coherent rough-surface loss
   `R_coh = 0.98·exp(-2(k·σ_h·cosθ)^2)`, where `σ_h` is RMS wave height supplied by
   `AcousticScene::waveRmsHeight` (wind-sea proxy). Calm water is near total; rough water
@@ -143,9 +148,12 @@ gain includes `10^(-α_b·distance/20)`.
   3 grass, 4 water).
 
 ### 3.3 Occlusion / diffraction (Maekawa single edge)
-`occlusionBandGains` samples the listener→source segment against terrain and rock
-ellipsoids, finds the dominant obstruction edge and geometric path difference
-`δ = d1 + d2 - d0`, then applies Maekawa:
+During interactive setup the renderer builds a BVH once from the same indexed triangles
+it uploads, including the rock IDs used for shading. `occlusionBandGains` tests the
+listener-to-source segment against those triangles and samples the terrain heightfield.
+For a blocked segment, eight bisection steps estimate the height at which the path
+clears the mesh. The dominant obstruction gives an estimated excess path length
+`δ = d1 + d2 - d0`. The Maekawa approximation then gives
 `IL(N) = 10 log10(3 + 20 N)` dB for Fresnel number `N = 2δ/λ`, clamped 0–28 dB. Because
 `λ = c/f`, high bands are attenuated more than low bands. Direct surf emitter bands get
 this frequency-dependent gain instead of a binary occlusion flag.
@@ -166,8 +174,8 @@ this frequency-dependent gain instead of a binary occlusion flag.
    - ground mirror when local terrain is approximately planar, validated at the bounce
      point, with Delany–Bazley ground reflection bands.
 2. **2-bounce reverse ray tracing**: 96 deterministic Fibonacci-sphere rays from the
-   listener, analytic ray–ellipsoid intersection for rock obstacles, terrain/water
-   marching for heightfield hits. At each first and second hit, next-event estimation
+   listener, nearest triangle intersections for rocks, marching for terrain hits and
+   plane intersections for water. At each first and second hit, next-event estimation
    connects to shoreline emitters with visibility checks, reflection-band products,
    air absorption, geometric spreading and HRTF. Taps are merged within 2.5 ms and capped
    at 10 (weakest tap replaced); deterministic across runs.
@@ -223,8 +231,10 @@ contact patch, d50, grain density, moisture, water depth, compaction, pan, rocki
 - **Rock / stone impacts** (`rockiness` 0..1): blends down granular sand components and
   adds a sharp contact click (high-passed noise ~3.2 kHz, τ ~3 ms) plus 3 inharmonic
   modal stone resonances (`f1`, 1.73·f1, 2.61·f1, 11–30 ms decays), scaled by kinetic
-  energy. `interactive.cpp` derives rockiness from terrain slope and intertidal boulder
-  footprints; cadence (cooldown 0.30–0.62 s) and trigger loudness (0.72) are unchanged.
+  energy. At each strike a downward ray picks the topmost rock above terrain. Other
+  strikes use the local substrate material. The material supplies grain diameter,
+  density and hardness class. Tile wetness and bed displacement modify moisture,
+  compaction and splash depth. Cadence and trigger loudness stay unchanged.
 - `FootstepSurface` remains a thin convenience adapter mapping to physical moisture/water
   depth; there are no named-preset DSP branches.
 
@@ -237,13 +247,16 @@ contact patch, d50, grain density, moisture, water depth, compaction, pan, rocki
   master volume. Acoustic scene inputs also receive wave RMS height proxy
   (`AcousticScene::waveRmsHeight`), wind speed, and foam proxy for rough-water reflection
   and underwater bubble extinction.
-- Acoustic scene refresh at ~4 Hz: terrain heightfield callback, rock ellipsoid obstacles,
-  sea level/air temp/humidity, up to 6 shoreline surf emitters found by tide crossing scan
-  (open-water fallback of 3 broad offshore emitters). Because renderer readback is still
-  the forcing proxy in this wave, no GPU readback changes are required; the audio API and
-  `AcousticScene` callback path are unchanged and additive.
-- Footsteps trigger once per landing with physical contact state; cadence/loudness logic
-  untouched.
+- The game thread refreshes the acoustic scene at about 4 Hz. A tide crossing scan
+  locates up to six shoreline emitters. In open water three offshore emitters take over.
+- Each shoreline emitter samples the existing 32×20 GPU shore tile readback using
+  bilinear interpolation. The combined foam and wetness signal, gated by the inundated
+  fraction of each tile, modulates source strength. Distance and occlusion determine
+  how much each source contributes to the stereo bearing of breakers, foam pops and
+  underwater bubbles. The strongest audible tile raises their event rates.
+- Footsteps sample the latest available tiles at the foot position on each landing.
+  Missing or invalid tiles, positions outside the grid and the CPU backend use the
+  sea-state and tide estimates. Audio issues no additional GPU transfers.
 
 ---
 
@@ -255,9 +268,9 @@ contact patch, d50, grain density, moisture, water depth, compaction, pan, rocki
   - spatial surf scene (3-6 emitters, 4-band propagation + FDN + 2-bounce snapshot
     generation at 4 Hz): well under the 5 % budget. All heavy buffers are fixed-size and
     allocation-free in `renderDSP`.
-- Propagation snapshot build runs synchronously on the caller/game thread at 4 Hz (no
-  worker thread needed in this wave); 96 rays × up to 2 bounces, 6 NEE sources, analytic
-  ellipsoid intersections. 250 ms snapshot crossfade hides the update cadence.
+- Each propagation snapshot traces 96 rays with up to two bounces and six emitter
+  visibility tests per bounce. BVH traversal skips entire subtrees on a bounding box
+  miss. The audio engine crossfades snapshots over 250 ms.
 - Memory: delay rings for spatial emitters (~3.1 MB), 4-band reflection ring (~1.0 MB),
   multiband FDN (~0.5 MB), fixed voice pools, total Impl roughly 5–6 MB.
 
@@ -288,6 +301,9 @@ verify:
   bottom impedance reflection, bubble resonance extinction peak, image-source plane,
   synthetic flat-ground direct + ground-bounce tap, terrain-ridge occlusion diffraction,
   water-bounce image tap, underwater snapshot speed/pressure/extinction/RT60;
+- mesh and shore checks cover nearest hits, endpoint exclusion, unobstructed paths,
+  material damping, event direction, tile interpolation, wet gravel, bed change
+  and missing or invalid tile fallback.
 - live engine spatial surf scene smoke: 3 emitters, reflection taps, per-band RT60,
   finite output, peak/RMS bounds.
 
@@ -297,12 +313,13 @@ verify:
 
 ## 9. Honest limitations
 
-- **Solver readback still pending.** Renderer swash audio stats readback is owned by
-  another wave; the audio engine consumes `SwashAudioStats` when valid, else uses the
-  physical forcing proxy. Per-beam/foam-population bubble state from `foamTex` is not yet
-  consumed; underwater bubble triggers use local sea-state/foam approximations.
-- **Rock geometry** is still ellipsoids from `AcousticScene`, not canonical rock mesh/SDF
-  triangles; material callbacks are optional and currently inferred from slope/tide.
+- **Solver resolution.** Each tile covers 8×8 m. Foam and wetness estimate local
+  activity. The solver readback does not provide individual bubble populations,
+  turbulent kinetic energy or water depth under each foot.
+- **Diffraction.** The segment tests use the rendered triangles. The single-edge
+  model approximates paths around multiple rocks and overhangs. Material damping is
+  an estimate from the substrate table. Optional analytic ellipsoids remain available
+  for synthetic scenes and legacy callers.
 - **Propagation thread**: snapshot synthesis is synchronous at 4 Hz (cheap enough);
   no separate worker thread or quality tiers yet.
 - **Linux** remains a silent stub (ALSA-ready structure).

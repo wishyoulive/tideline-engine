@@ -75,14 +75,24 @@ Closures (all coefficients runtime-editable via `Params`):
 - **Turbulent Reynolds stress** — Smagorinsky mixing length, depth-averaged:
   `ν_t = (C_s Δ)² |S| · 4 + 1e-5`, `C_s = swash.turb.cs`, `Δ = cell = 0.25 m`,
   `|S|² = 2(u_x² + v_z²) + (u_z + v_x)²`; applied as explicit diffusion of momentum
-  `∂(hu)/∂t += ∇·(ν_t h ∇u)` (stable: diffusion number `ν_t dt/Δ² << 1`).
+  `∂(hu)/∂t += ∇·(ν_t h ∇u)`. Each face uses the average of its two cell depths,
+  capped at twice the shallower depth to limit shear in nearly dry cells.
 - **TKE** (`bed.a`): `dk/dt = 3 ν_t |S|² + 0.05·breakInt·g|u| + 0.02·g n² |u|³ / h^(1/3) − k·turbDamp`,
   clamped `[0, 8]`; decays exponentially on dry cells.
-- **Infiltration / wetness**: `I_inf = infiltration · saturate(h/0.05) · (1−wetness)`,
-  limited by available water and `(1−wetness)·WET_CAP`; water removed from `h` is added to
-  wetness (`wetness += I_inf·dt / WET_CAP`) exactly. Drainage/evaporation decay wetness
-  exponentially at `drainage + evaporation` [1/s]. Capillary fringe is initialised on CPU
-  (`0.20 m` above the sea level waterline) and then only evolves through the state.
+- **Infiltration and wetness** use a Darcy flux of `infiltration · materialScale · saturate(h/0.05)`.
+  Each step limits the transferred depth to the available water and remaining substrate
+  capacity `(1−wetness)·WET_CAP`. Water leaving the sheet carries its share of
+  horizontal momentum, so infiltration alone leaves velocity unchanged. Substrate
+  saturation decays exponentially at
+  `drainage + evaporation` [1/s]. Setting `swash.infiltration`, `swash.drainage` and
+  `swash.evaporation` all to zero also disables thin-sheet drainage for closed-basin tests.
+- **Rain and drying** affect the canonical surface wetness in `shoreTex.r`. At
+  `weather.precipitation=1`, the water-equivalent flux is 0.008 kg/m²/s (28.8 mm/h).
+  Only the liquid share enters the film. The CPU and GPU integrate
+  `dw/dt = rainFlux / capacity · (1−w) − w / dryTau` exactly over a substep.
+  The effective film capacity is 0.25 kg/m², and `shore.dryTau` defaults to 45 s.
+  Swash, capillary rise and bed moisture set a lower bound on wetness. This model
+  wets the exposed surface without adding a water column or simulating rain runoff.
 - **Breaking / foam**: Froude `Fr = |u|/√(g h)`; breaking indicator
   `breakInt = saturate(smoothstep(0.75,1.55,Fr)·saturate(|u|/1.2) + 0.25·max(0,−∇·u))`.
   Suspended foam `F` is advected conservatively (upwind with the HLLC mass flux), diffused
@@ -144,7 +154,28 @@ to be zero on the open beach. With wave forcing off and infiltration/drainage/ev
 closed-basin conservation is exact to round-off (`drift_pct ≈ 0`). Perfectly dry initial states
 stay quiescent (no spurious velocity).
 
-## Validation status (22 Dec 2026, RTX 2050)
+## Reproducing the conservation tests
+
+Run `python tests/run_swash_tests.py --skip-build --only T3,T5,T6` after building.
+The spectral ocean and open boundary now use `wind.speed` and `ocean.swell`.
+Disable both for calm water. The legacy inflow amplitude controls in the historical
+runs below no longer suppress the spectrum.
+
+| Scenario | Initialization and runtime settings |
+|---|---|
+| Calm water | `--sim-init beach --exec "set wind.speed 0; set ocean.swell 0; set swash.infiltration 0; set swash.evaporation 0; set swash.drainage 0"` |
+| Standing basin | Same settings with `--sim-init bowl` |
+| Channel | `--sim-init channel --exec "set wind.speed 0; set ocean.swell 0; set swash.inflow.mean 0.55"` |
+
+A channel can form narrow jets beside boulders. The tests check the raw peak speed
+from the floating-point state against a 5 m/s limit and separately require a
+representative high flow speed of 0.3–3 m/s. For the latter, they use the 99.9th
+percentile among cells with nonzero encoded depth, computed from the 8-bit speed
+dump at 5/255 m/s resolution. Halving the timestep must change this percentile
+by less than 2% and relative volume drift by less than 0.5%. Increasing Manning
+friction must reduce both peak and percentile speeds by more than 25%.
+
+## Historical measurements (22 Dec 2026, RTX 2050)
 
 Commands (headless, `--sim-init` + `--exec` as needed):
 
