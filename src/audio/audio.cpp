@@ -139,7 +139,13 @@ struct MinnaertVoice {
     float env = 0.0f, decay = 0.0f, amp = 0.0f;
     float panL = 0.707f, panR = 0.707f;
 
-    void trigger(float sr, float freq, float tau, float amp_, float pan, float riseHzPerSec) {
+    uint32_t wait = 0;
+    int lagL = 0, lagR = 0, head = 0;
+    float history[32]{};
+    bool measured = false;
+
+    void trigger(float sr, float freq, float tau, float amp_, float pan, float riseHzPerSec,
+                 const acoustics::BubbleArrival* path) {
         active = true;
         phase = 0.0f;
         inc = kTwoPi * std::max(freq, 20.0f) / sr;
@@ -148,23 +154,35 @@ struct MinnaertVoice {
         decay = std::exp(-1.0f / (std::max(tau, 0.0005f) * sr));
         amp = amp_;
         float ang = (clampf(pan, -1.0f, 1.0f) + 1.0f) * (kPi * 0.25f);
-        panL = std::cos(ang);
-        panR = std::sin(ang);
+        panL = path ? path->gainL : std::cos(ang);
+        panR = path ? path->gainR : std::sin(ang);
+        measured = path!=nullptr;
+        const int l = path ? int(path->delayL*sr+0.5f) : 0;
+        const int r = path ? int(path->delayR*sr+0.5f) : 0;
+        wait = std::min(l,r);
+        lagL = std::clamp(l-r,0,31);
+        lagR = std::clamp(r-l,0,31);
+        head = 0;
+        std::memset(history,0,sizeof(history));
     }
-    inline float process() {
-        if (!active) return 0.0f;
+    inline void render(float& left, float& right) {
+        if (wait) { --wait; return; }
         float s = std::sin(phase) * env * amp;
         phase += inc;
         inc += incAdd;
         if (phase > kTwoPi) phase -= kTwoPi;
         env *= decay;
         if (env < 0.0006f) active = false;
-        return s;
+        history[head] = s;
+        left += history[(head+32-lagL)&31]*panL;
+        right += history[(head+32-lagR)&31]*panR;
+        head = (head+1)&31;
     }
 };
 
 // Noise-based air foam pop / rain drop burst (no tonal sine in air).
 struct NoisePop {
+    int emitter = -1;
     bool active = false;
     Rng rng;
     float env = 0.0f, decay = 0.999f, t = 0.0f, attack = 0.0006f, dur = 0.03f;
@@ -204,6 +222,7 @@ struct NoisePop {
 // Discrete breaking wave / wave-set voice: short attack body sweep + whitewater hiss
 // and granular foam crackle. Gives the surf distinct wave sets instead of a static LFO.
 struct BreakerVoice {
+    int emitter = -1;
     bool active = false;
     Rng rng;
     float t = 0.0f, dur = 1.4f, attack = 0.11f, amp = 0.15f;
@@ -470,7 +489,7 @@ struct AudioEngine::Impl {
     Rng rngUwL, rngUwR;
     Rng rngBreaker;
     Rng rngPop;
-    Rng rngUwBubble;
+    Rng rngUwBubble, rngLocal;
     Rng srcRng[kMaxSurfSrc];
 
     float windS = 4.0f, windDirS = 0.0f, windDirC = 1.0f;
@@ -531,7 +550,7 @@ struct AudioEngine::Impl {
     Svf sendSplit[3];
 
     // ---- generators
-    static constexpr int kFoamPops = 8;
+    static constexpr int kFoamPops = 16;
     static constexpr int kRainPops = 8;
     static constexpr int kBreakers = 6;
     static constexpr int kUwBubbles = 16;
@@ -545,6 +564,7 @@ struct AudioEngine::Impl {
 
     // ---- spatial surf emitters (decorrelated per-source synthesis + band delay rings)
     Svf srcSplit[kMaxSurfSrc][3];
+    OnePole srcTransient[kMaxSurfSrc];
     float surfRing[kMaxSurfSrc][kBands][kSurfRingLen];
     int surfRingPos = 0;
 
@@ -552,16 +572,24 @@ struct AudioEngine::Impl {
     float dcXL = 0.0f, dcYL = 0.0f, dcXR = 0.0f, dcYR = 0.0f;
 
     // ---- spatial acoustic engine state (owned by audio thread)
-    acoustics::PropSnapshot acSlot[2];
-    std::atomic<int> acActive{0};
+    // SPSC triple buffer. A producer can publish repeatedly while the audio
+    // thread is reading its own slot. Only the middle slot changes ownership
+    // at an exchange, and its dirty bit survives any number of updates.
+    static constexpr int dirty = 4;
+    acoustics::PropSnapshot acSlot[3];
+    std::atomic<int> acMiddle{1};
+    int acWrite = 0, acRead = 2;
+    std::atomic<int> reportedTaps{0}, reportedSurf{0};
+    std::atomic<bool> reportedUnderwater{false};
+    std::atomic<float> reportedRt[kBands]{}, reportedMeanRt{0.45f};
     acoustics::PropSnapshot acCur;
     acoustics::PropSnapshot acPrev;
-    int acSeenSlot = 0;
     bool acFading = false;
     float acWeight = 1.0f;
     float acFadeInc = 1.0f;
     float spatialMix = 0.0f;
-    float dolOffset[kMaxSurfSrc]{};
+    float dolOffset[kMaxSurfSrc]{}, previousOffset[kMaxSurfSrc]{};
+    float previousRatio[kMaxSurfSrc]{}, decorrelation[kMaxSurfSrc]{};
     float srcDopplerRatio[kMaxSurfSrc]{};
 
     // send + reflection delay rings, per-band
@@ -581,10 +609,10 @@ struct AudioEngine::Impl {
     void initDsp(uint32_t sampleRate, uint32_t seed);
     void controlUpdate();
     void spawnFootstep(const Event& e);
-    void spawnFoamPop(float ampScale, float pan);
+    void spawnFoamPop(float ampScale, float pan, int emitter=-1);
     void spawnRainDrop(float ampScale);
-    void spawnBreaker(float strength, float pan);
-    void spawnUwBubble(float depth, const acoustics::PropSurf* source = nullptr);
+    void spawnBreaker(float strength, float pan, int emitter=-1, float gain=1);
+    void spawnUwBubble(float depth, const acoustics::BubbleArrival* source = nullptr);
     void consumeEvents();
     void loadParams(AudioParams& out) const;
     void renderDSP(float* out, uint32_t frames);
@@ -614,6 +642,7 @@ void AudioEngine::Impl::initDsp(uint32_t sampleRate, uint32_t seed) {
     rngBreaker = Rng(seed ^ 0xD3A2646Cu);
     rngPop = Rng(seed ^ 0xFD7046C5u);
     rngUwBubble = Rng(seed ^ 0xB55A4F09u);
+    rngLocal = Rng(seed ^ 0x24A17CB1u);
     for (int i = 0; i < kMaxSurfSrc; ++i)
         srcRng[i] = Rng(seed ^ (0x9E3779B9u * (uint32_t)(i + 1)));
 
@@ -640,7 +669,7 @@ void AudioEngine::Impl::initDsp(uint32_t sampleRate, uint32_t seed) {
     ctrlCoeffWet = 1.0f - std::exp(-ctrlDt / 0.22f);
     ctrlCoeffRt = 1.0f - std::exp(-ctrlDt / 0.30f);
     ctrlCoeffSpatial = 1.0f - std::exp(-ctrlDt / 0.18f);
-    acFadeInc = 1.0f / (0.25f * (float)sr);
+    acFadeInc = 1.0f / (0.085f * (float)sr);
 
     auto onePoleA = [&](float fc) {
         return 1.0f - std::exp(-kTwoPi * fc / (float)sr);
@@ -707,12 +736,12 @@ void AudioEngine::Impl::initDsp(uint32_t sampleRate, uint32_t seed) {
             float fc = (j == 0) ? 450.0f : (j == 1 ? 1300.0f : 3800.0f);
             sendSplit[j].set(fc, 0.707f, (float)sr);
         }
-        acActive.store(0, std::memory_order_relaxed);
-        acSlot[0] = acoustics::PropSnapshot{};
-        acSlot[1] = acoustics::PropSnapshot{};
+        acMiddle.store(1,std::memory_order_relaxed);
+        acWrite = 0;
+        acRead = 2;
+        for (auto& band : reportedRt) band.store(0.45f,std::memory_order_relaxed);
         acCur = acoustics::PropSnapshot{};
         acPrev = acoustics::PropSnapshot{};
-        acSeenSlot = 0;
         acFading = false;
         acWeight = 1.0f;
         spatialMix = 0.0f;
@@ -768,7 +797,7 @@ void AudioEngine::Impl::loadParams(AudioParams& out) const {
     out.rainIntensity   = pRainIntensity.load(std::memory_order_relaxed);
 }
 
-void AudioEngine::Impl::spawnFoamPop(float ampScale, float pan) {
+void AudioEngine::Impl::spawnFoamPop(float ampScale, float pan, int emitter) {
     for (auto& p : foamPops) {
         if (p.active) continue;
         float fc = 1300.0f + 3300.0f * rngPop.nextFloat();
@@ -776,6 +805,7 @@ void AudioEngine::Impl::spawnFoamPop(float ampScale, float pan) {
         float tau = 0.006f + 0.014f * rngPop.nextFloat();
         float amp = (0.05f + 0.09f * rngPop.nextFloat()) * ampScale;
         float pn = clampf(pan + 0.35f * rngPop.nextBipolar(), -1.0f, 1.0f);
+        p.emitter = emitter;
         p.trigger((float)sr, fc, q, tau, amp, pn, rngPop.nextU32());
         return;
     }
@@ -794,31 +824,37 @@ void AudioEngine::Impl::spawnRainDrop(float ampScale) {
     }
 }
 
-void AudioEngine::Impl::spawnBreaker(float strength, float pan) {
+void AudioEngine::Impl::spawnBreaker(float strength, float pan, int emitter, float gain) {
+    if (gain<=0) return;
     for (auto& b : breakers) {
         if (b.active) continue;
         float st = clampf(strength, 0.1f, 2.0f);
         float dur = 0.55f + 0.55f * st + 0.35f * rngBreaker.nextFloat();
         float amp = (0.055f + 0.055f * st) * (0.75f + 0.35f * rngBreaker.nextFloat());
         float pn = clampf(pan + 0.45f * rngBreaker.nextBipolar(), -1.0f, 1.0f);
-        b.trigger((float)sr, amp, pn, dur, st, rngBreaker.nextU32());
+        b.emitter = emitter;
+        b.trigger((float)sr, gain*amp, pn, dur, st, rngBreaker.nextU32());
         // a burst of air-foam pops accompanies the breaking crest
         int np = 1 + (int)(rngBreaker.nextFloat() * 2.0f * saturate01(st));
-        for (int i = 0; i < np; ++i) spawnFoamPop(0.7f + 0.8f * st, pn);
+        for (int i = 0; i < np; ++i) spawnFoamPop(gain*(0.7f + 0.8f * st), pn, emitter);
         return;
     }
 }
 
-void AudioEngine::Impl::spawnUwBubble(float depth, const acoustics::PropSurf* source) {
+void AudioEngine::Impl::spawnUwBubble(float depth, const acoustics::BubbleArrival* source) {
     // Sample bubble radius from the dN/da ~ a^-3.5 size distribution.
-    float aMin = 5.0e-4f, aMax = 5.0e-3f;
     float u = rngUwBubble.nextFloat();
-    float cMin = std::pow(aMin, -2.5f);
-    float cMax = std::pow(aMax, -2.5f);
-    float val = cMin - u * (cMin - cMax);
-    float radius = std::pow(std::max(val, 1.0f), -0.4f);
-    radius = clampf(radius, aMin, aMax);
-    if (source) radius = source->bubbleRadiusM * (0.85f+0.30f*u);
+    float radius;
+    if (source) {
+        radius = source->radiusM*(0.85f+0.30f*u);
+        depth = source->depthM;
+    } else {
+        float aMin = 5.0e-4f, aMax = 5.0e-3f;
+        float cMin = std::pow(aMin, -2.5f);
+        float cMax = std::pow(aMax, -2.5f);
+        float val = cMin - u * (cMin - cMax);
+        radius = clampf(std::pow(std::max(val, 1.0f), -0.4f),aMin,aMax);
+    }
     float f0 = acoustics::minnaertFreq(radius, depth);
     if (f0>0.45f*sr) return; // unresolved resonances must not alias into the audible band
     float tau = acoustics::minnaertDecayTau(radius, depth);
@@ -826,12 +862,11 @@ void AudioEngine::Impl::spawnUwBubble(float depth, const acoustics::PropSurf* so
     float amp = (0.030f + 0.035f * rngUwBubble.nextFloat()) *
                 (0.55f + 0.75f * sizeScale) * (0.55f + 0.45f * saturate01(foamS));
     float pan = rngUwBubble.nextBipolar() * 0.8f;
-    if (source) { pan = source->dirRight; amp *= source->eventGain; }
-    else pan += acCur.eventActivity * (acCur.eventPan - pan);
+    if (!source) pan += acCur.eventActivity * (acCur.eventPan - pan);
     float rise = f0 * (0.010f + 0.020f * rngUwBubble.nextFloat());
     for (auto& b : uwBubbles) {
         if (b.active) continue;
-        b.trigger((float)sr, f0, tau, amp, pan, rise);
+        b.trigger((float)sr, f0, tau, amp, pan, rise, source);
         return;
     }
 }
@@ -841,14 +876,26 @@ void AudioEngine::Impl::controlUpdate() {
 
     // ---- acoustic snapshot intake + smooth propagation parameter targets
     {
-        int idx = acActive.load(std::memory_order_acquire);
-        if (idx != acSeenSlot) {
+        // Finish the current blend before taking the newest available scene.
+        // Keep the old fractional delay and drift alive for the entire fade.
+        if (!acFading && (acMiddle.load(std::memory_order_acquire)&dirty)) {
+            acRead = acMiddle.exchange(acRead,std::memory_order_acq_rel)&~dirty;
             acPrev = acCur;
-            acCur = acSlot[idx & 1];
-            acSeenSlot = idx;
-            acWeight = 0.0f;
+            acCur = acSlot[acRead];
+            acWeight = 0;
             acFading = true;
-            for (int s = 0; s < kMaxSurfSrc; ++s) dolOffset[s] = 0.0f;
+            for (int s=0; s<kMaxSurfSrc; ++s) {
+                previousOffset[s] = dolOffset[s];
+                previousRatio[s] = srcDopplerRatio[s];
+                // Equal-power for decorrelated delay taps. Coincident taps
+                // share a waveform and require unit-sum gains instead.
+                const auto& oldSrc = acPrev.surf[s];
+                const auto& newSrc = acCur.surf[s];
+                const float drift = 2*dolOffset[s];
+                const float delta = oldSrc.delayL+oldSrc.delayR-newSrc.delayL-newSrc.delayR;
+                decorrelation[s] = saturate01(std::abs(delta*srd+drift)/(0.008f*srd));
+                dolOffset[s] = 0;
+            }
         }
         float wC = acFading ? acWeight : 1.0f;
         float wP = acFading ? (1.0f - acWeight) : 0.0f;
@@ -913,12 +960,17 @@ void AudioEngine::Impl::controlUpdate() {
     // --- discrete breakers (wave-set crests + secondary breaking)
     // Let active nearby swash pull transients toward the audible breaker.
     // With no tile coverage these reduce to the original open-ocean generators.
-    float activity = acCur.eventActivity;
-    auto eventPan = [&](float pan) { return pan + activity*(acCur.eventPan-pan); };
+    const float blend = acFading ? acWeight : 1.0f;
+    const float offshore = blend*acCur.offshoreMix+(1-blend)*acPrev.offshoreMix;
+    const float activity = blend*acCur.eventActivity+(1-blend)*acPrev.eventActivity;
+    auto eventPan = [&](float pan) {
+        return pan*(1-activity) + blend*acCur.eventActivity*acCur.eventPan
+                               + (1-blend)*acPrev.eventActivity*acPrev.eventPan;
+    };
     float windPan = clampf(windDirS, -1.0f, 1.0f);
     if (newWave && waveE > 0.08f) {
         float bs = 0.55f + 0.85f * std::min(waveE, 1.8f) + 0.25f * swellAmp;
-        spawnBreaker(bs, eventPan(clampf(windPan * 0.5f + 0.35f * rng.nextBipolar(), -0.9f, 0.9f)));
+        spawnBreaker(bs, eventPan(clampf(windPan * 0.5f + 0.35f * rng.nextBipolar(), -0.9f, 0.9f)), -1, std::sqrt(offshore));
     }
     breakerTimer -= 32.0f;
     if (breakerTimer <= 0.0f) {
@@ -926,7 +978,7 @@ void AudioEngine::Impl::controlUpdate() {
         breakerTimer = srd / std::max(0.02f, rate) * (0.55f + 0.9f * rng.nextFloat());
         if (waveE > 0.10f) {
             float bs = 0.35f + 0.55f * std::min(waveE, 1.8f) + 0.15f * rng.nextFloat();
-            spawnBreaker(bs, eventPan(clampf(windPan * 0.4f + 0.6f * rng.nextBipolar(), -0.9f, 0.9f)));
+            spawnBreaker(bs, eventPan(clampf(windPan * 0.4f + 0.6f * rng.nextBipolar(), -0.9f, 0.9f)), -1, std::sqrt(offshore));
         }
     }
 
@@ -951,8 +1003,8 @@ void AudioEngine::Impl::controlUpdate() {
         fizzTarget = 0.25f + 0.75f * rng.nextFloat();
     }
     fizzGrain += cFizz * (fizzTarget - fizzGrain);
-    foamPopTimer -= 32.0f;
-    if (foamPopTimer <= 0.0f && !acCur.measuredWater) {
+    foamPopTimer -= 32.0f*offshore;
+    if (foamPopTimer <= 0.0f && offshore>0) {
         float popRate = 1.5f + 12.0f*activity + 14.0f * std::min(foam, 1.5f) + 3.0f * std::min(waveE, 2.0f) + 2.0f * std::min(flow, 4.0f);
         foamPopTimer = srd / std::max(0.3f, popRate) * (0.55f + 0.9f * rng.nextFloat());
         if (foam > 0.015f || waveE > 0.25f || activity > 0.15f) {
@@ -981,24 +1033,31 @@ void AudioEngine::Impl::controlUpdate() {
         srcMod[i] += cGust * (srcModTarget[i] - srcMod[i]);
     }
 
-    // A fixed voice pool bounds work at storm concentrations. Each emitter
-    // keeps its own bearing, radius and rates even for opposing wave fronts.
-    if (acCur.measuredWater) {
-        for (int i=0; i<acCur.surfCount; ++i) {
-            const auto& source = acCur.surf[i];
+    // Measured pops and breakers enter the same delay lines as the local
+    // surf bed. Smooth the two sets of event rates across listener updates.
+    auto emit = [&](const acoustics::PropSnapshot& scene, float weight) {
+        if (weight<=0) return;
+        for (int i=0; i<scene.surfCount; ++i) {
+            const auto& source = scene.surf[i];
             if (source.eventGain<=0) continue;
-            if (source.popRateHz>0 && rngPop.nextFloat()<source.popRateHz*ctrlDt)
-                spawnFoamPop(source.eventGain,source.dirRight);
-            if (uw>0.02f && source.bubbleRateHz>0 && rngUwBubble.nextFloat()<uw*source.bubbleRateHz*ctrlDt)
-                spawnUwBubble(depth,&source);
+            if (rngLocal.nextFloat()<source.popRateHz*ctrlDt*weight)
+                spawnFoamPop(1,0,i);
+            if (rngLocal.nextFloat()<source.breakerRateHz*ctrlDt*weight)
+                spawnBreaker(source.breakerStrength,0,i);
         }
-    } else if (uw > 0.02f) {
-        float rate = uw * (1.2f + 5.0f*activity + 0.30f * std::min(depth, 20.0f) +
-                           3.0f * std::min(foam, 2.0f) + 0.5f * std::min(flow, 4.0f));
-        // Poisson probability per control block
-        if (rngUwBubble.nextFloat() < rate * ctrlDt) {
-            spawnUwBubble(depth);
-        }
+        if (uw<=0.02f || !scene.plumeCount) return;
+        const auto* p = scene.plumes;
+        const float draw = rngLocal.nextFloat()/(uw*ctrlDt*weight);
+        if (draw>=p[scene.plumeCount-1].cumulativeHz) return;
+        while (draw>=p->cumulativeHz) ++p;
+        spawnUwBubble(depth,p);
+    };
+    emit(acCur,blend);
+    if (acFading) emit(acPrev,1-blend);
+    if (uw>0.02f && offshore>0) {
+        float rate = offshore*uw*(1.2f + 5.0f*activity + 0.30f*std::min(depth,20.0f) +
+                                 3.0f*std::min(foam,2.0f) + 0.5f*std::min(flow,4.0f));
+        if (rngUwBubble.nextFloat()<rate*ctrlDt) spawnUwBubble(depth);
     }
 
     // --- filter coefficient updates
@@ -1248,6 +1307,8 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
         const float wCur = acFading ? acWeight : 1.0f;
         const float wPrev = acFading ? (1.0f - acWeight) : 0.0f;
 
+        const float fadeBoost = acFading ? 1/std::sqrt(wCur*wCur+wPrev*wPrev)-1 : 0;
+
         // ---- layered ambient surf beds (separate decorrelated noise buses)
         float nRumL = rngRumL.nextBipolar();
         float nRumR = rngRumR.nextBipolar();
@@ -1273,9 +1334,19 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
 
         // ---- discrete breaker voices
         float breakerL = 0.0f, breakerR = 0.0f;
+        float localEvents[kMaxSurfSrc]{};
+        auto emitLocal = [&](auto& voice) {
+            float left = 0, right = 0;
+            voice.render(fsr,left,right);
+            localEvents[voice.emitter] += 0.70710678f*(left+right);
+        };
         for (auto& b : breakers) {
-            if (b.active) b.render(fsr, breakerL, breakerR);
+            if (!b.active) continue;
+            if (b.emitter>=0) emitLocal(b);
+            else b.render(fsr,breakerL,breakerR);
         }
+        for (auto& p : foamPops)
+            if (p.active && p.emitter>=0) emitLocal(p);
         ambSurfL += breakerL;
         ambSurfR += breakerR;
 
@@ -1294,9 +1365,11 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
                 srcSplit[ss][2].tick(hp2, lp3, bp3, hp3);
                 float mod = srcMod[ss];
                 surfRing[ss][0][surfRingPos] = lp1 * srcAmps[0] * mod;
-                surfRing[ss][1][surfRingPos] = lp2 * srcAmps[1] * mod;
-                surfRing[ss][2][surfRingPos] = lp3 * srcAmps[2] * mod;
-                surfRing[ss][3][surfRingPos] = hp3 * srcAmps[3] * mod;
+                float body = srcTransient[ss].lp(localEvents[ss],aH);
+                if (std::abs(body)<1e-20f) srcTransient[ss].reset();
+                surfRing[ss][1][surfRingPos] = lp2*srcAmps[1]*mod + body;
+                surfRing[ss][2][surfRingPos] = lp3*srcAmps[2]*mod;
+                surfRing[ss][3][surfRingPos] = hp3*srcAmps[3]*mod + (localEvents[ss]-body);
             }
 
             for (int ss = maxSurf; ss < kMaxSurfSrc; ++ss)
@@ -1310,8 +1383,10 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
                 int ns = std::min(sn.surfCount, maxSurf);
                 for (int s = 0; s < ns; ++s) {
                     const acoustics::PropSurf& ps = sn.surf[s];
-                    float dl = clampf(ps.delayL, 0.0f, maxRingSec) * fsr + dolOffset[s];
-                    float dr = clampf(ps.delayR, 0.0f, maxRingSec) * fsr + dolOffset[s];
+                    const float drift = si==0 ? dolOffset[s] : previousOffset[s];
+                    const float mix = wgt*(1+decorrelation[s]*fadeBoost);
+                    float dl = clampf(ps.delayL, 0.0f, maxRingSec) * fsr + drift;
+                    float dr = clampf(ps.delayR, 0.0f, maxRingSec) * fsr + drift;
                     dl = clampf(dl, 1.0f, (float)(kSurfRingLen - 2));
                     dr = clampf(dr, 1.0f, (float)(kSurfRingLen - 2));
                     int il = (int)dl; float fl = dl - (float)il;
@@ -1323,8 +1398,8 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
                     for (int b = 0; b < kBands; ++b) {
                         float vl = surfRing[s][b][p0l] * (1.0f - fl) + surfRing[s][b][p1l] * fl;
                         float vr = surfRing[s][b][p0r] * (1.0f - fr) + surfRing[s][b][p1r] * fr;
-                        spatialL += vl * ps.gain[0][b] * wgt;
-                        spatialR += vr * ps.gain[1][b] * wgt;
+                        spatialL += vl * ps.gain[0][b] * mix;
+                        spatialR += vr * ps.gain[1][b] * mix;
                     }
                 }
             }
@@ -1338,6 +1413,8 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
         for (int s = 0; s < maxSurf; ++s) {
             dolOffset[s] = clampf(dolOffset[s] - (srcDopplerRatio[s] - 1.0f),
                                   -fsr * 0.02f, fsr * 0.02f);
+            if (acFading)
+                previousOffset[s] = clampf(previousOffset[s]-(previousRatio[s]-1),-fsr*0.02f,fsr*0.02f);
         }
         surfRingPos++; if (surfRingPos >= kSurfRingLen) surfRingPos = 0;
 
@@ -1389,17 +1466,16 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
         float fizzL = fizzHpL * ampFoam * (0.55f + 0.65f * fizzGrain);
         float fizzR = fizzHpR * ampFoam * (0.55f + 0.65f * fizzGrain);
         for (auto& p : foamPops) {
-            if (p.active) p.render(fsr, fizzL, fizzR);
+            if (p.active && p.emitter<0) p.render(fsr, fizzL, fizzR);
         }
 
-        // ---- underwater Minnaert bubble chorus (later filtered in the water bus)
-        float uwBubbleL = 0.0f, uwBubbleR = 0.0f;
-        if (uwS > 0.01f) {
-            for (auto& b : uwBubbles) {
-                if (!b.active) continue;
-                float sv = b.process();
-                if (sv != 0.0f) { uwBubbleL += sv * b.panL; uwBubbleR += sv * b.panR; }
-            }
+        // Measured resonances have already traversed their plume. The
+        // broad offshore chorus uses the old diffuse low-pass path.
+        float uwBubbleL = 0, uwBubbleR = 0, plumeL = 0, plumeR = 0;
+        for (auto& b : uwBubbles) {
+            if (!b.active) continue;
+            if (b.measured) b.render(plumeL,plumeR);
+            else b.render(uwBubbleL,uwBubbleR);
         }
 
         // ---- footsteps / rock impacts
@@ -1520,8 +1596,8 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
         float bubFiltR = uwBubbleLpR.lp(uwBubbleR, aUB);
 
         float uw = clampf(uwS, 0.0f, 1.0f);
-        float uwOutL = uwLpL * 1.35f + uwRumL * ampUwRumble * 0.85f + bubFiltL * 0.85f;
-        float uwOutR = uwLpR * 1.35f + uwRumR * ampUwRumble * 0.85f + bubFiltR * 0.85f;
+        float uwOutL = uwLpL * 1.35f + uwRumL * ampUwRumble * 0.85f + bubFiltL * 0.85f + plumeL;
+        float uwOutR = uwLpR * 1.35f + uwRumR * ampUwRumble * 0.85f + bubFiltR * 0.85f + plumeR;
         float mixL = dryL * (1.0f - uw) + uwOutL * uw;
         float mixR = dryR * (1.0f - uw) + uwOutR * uw;
 
@@ -1826,22 +1902,21 @@ void AudioEngine::renderOffline(float* interleavedStereo, uint32_t frames) noexc
 }
 
 int AudioEngine::acousticTapCount() const noexcept {
-    return impl_ ? impl_->acSlot[impl_->acActive.load(std::memory_order_acquire)].tapCount : 0;
+    return impl_ ? impl_->reportedTaps.load(std::memory_order_relaxed) : 0;
 }
 int AudioEngine::acousticSurfCount() const noexcept {
-    return impl_ ? impl_->acSlot[impl_->acActive.load(std::memory_order_acquire)].surfCount : 0;
+    return impl_ ? impl_->reportedSurf.load(std::memory_order_relaxed) : 0;
 }
 float AudioEngine::acousticRt60() const noexcept {
     if (!impl_) return 0.0f;
-    const auto& sn = impl_->acSlot[impl_->acActive.load(std::memory_order_acquire)];
-    return 0.25f * (sn.rt60Bands[0] + sn.rt60Bands[1] + sn.rt60Bands[2] + sn.rt60Bands[3]);
+    return impl_->reportedMeanRt.load(std::memory_order_relaxed);
 }
 float AudioEngine::acousticRt60Band(int band) const noexcept {
     if (!impl_ || band < 0 || band >= acoustics::kBands) return 0.0f;
-    return impl_->acSlot[impl_->acActive.load(std::memory_order_acquire)].rt60Bands[band];
+    return impl_->reportedRt[band].load(std::memory_order_relaxed);
 }
 bool AudioEngine::acousticUnderwater() const noexcept {
-    return impl_ && impl_->acSlot[impl_->acActive.load(std::memory_order_acquire)].underwater;
+    return impl_ && impl_->reportedUnderwater.load(std::memory_order_relaxed);
 }
 bool AudioEngine::isRunning() const noexcept {
     return impl_ && impl_->running.load(std::memory_order_acquire);
@@ -1870,12 +1945,19 @@ const char* AudioEngine::statusMessage() const noexcept {
 // ------------------------------------------------------------------ spatial acoustics
 void AudioEngine::updateAcousticScene(const AcousticScene& scene, const float listenerPos[3], float yawRad) noexcept {
     if (!impl_) return;
-    acoustics::PropSnapshot snap;
-    acoustics::buildPropagationSnapshot(scene, listenerPos, yawRad, snap);
-    int cur = impl_->acActive.load(std::memory_order_relaxed);
-    int writeSlot = 1 - cur;
-    impl_->acSlot[writeSlot] = snap;
-    impl_->acActive.store(writeSlot, std::memory_order_release);
+    auto& snap = impl_->acSlot[impl_->acWrite];
+    if (!acoustics::buildPropagationSnapshot(scene,listenerPos,yawRad,snap)) return;
+    impl_->reportedTaps.store(snap.tapCount,std::memory_order_relaxed);
+    impl_->reportedSurf.store(snap.surfCount,std::memory_order_relaxed);
+    impl_->reportedUnderwater.store(snap.underwater,std::memory_order_relaxed);
+    float total = 0;
+    for (int b=0; b<kBands; ++b) {
+        total += snap.rt60Bands[b];
+        impl_->reportedRt[b].store(snap.rt60Bands[b],std::memory_order_relaxed);
+    }
+    impl_->reportedMeanRt.store(total/kBands,std::memory_order_relaxed);
+    impl_->acWrite = impl_->acMiddle.exchange(impl_->acWrite|Impl::dirty,
+                                             std::memory_order_acq_rel)&~Impl::dirty;
 }
 
 } // namespace tl

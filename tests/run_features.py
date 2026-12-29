@@ -37,6 +37,7 @@ CASES = {
     "impulse_tiles": ["tests/impulse_tiles.cpp"],
     "planet": ["tests/planet_stream.cpp", *WORLD],
     "surf": ["tests/surf_sound.cpp", *AUDIO],
+    "audio_plumes": ["tests/audio_plumes.cpp", *AUDIO],
     "ecology": ["tests/ecology.cpp", *PLANTS],
     "orbit": ["tests/orbit.cpp", "src/physics/engine/orbit.cpp", "src/physics/engine/planet.cpp",
               "src/sim/mission.cpp", "src/core/params.cpp"],

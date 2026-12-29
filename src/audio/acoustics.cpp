@@ -7,6 +7,43 @@
 #include <cstring>
 
 namespace tl {
+// Keep the near emitters at their physical locations. First retire the
+// outer three, then admit the three offshore directions in the free slots.
+// Normalise squared weights to undo changes in the propagator's 1/sqrt(N).
+void blendOffshoreSurf(AcousticScene& scene, float x, float z, float yawRad,
+                       float strength) noexcept {
+    int count = std::clamp(scene.surfSourceCount,0,acoustics::kMaxSurfSrc);
+    const float range = count ? std::hypot(scene.surfSources[0].x-x,scene.surfSources[0].z-z) : 80;
+    const float outer = surfWaterEdgeWeight((48-range)/16);
+    const float ocean = surfWaterEdgeWeight((range-48)/24);
+    if (outer == 0) count = std::min(3,count);
+    if (ocean == 1) count = 0;
+    float power = 0;
+    for (int i=0; i<count; ++i) {
+        auto& s = scene.surfSources[i];
+        const float weight = i<3 ? 1-ocean : outer;
+        if (s.activity>=0)
+            s.strength *= 1 + s.water.weight()*(0.5f*s.activity-0.2f);
+        s.strength *= weight;
+        power += weight*weight;
+    }
+    if (ocean>0) {
+        for (float angle : {-0.9f,0.0f,0.9f}) {
+            SurfSource s;
+            s.x = x+42*std::sin(yawRad+angle);
+            s.y = scene.seaLevel;
+            s.z = z-42*std::cos(yawRad+angle);
+            if (scene.waterAt) s.water = scene.waterAt(scene.waterUser,s.x,s.z);
+            s.strength = strength*ocean;
+            power += ocean*ocean;
+            scene.surfSources[count++] = s;
+        }
+    }
+    const float correction = std::sqrt(float(count)/std::max(1e-9f,power));
+    for (int i=0; i<count; ++i) scene.surfSources[i].strength *= correction;
+    scene.surfSourceCount = count;
+}
+
 namespace acoustics {
 namespace {
 
@@ -222,15 +259,18 @@ float underwaterSurfaceReflection() { return -1.0f; }
 
 float bubbleExtinctionNpPerM(float freqHz, float radiusM, float numberDensityPerM3,
                              float depthM, float cWater) {
-    float a = std::max(radiusM, 1e-6f);
-    float f = std::max(freqHz, 1.0f);
-    float f0 = minnaertFreq(a, depthM);
-    float q = minnaertQ(a, cWater);
-    float delta = 1.0f / std::max(q, 0.1f);
-    float r = f / std::max(f0, 1.0f);
-    float denom = (1.0f - r * r) * (1.0f - r * r) + (delta * r) * (delta * r);
-    float sigma = 4.0f * kPi * a * a * delta / std::max(denom, 1e-8f);
-    return std::max(0.0f, sigma * std::max(numberDensityPerM3, 0.0f));
+    // Single-size limit of bubblyMediumProperties in physics/engine/acoustics.cpp.
+    // k² = (omega/c)² + 4 pi N a r²/(1-r²-i r/Q), r=f/f0.
+    // Return Im(k), an amplitude loss per metre. Avoid cancellation off resonance.
+    if (!(radiusM>0 && freqHz>0 && numberDensityPerM3>0 && cWater>0)) return 0;
+    const double r = double(freqHz)/minnaertFreq(radiusM,depthM);
+    const double re = 1-r*r;
+    const double im = r/minnaertQ(radiusM,cWater);
+    const double scale = 4.0*kPi*radiusM*numberDensityPerM3*r*r/(re*re+im*im);
+    const double k = double(kTwoPi)*freqHz/cWater;
+    const double x = k*k+scale*re, y = scale*im;
+    const double mag = std::hypot(x,y);
+    return float(x>=0 ? y/std::sqrt(2*(mag+x)) : std::sqrt(0.5*(mag-x)));
 }
 
 // ------------------------------------------------------------------ image source
@@ -568,12 +608,15 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
                               float yawRad, PropSnapshot& out) {
     out = PropSnapshot{};
     const float lx = listenerPos[0], ly = listenerPos[1], lz = listenerPos[2];
+    if (!std::isfinite(lx+ly+lz+yawRad+scene.seaLevel+scene.airTempC+scene.humidity+scene.foam+
+                       scene.listenerDepthM+scene.waveRmsHeight)) return false;
     const float sx = std::sin(yawRad), cz = std::cos(yawRad);
     const float fwdX = sx, fwdZ = -cz;
     const float rgtX = cz, rgtZ = sx;
     const float tempC = scene.airTempC;
     const float hum = scene.humidity;
-    const bool underwater = (scene.seaLevel - ly) > 0.03f;
+    const float depth = clampf(scene.listenerDepthM>=0 ? scene.listenerDepthM : scene.seaLevel-ly,0,11000);
+    const bool underwater = depth > (scene.listenerDepthM>=0 ? 0.0f : 0.03f);
     out.underwater = underwater;
 
     float alpha[kBands];
@@ -582,33 +625,45 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
         out.airAbsDbPerM[b] = alpha[b];
     }
     const float cAir = airSoundSpeed(tempC);
-    const float depth = std::max(0.0f, scene.seaLevel - ly);
     const float cWater = underwaterSoundSpeed(tempC, 35.0f, depth);
     const float speed = underwater ? cWater : cAir;
     out.speedOfSound = speed;
     out.pressureGain = underwater ? 2.0f : 1.0f; // +6 dB pressure doubling into water
 
-    const int nSrc = std::min(scene.surfSourceCount, kMaxSurfSrc);
-    const float norm = 0.85f / std::sqrt((float)std::max(1, nSrc));
-
-    // Use gas volume per unit surface and the number of submerged bubbles
-    // to recover a representative sphere size and number per cubic metre.
-    auto extinction = [&](const SurfWater& water, int band) {
-        float n = water.submergedPerM2/std::max(water.depthM,0.01f);
-        if (water.gasDepthM<=0 || n<=0) return 0.0f;
-        return clampf(bubbleExtinctionNpPerM(kBandCenterHz[band],water.radiusM(),n,depth,cWater),0,2);
-    };
-    if (underwater) {
-        float foam = clampf(scene.foam, 0.0f, 1.5f);
-        float beta = 0.00015f + 0.0012f * foam;
-        float aB = 0.0008f;
-        float N = beta / ((4.0f / 3.0f) * kPi * aB * aB * aB);
-        for (int b = 0; b < kBands; ++b) {
-            float ext = bubbleExtinctionNpPerM(kBandCenterHz[b], aB, N, depth, cWater);
-            out.bubbleExtinction[b] = scene.listenerWater.valid() ?
-                extinction(scene.listenerWater,b) : clampf(ext, 0.0f, 2.0f);
-        }
+    const int nSrc = std::clamp(scene.surfSourceCount,0,kMaxSurfSrc);
+    for (int i=0; i<nSrc; ++i) {
+        const auto& src = scene.surfSources[i];
+        if (!std::isfinite(src.x+src.y+src.z+src.strength+src.activity)) return false;
     }
+    const float norm = 0.85f/std::sqrt(float(std::max(1,nSrc)));
+
+    // Evaluate extinction locally, then integrate it. Averaging radii before
+    // evaluating resonance would turn two different plumes into a third one.
+    const float beta = 0.00015f+0.0012f*clampf(scene.foam,0,1.5f);
+    constexpr float seaRadius = 0.0008f;
+    const float seaN = beta / ((4.0f/3.0f)*kPi*seaRadius*seaRadius*seaRadius);
+    auto extinction = [&](const SurfWater& w, float sampleDepth, float (&outBands)[kBands]) {
+        const float weight = w.weight();
+        const float a = weight>0 ? w.radiusM() : 0;
+        const float n = a>0 ? std::min(1e14f,w.coverage*w.submergedPerM2/std::max(w.depthM,0.01f)) : 0;
+        for (int b=0; b<kBands; ++b) {
+            const float hz = kBandCenterHz[b];
+            // Limit the bulk approximation in very dense, strongly scattering foam.
+            const float measured = n>0 ? std::min(2.0f,bubbleExtinctionNpPerM(hz,a,n,sampleDepth,cWater)) : 0;
+            const float sea = weight<1 ? std::min(2.0f,bubbleExtinctionNpPerM(hz,seaRadius,seaN,sampleDepth,cWater)) : 0;
+            outBands[b] = (1-weight)*sea+weight*measured;
+        }
+    };
+    if (underwater) extinction(scene.listenerWater,depth,out.bubbleExtinction);
+    auto agitation = [](const SurfWater& w) {
+        const float rms = std::sqrt((2.f/3)*w.tkeM2S2);
+        return rms/(rms+0.18f);
+    };
+    auto bubbleRate = [&](const SurfWater& w) {
+        if (w.weight()==0 || w.radiusM()==0) return 0.0f;
+        const float plume = w.submergedPerM2/(w.submergedPerM2+1e6f);
+        return w.confidence*(2+6*agitation(w))*std::sqrt(w.coverage)*plume;
+    };
 
     const float sigmaEta = std::max(scene.waveRmsHeight, 0.0f);
     float directEnergy[kBands]{};
@@ -617,21 +672,28 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
         return segmentVisible(scene, lx, ly, lz, x, y, z, 0.0f) &&
                segmentVisible(scene, x, y, z, src.x, src.y, src.z, 0.0f);
     };
-    float activitySum = 0;
+    float activitySum = 0, totalPower = 0, offshorePower = 0;
     auto addSurfSource = [&](const SurfSource& src) {
         if (out.surfCount >= kMaxSurfSrc) return;
         float dx = src.x - lx, dy = src.y - ly, dz = src.z - lz;
         float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist > 350.0f || dist < 0.05f) return;
+        if (!(dist<=350)) return;
         float hx = dx * rgtX + dz * rgtZ;
         float hf = dx * fwdX + dz * fwdZ;
         float az = std::atan2(hx, hf);
         float horiz = std::sqrt(dx * dx + dz * dz);
         float el = std::atan2(dy, std::max(horiz, 0.01f));
 
-        float itd = hrtfItdSeconds(az, speed);
+        // A finite patch overhead or directly underfoot has no unique
+        // bearing. Ease to diffuse, centred sound at the patch centre.
+        const float bearing = surfWaterEdgeWeight(horiz/0.6f);
+        float itd = bearing*hrtfItdSeconds(az,speed);
         float hrtfL[kBands], hrtfR[kBands];
-        hrtfEarBandGains(az, el, speed, hrtfL, hrtfR);
+        hrtfEarBandGains(az,el,speed,hrtfL,hrtfR);
+        for (int b=0; b<kBands; ++b) {
+            hrtfL[b] = 1+ (hrtfL[b]-1)*bearing;
+            hrtfR[b] = 1+ (hrtfR[b]-1)*bearing;
+        }
 
         float diff[kBands];
         occlusionBandGains(scene, lx, ly, lz, src.x, src.y, src.z, speed, diff);
@@ -640,32 +702,37 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
 
         PropSurf ps;
         ps.strength = strength;
-        ps.dirRight = (hx / std::max(dist, 0.01f));
-        ps.dirFwd = (hf / std::max(dist, 0.01f));
-        ps.dirUp = (dy / std::max(dist, 0.01f));
-        float sourceActivity = src.activity;
+        ps.dirRight = hx/std::max(dist,0.6f);
+        ps.dirFwd = hf/std::max(dist,0.6f);
+        ps.dirUp = dy/std::max(dist,0.6f);
+        const auto& w = src.water;
+        const float measured = w.weight();
+        const float audible = strength*spread*diff[2];
+        totalPower += audible*audible;
+        offshorePower += audible*audible*(1-measured);
+        float sourceActivity = std::max(src.activity,0.0f);
         float low = 1, high = 1;
-        if (src.water.valid()) {
+        if (measured>0) {
             out.measuredWater = true;
-            const auto& w = src.water;
-            // Compress the large range of simulated counts for a bounded
-            // number of audible transients. TKE sets turbulent RMS speed.
-            float rms = std::sqrt(2*w.tkeM2S2/3);
-            float agitation = rms/(rms+0.18f);
-            float fizz = w.surfacePerM2/(w.surfacePerM2+1.0e5f);
-            float plume = w.submergedPerM2/(w.submergedPerM2+1.0e6f);
-            float area = std::sqrt(w.coverage);
-            low = 0.70f+area*0.70f*agitation;
-            high = 0.55f+area*(0.60f*fizz+0.35f*agitation);
-            sourceActivity = area*(0.6f*agitation+0.4f*fizz);
-            ps.popRateHz = (3+12*agitation)*area*fizz;
+            const float agitationRms = agitation(w);
+            const float fizz = w.surfacePerM2/(w.surfacePerM2+1e5f);
+            const float area = std::sqrt(w.coverage);
+            low += measured*(-0.30f+area*0.70f*agitationRms);
+            high += measured*(-0.45f+area*(0.60f*fizz+0.35f*agitationRms));
+            const float local = area*(0.6f*agitationRms+0.4f*fizz);
+            sourceActivity = measured*local;
+            ps.popRateHz = measured*(3+12*agitationRms)*area*fizz;
             ps.bubbleRadiusM = w.radiusM();
-            ps.bubbleRateHz = ps.bubbleRadiusM>0 ? (2+6*agitation)*area*plume : 0;
-            ps.eventGain = saturate01(strength*spread*diff[2]);
+            ps.bubbleRateHz = bubbleRate(w);
+            ps.breakerRateHz = measured*0.40f*local*agitationRms;
+            ps.breakerStrength = 0.35f+1.4f*local;
+            ps.eventGain = saturate01(audible);
+        } else if (w.valid()) {
+            sourceActivity = 0;
         }
         auto sourceBand = [=](int b) { return low+(high-low)*float(b)/float(kBands-1); };
         if (sourceActivity > 0) {
-            float activity = saturate01(sourceActivity) * spread * diff[2];
+            float activity = saturate01(sourceActivity*norm*audible);
             out.eventPan += ps.dirRight * activity;
             activitySum += activity;
             out.eventActivity = std::max(out.eventActivity, activity);
@@ -682,18 +749,72 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
             ps.delayR = dist / cAir - 0.5f * itd;
         } else {
             // Surface emitter heard through the water column: Snell cone, +6 dB pressure
-            // doubling, bubble-layer extinction, slower c_w and bottom bounce tap.
+            // doubling, bubble-layer extinction, faster c_w and bottom bounce tap.
             float cone = 0.12f + 0.88f / (1.0f + (horiz / (1.13f * std::max(depth, 0.05f))) *
                                                (horiz / (1.13f * std::max(depth, 0.05f))));
-            float waterPath = std::sqrt(horiz * horiz + depth * depth);
-            float pathExt[kBands];
-            for (int b = 0; b < kBands; ++b) {
-                // Linear column interpolation along this specific emitter path.
-                pathExt[b] = src.water.valid() ?
-                    0.5f*(extinction(src.water,b)+out.bubbleExtinction[b]) : out.bubbleExtinction[b];
+            const float waterPath = std::hypot(horiz,depth);
+            float groundY = terrainAt(scene,lx,lz);
+            if (groundY > scene.seaLevel-0.2f) groundY = scene.seaLevel-std::max(3.0f,depth*2);
+            const float bedDepth = std::max(depth,scene.seaLevel-groundY);
+            const float vdiff = 2*bedDepth-depth;
+            const float bPath = std::hypot(horiz,vdiff);
+            float bottomLoss[kBands]{};
+            // Keep a fixed number of intervals as the listener moves. Adjacent
+            // distances therefore sample almost identical water columns.
+            const int steps = scene.waterAt ? kPlumeSegments : 1;
+            float lastDirect[kBands], lastBottom[kBands];
+            for (int b=0; b<kBands; ++b)
+                lastDirect[b] = lastBottom[b] = out.bubbleExtinction[b];
+            for (int i=1; i<=steps; ++i) {
+                const float t = float(i)/steps;
+                const SurfWater patch = i==steps ? src.water :
+                    scene.waterAt(scene.waterUser,lx+t*dx,lz+t*dz);
+                const float rayDepth = depth*(1-t);
+                const float bounceDepth = bedDepth-std::abs(bedDepth-depth-t*vdiff);
+                float direct[kBands], bottom[kBands];
+                extinction(patch,rayDepth,direct);
+                extinction(patch,bounceDepth,bottom);
+                for (int b=0; b<kBands; ++b) {
+                    ps.bubbleLossNp[b] += (0.5f*waterPath/steps)*(lastDirect[b]+direct[b]);
+                    bottomLoss[b] += (0.5f*bPath/steps)*(lastBottom[b]+bottom[b]);
+                    lastDirect[b] = direct[b];
+                    lastBottom[b] = bottom[b];
+                }
+
+                // One source patch and one path's worth of distributed plume.
+                // The interior quadrature weights prevent a denser sampling
+                // grid from creating more audible events. Arrival times and
+                // screening use only the water already crossed by this ray.
+                const float rate = i==steps ? ps.bubbleRateHz : bubbleRate(patch)/steps;
+                if (!(rate>0 && strength>0)) continue;
+                const float radius = patch.radiusM();
+                const float emitterDepth = std::min(80.0f,0.5f*patch.depthM);
+                const float f0 = minnaertFreq(radius,emitterDepth);
+                if (f0>26000) continue;
+                const float distance = std::hypot(horiz*t,depth-emitterDepth);
+                const float side = clampf(hx*t/std::max(distance,0.05f),-1,1);
+                const float itdBubble = hrtfItdSeconds(std::asin(side),cWater);
+                int band = 0;
+                while (band<kBands-2 && f0>kBandCenterHz[band+1]) ++band;
+                const float frac = saturate01((f0-kBandCenterHz[band])/
+                    (kBandCenterHz[band+1]-kBandCenterHz[band]));
+                const float loss = (1-frac)*ps.bubbleLossNp[band]+frac*ps.bubbleLossNp[band+1];
+                const float screen = (1-frac)*diff[band]+frac*diff[band+1];
+                const float amplitude = norm*strength*screen*std::exp(-loss)*(12/(12+distance));
+                if (amplitude<1e-5f) continue;
+                auto& p = out.plumes[out.plumeCount];
+                p.cumulativeHz = rate+(out.plumeCount ? out.plumes[out.plumeCount-1].cumulativeHz : 0);
+                ++out.plumeCount;
+                p.radiusM = radius;
+                p.depthM = emitterDepth;
+                p.delayL = std::max(0.0f,distance/cWater+0.5f*itdBubble);
+                p.delayR = std::max(0.0f,distance/cWater-0.5f*itdBubble);
+                equalPowerPan(side,p.gainL,p.gainR);
+                p.gainL *= amplitude;
+                p.gainR *= amplitude;
             }
             for (int b = 0; b < kBands; ++b) {
-                float att = std::exp(-pathExt[b] * std::min(waterPath, 4.0f));
+                float att = std::exp(-ps.bubbleLossNp[b]);
                 float base = norm * strength * cone * out.pressureGain * (10.0f / (10.0f + waterPath))
                            * att * diff[b] * sourceBand(b);
                 ps.gain[0][b] = base * hrtfL[b];
@@ -703,22 +824,17 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
             ps.delayL = waterPath / cWater + 0.5f * itd;
             ps.delayR = waterPath / cWater - 0.5f * itd;
             // bottom reflection path (image source across bottom sediment impedance)
-            float groundY = terrainAt(scene, lx, lz);
-            if (groundY > scene.seaLevel - 0.2f) groundY = scene.seaLevel - std::max(3.0f, depth * 2.0f);
-            float imgY = 2.0f * groundY - src.y;
-            float vdiff = ly - imgY; // 2D - depth
-            float bPath = std::sqrt(horiz * horiz + vdiff * vdiff);
             float rBot = underwaterBottomReflection(1800.0f, 1650.0f, 1025.0f, cWater);
             float gl[kBands], gr[kBands];
             for (int b = 0; b < kBands; ++b) {
-                float att = std::exp(-pathExt[b] * std::min(bPath, 6.0f));
+                float att = std::exp(-bottomLoss[b]);
                 float rb = rBot * (1.0f - 0.10f * (float)b); // sediment absorbs highs slightly
                 float base = norm * strength * cone * out.pressureGain * (10.0f / (10.0f + bPath))
                            * att * rb * sourceBand(b);
                 gl[b] = base * hrtfL[b];
                 gr[b] = base * hrtfR[b];
             }
-            float t = (ly-groundY) / std::max(0.001f,vdiff);
+            float t = (bedDepth-depth) / std::max(0.001f,vdiff);
             if (t > 0 && t < 1 && bounceVisible(lx+dx*t, groundY, lz+dz*t, src))
                 addTap(out, bPath / cWater + 0.5f * itd, bPath / cWater - 0.5f * itd, gl, gr);
         }
@@ -726,6 +842,7 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
     };
     for (int i = 0; i < nSrc; ++i) addSurfSource(scene.surfSources[i]);
     if (activitySum > 0) out.eventPan /= activitySum;
+    if (totalPower>0) out.offshoreMix = saturate01(offshorePower/totalPower);
 
     if (underwater) {
         // Pressure-release surface + impedance bottom give a short underwater reverberant field.

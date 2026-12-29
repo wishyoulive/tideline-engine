@@ -362,6 +362,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     }
     // The BVH uses the same triangles and material IDs as the uploaded rocks.
     AcousticScene acScene;
+    acScene.waterUser = &renderer;
+    acScene.waterAt = [](void* p,float x,float z){ return static_cast<Renderer*>(p)->surfWaterAt(x,z); };
     acScene.heightUser = &world;
     acScene.heightAt = acousticHeightCb;
     acScene.rockMesh = &renderer.rockAudioMesh;
@@ -394,6 +396,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         acScene.windSpeed = windSpeed;
         acScene.foam = clampf(acousticFoamProxy, 0.0f, 1.5f);
         float strength = clampf((0.55f + 0.45f * amp / 0.235f) * std::max(0.25f, swell), 0.25f, 2.2f);
+        acScene.listenerDepthM = renderer.cameraUnderwater() ? renderer.cameraUnderDepth() : 0.0f;
         acScene.listenerWater = renderer.surfWaterAt(cam.pos.x,cam.pos.z);
         acScene.surfSourceCount = 0;
         // find shoreline crossings (terrain height == tide) for x samples near the listener
@@ -420,7 +423,6 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                         ss.strength = strength * (0.65f + 0.35f / (1.0f + std::sqrt(d2) * 0.02f));
                         ss.water = renderer.surfWaterAt(x,zs);
                         ss.activity = sampleShoreAudio(renderer.shoreAudioTiles(), x, zs).activity;
-                        if(ss.activity >= 0) ss.strength *= 0.8f + 0.5f * ss.activity;
                         cands[nc].d2 = d2; cands[nc].s = ss; ++nc;
                     }
                     break;
@@ -431,20 +433,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         // sort by distance and keep at most 6
         for(int i=0;i<nc;i++) for(int j=i+1;j<nc;j++) if(cands[j].d2 < cands[i].d2){ Cand t = cands[i]; cands[i] = cands[j]; cands[j] = t; }
         for(int i=0;i<nc && acScene.surfSourceCount < 6;i++) acScene.surfSources[acScene.surfSourceCount++] = cands[i].s;
-        if(acScene.surfSourceCount == 0){
-            // open-water fallback: three broad offshore surf emitters ahead/left/right
-            float yawR = radians(cam.yawDeg);
-            float fx = std::sin(yawR), fz = -std::cos(yawR);
-            float rx = std::cos(yawR), rz = std::sin(yawR);
-            static const float ang[3] = { -0.9f, 0.0f, 0.9f };
-            for(float a : ang){
-                float dx = fx * std::cos(a) + rx * std::sin(a);
-                float dz = fz * std::cos(a) + rz * std::sin(a);
-                SurfSource ss; ss.x = cam.pos.x + dx * 42.0f; ss.y = tide; ss.z = cam.pos.z + dz * 42.0f;
-                ss.water = renderer.surfWaterAt(ss.x,ss.z);
-                ss.strength = strength; acScene.surfSources[acScene.surfSourceCount++] = ss;
-            }
-        }
+        tl::blendOffshoreSurf(acScene,cam.pos.x,cam.pos.z,radians(cam.yawDeg),strength);
         float lp[3] = { cam.pos.x, cam.pos.y, cam.pos.z };
         audio.updateAcousticScene(acScene, lp, radians(cam.yawDeg));
     };

@@ -61,7 +61,16 @@ struct AcousticScene {
     float foam = 0.15f;
     SurfWater listenerWater;
     const AcousticRockMesh* rockMesh = nullptr; // borrowed during synchronous propagation only
+    // Optional additional samples along submerged paths, called synchronously.
+    void* waterUser = nullptr;
+    SurfWater (*waterAt)(void* user, float x, float z) = nullptr;
+    float listenerDepthM = -1; // depth under the local wave, negative uses the tide plane
 };
+
+// Supply the nearest shoreline crossings first. Blend in the offshore bed
+// before the crossings leave the 80 m search window. Call once per scene build.
+void blendOffshoreSurf(AcousticScene& scene, float x, float z, float yawRad,
+                       float strength) noexcept;
 
 // Legacy convenience labels retained for offline tests; mapped to physical FootstepContact
 // states (moisture / waterDepth), never to separate DSP code paths.

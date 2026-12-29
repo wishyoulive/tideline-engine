@@ -95,6 +95,8 @@ struct PropSurf {
     float strength = 1.0f;
     float popRateHz = 0, bubbleRateHz = 0;
     float bubbleRadiusM = 0, eventGain = 0;
+    float breakerRateHz = 0, breakerStrength = 0;
+    float bubbleLossNp[kBands]{}; // integrated attenuation of the direct path
     // Unit direction from listener to source in listener/camera frame (for Doppler).
     float dirRight = 0.0f, dirFwd = 1.0f, dirUp = 0.0f;
 };
@@ -106,6 +108,15 @@ inline float dopplerFrequencyRatio(float radialClosingSpeed, float speed) {
     float r = 1.0f / (1.0f - radialClosingSpeed / c);
     return r < 0.85f ? 0.85f : (r > 1.18f ? 1.18f : r);
 }
+// One measured patch along a submerged ray. The game thread prepares a
+// cumulative distribution so the callback can choose a source in one draw.
+constexpr int kPlumeSegments = 12;
+struct BubbleArrival {
+    float cumulativeHz = 0;
+    float radiusM = 0, depthM = 0;
+    float delayL = 0, delayR = 0;
+    float gainL = 0, gainR = 0;
+};
 struct PropSnapshot {
     bool underwater = false;
     int tapCount = 0;
@@ -120,6 +131,9 @@ struct PropSnapshot {
     float bubbleExtinction[kBands] = { 0.0f, 0.0f, 0.0f, 0.0f };
     float pressureGain = 1.0f;
     bool measuredWater = false;
+    float offshoreMix = 1; // unmeasured share of audible source power
+    int plumeCount = 0;
+    BubbleArrival plumes[kMaxSurfSrc*kPlumeSegments];
     float eventActivity = 0.0f;       // strongest audible tile
     float eventPan = 0.0f;            // activity-weighted bearing
 };
