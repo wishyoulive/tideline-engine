@@ -62,11 +62,16 @@ public:
                  rd::Vec3 wind);
     Impact strongest;
     uint64_t ticks = 0, dropped = 0;
+    size_t sleeping = 0; // diagnostic for the most recent completed tick
+    bool allowSleep = true;
 private:
     double remainder = 0;
     rd::RigidWorld world;
     std::vector<rd::ContactManifold> contacts;
     std::vector<Surface> surfaces;
+    std::vector<size_t> sleepers, awake;
+    double maxSleeper = 0;
+    void wakeContacts(std::span<RoundBody*> objects);
     void substep(std::span<RoundBody*> objects, const SceneQuery& scene, rd::Vec3 wind);
     void record(Impact event);
 };

@@ -41,6 +41,14 @@ other, terrain, the player and the rock triangle hierarchy. The strongest impact
 feeds the material contact sound. These are discrete contacts. Very fast, thin
 or concave features can still escape detection.
 
+After 0.25 s of rest, a dry sphere can skip the velocity solve if bed support
+balances gravity and drag within the rolling resistance limit. Each advance
+checks that support, water depth and rock contact again. A swept search wakes
+spheres near a moving object or player, including touching chains. Marginal
+and submerged contacts always run. `tests/contact_sleep.cpp` compares the
+resting path against the full solve and exercises wind, tide, erosion,
+teleportation, kicks and impulse propagation.
+
 A partially submerged object displaces the volume of a spherical cap, less
 the volume below the bed. The solver uses quadratic drag relative to local
 current and wind, and damps vertical motion at the waterline. Horizontal drag

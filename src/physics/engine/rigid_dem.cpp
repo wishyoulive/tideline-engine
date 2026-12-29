@@ -445,10 +445,23 @@ RigidBody makeStaticBody(const Shape& shape, int materialId) {
 // =====================================================================================
 // Broadphase
 // =====================================================================================
+// At adjacent centres such as 3*0.2 and 4*0.2 the subtraction can exceed
+// the exact diameter by a few units in the last place. Keep the tolerance
+// proportional to the coordinates and scale it down for microscopic scenes.
+static double sphereTolerance(Vec3 p,double radius) {
+    return 8*std::numeric_limits<double>::epsilon()*
+           std::max({std::abs(p.x),std::abs(p.y),std::abs(p.z),radius});
+}
+
 static void computeBodyAABBs(const std::vector<RigidBody>& bodies, std::vector<AABB>& aabbs) {
     aabbs.resize(bodies.size());
     for (size_t i = 0; i < bodies.size(); ++i) {
         aabbs[i] = bodies[i].shape.computeAABB(bodies[i].pos, bodies[i].orient);
+        if(bodies[i].shape.type==ShapeType::Sphere){
+            const double e=sphereTolerance(bodies[i].pos,bodies[i].shape.radius);
+            aabbs[i].min-=Vec3{e,e,e};
+            aabbs[i].max+=Vec3{e,e,e};
+        }
     }
 }
 
@@ -1177,9 +1190,9 @@ bool collideSphereSphere(const Vec3& cA, double rA, const Vec3& cB, double rB,
     Vec3 d = cB - cA;
     double dist = length(d);
     double sum = rA + rB;
-    if (dist >= sum) return false;
+    if (dist > sum + sphereTolerance(cA,rA) + sphereTolerance(cB,rB)) return false;
     Vec3 n = dist > 1e-14 ? d / dist : Vec3(0, 1, 0);
-    double pen = sum - dist;
+    double pen = std::max(0.0,sum - dist);
     Vec3 pA = cA + n * rA;
     Vec3 pB = cB - n * rB;
     out.normal = n;

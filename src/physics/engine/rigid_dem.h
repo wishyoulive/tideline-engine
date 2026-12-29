@@ -549,6 +549,8 @@ public:
 
     int addBody(const RigidBody& body); // returns index; assigns id if -1
     void clear();
+    // Reordering owner records or replacing a shape invalidates pair keys.
+    void clearContactCache() { cache_.clear(); manifolds.clear(); }
 
     // Narrowphase at current positions (also updates stats.broadphasePairs/manifolds/contacts/maxPenetration).
     void updateContacts(std::span<const ContactManifold> external = {});

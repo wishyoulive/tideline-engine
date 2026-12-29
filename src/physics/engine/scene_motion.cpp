@@ -25,6 +25,25 @@ namespace {
 enum Boundary { Sand, WetSand, Rock, Person, Count };
 Vec3 load(const double v[3]) { return {v[0],v[1],v[2]}; }
 void store(double v[3], Vec3 value) { for(int i=0;i<3;++i) v[i] = value[i]; }
+
+// An inactive sphere needs no velocity iterations while bed support alone
+// balances gravity and wind. Wet or marginal contacts keep the full solve.
+// The environment is immutable over an advance, so test once at its start.
+bool bedSupported(const RoundBody& p, const SceneQuery& scene, Vec3 wind) {
+    if(!p.resting || p.stillTime<0.25 || p.inWater || !(scene.gravity>0) ||
+       lengthSq(load(p.vel))!=0 || lengthSq(load(p.angVel))!=0) return false;
+    const Vec3 pos=load(p.pos);
+    const Surface s=scene.sample(pos.x,pos.z,p.groundY);
+    if(s.depth>0 || s.normal.y<0.98 ||
+       std::abs((pos.y-s.bed)*s.normal.y-p.radius)>0.00011) return false;
+    const double rolling=s.hard ? 0.024 : (s.wetness>0.55 ? 0.075 : 0.135);
+    const Vec3 force=wind*(0.5*1.225*1.1*p.dragArea*length(wind))
+                       + Vec3{0,-scene.gravity*p.massKg,0};
+    const double normal=-dot(force,s.normal);
+    if(!(normal>0) || length(force+s.normal*normal)>0.8*rolling*normal) return false;
+    Obstacle hit;
+    return !scene.overlap || !scene.overlap(scene.user,pos,p.radius,hit);
+}
 }
 
 void SceneMotion::record(Impact event) {
@@ -36,7 +55,12 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
     strongest = {};
     const int steps = consumeTicks(remainder,elapsed,interval,30,&dropped);
     for (RoundBody* p : objects) { p->waterReaction = {}; p->entryImpulse = 0; }
-    if (!steps || objects.empty()) return;
+    if(objects.empty()){
+        sleeping=0;
+        world.clear();
+        return;
+    }
+    if(!steps) return;
     // Keep the same solver indices while an object is held. Its convex shape
     // is disabled, so moving a hand cannot inject unbounded collision impulses.
     if (world.bodies.empty()) {
@@ -66,24 +90,51 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
         person.pos = scene.walkerFeet+Vec3{0,half,0}-person.linVel*(steps*interval);
         person.restitution = 0.05;
     }
+    bool invalidate=world.bodies.size()!=Count+objects.size();
     world.bodies.resize(Count+objects.size());
     surfaces.resize(objects.size());
+    awake.clear();
+    sleepers.clear();
+    maxSleeper=0;
     for (size_t i=0; i<objects.size(); ++i) {
         RoundBody& p = *objects[i];
         auto& b = world.bodies[Count+i];
         const double radius = std::max(p.radius,0.001);
-        if (b.id < 0 || p.massKg != b.mass || radius != b.shape.radius || b.materialId!=p.contactMaterial) {
+        const bool changed=b.id<0 || p.massKg!=b.mass || radius!=b.shape.radius ||
+                           b.materialId!=p.contactMaterial;
+        const bool moved=lengthSq(b.pos-load(p.pos))>0;
+        invalidate |= changed || moved;
+        if (changed) {
             b = makeDynamicBody(Shape::sphere(radius), p.contactMaterial, std::max(p.massKg,1e-6));
             b.id = int(Count+i);
             if(p.contactMaterial==RIGID_OAK) b.restitution = 0.42;
         }
-        b.externalShape = b.isStatic = p.held || p.stowed;
+        const bool held=p.held || p.stowed;
+        const bool asleep=allowSleep && !held && !moved && !changed && bedSupported(p,scene,wind);
+        b.externalShape=b.isStatic=held || asleep;
+        if(asleep){
+            sleepers.push_back(i);
+            maxSleeper=std::max(maxSleeper,radius);
+        } else if(!held) {
+            awake.push_back(i);
+        }
         b.pos = load(p.pos);
         b.linVel = load(p.vel);
         b.orient = Quat(p.quat[3],p.quat[0],p.quat[1],p.quat[2]).normalized();
         b.setAngularVelocity(load(p.angVel));
     }
+    sleeping=sleepers.size();
+    if(invalidate || awake.empty()) world.clearContactCache();
+    if(sleeping && (!awake.empty() || !world.bodies[Person].externalShape)){
+        std::sort(sleepers.begin(),sleepers.end(),[&](size_t a,size_t b){
+            return world.bodies[Count+a].pos.x<world.bodies[Count+b].pos.x;
+        });
+    }
     for (int step=0; step<steps; ++step) {
+        if(awake.empty() && world.bodies[Person].externalShape){
+            ticks+=steps-step;
+            break;
+        }
         // Bound motion relative to collider thickness even for fast throws.
         double ratio = 1;
         for (const auto& b : world.bodies) if (!b.isStatic)
@@ -93,15 +144,17 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
         for (int j=0; j<slices; ++j) {
             auto& kinematic = world.bodies[Person];
             if (!kinematic.externalShape) kinematic.pos += kinematic.linVel*world.solver.dt;
-            substep(objects,scene,wind);
+            if(sleeping) wakeContacts(objects);
+            if(!awake.empty()) substep(objects,scene,wind);
         }
         ++ticks;
     }
     for (size_t i=0; i<objects.size(); ++i) {
         RoundBody& p = *objects[i];
         p.ageS += steps*interval;
-        if (p.held || p.stowed) { p.stillTime = 0; p.inWater = false; continue; }
+        if (p.held || p.stowed) { p.stillTime = 0; p.resting=false; p.inWater = false; continue; }
         const auto& b = world.bodies[Count+i];
+        if(b.isStatic){ p.stillTime+=steps*interval; continue; }
         store(p.pos,b.pos);
         store(p.vel,b.linVel);
         store(p.angVel,b.angularVelocity());
@@ -109,10 +162,43 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
     }
 }
 
+// Test the swept extent of each active body and the walker before solving.
+// Newly reached spheres join the same queue so impulses propagate through
+// a touching chain in the very first slice. Order in the solver stays fixed.
+void SceneMotion::wakeContacts(std::span<RoundBody*> objects) {
+    auto visit=[&](const RigidBody& source){
+        const double reach=source.shape.radius+length(source.linVel)*world.solver.dt+0.0002;
+        const double left=source.pos.x-reach-maxSleeper;
+        auto it=std::lower_bound(sleepers.begin(),sleepers.end(),left,[&](size_t id,double x){
+            return world.bodies[Count+id].pos.x<x;
+        });
+        for(;it!=sleepers.end();++it){
+            auto& other=world.bodies[Count+*it];
+            if(other.pos.x>source.pos.x+reach+maxSleeper) break;
+            if(!other.isStatic) continue;
+            Vec3 d=other.pos-source.pos;
+            d.y-=std::clamp(d.y,-source.shape.halfHeight,source.shape.halfHeight);
+            const double r=reach+other.shape.radius;
+            if(lengthSq(d)>r*r) continue;
+            other.externalShape=other.isStatic=false;
+            objects[*it]->stillTime=0;
+            objects[*it]->resting=false;
+            awake.push_back(*it);
+            --sleeping;
+        }
+    };
+    if(!world.bodies[Person].externalShape) visit(world.bodies[Person]);
+    for(size_t i=0;sleeping && i<awake.size();++i) visit(world.bodies[Count+awake[i]]);
+    if(sleeping!=sleepers.size()){
+        // Woken positions are about to change and cannot remain sort keys.
+        std::erase_if(sleepers,[&](size_t id){ return !world.bodies[Count+id].isStatic; });
+    }
+}
+
 void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene, Vec3 wind) {
     const double dt = world.solver.dt;
     contacts.clear();
-    for (size_t i=0; i<objects.size(); ++i) {
+    for (size_t i:awake) {
         auto& b = world.bodies[Count+i];
         RoundBody& p = *objects[i];
         if (b.isStatic) continue;
@@ -171,7 +257,7 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
     // Place a crossing sphere on the support at its new horizontal position.
     // Leave its incident velocity for the next impulse solve. The micron of
     // overlap is below solver slop and keeps the normal contact persistent.
-    for(size_t i=0;i<objects.size();++i){
+    for(size_t i:awake){
         auto& b=world.bodies[Count+i];
         if(b.isStatic) continue;
         const double r=b.shape.radius;
@@ -194,12 +280,10 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
         if (lengthSq(b.linVel) < 0.018*0.018 && lengthSq(b.angularVelocity()) < 0.16*0.16)
             p.resting = true;
     }
-    for (size_t i=0; i<objects.size(); ++i) {
+    for (size_t i:awake) {
         auto& p = *objects[i];
         p.stillTime = p.resting ? p.stillTime+dt : 0;
         p.resting = p.stillTime >= 0.12;
-        // Re-test supports and forces next tick so a rising tide, a kick or
-        // erosion can start a previously resting body moving again.
         if (p.resting) {
             auto& b = world.bodies[Count+i];
             b.linVel = b.angMom = {};
