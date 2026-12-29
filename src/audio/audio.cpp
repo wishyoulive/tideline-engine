@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <new>
 #include <thread>
 
@@ -104,6 +105,109 @@ struct ThunderVoice {
         snap *= crackDecay;
         tail *= decay;
         if(tail < 0.002f) gain = 0;
+    }
+};
+
+// Direct mechanical sound. All transcendental work is per event. Each
+// resonator advances a sampled damped impulse response with two multiplies.
+struct ContactVoice {
+    struct Mode {
+        float a=0,b=0,x=0,previous=0;
+        uint32_t remaining=0;
+        void excite(float sr,float hz,float quality,float amplitude) {
+            // Taper unresolved modes out before Nyquist. In particular, tiny
+            // stone chips can have no audible bulk resonance.
+            if(hz<=12 || hz>=0.46f*sr) return;
+            amplitude*=saturate01((0.46f-hz/sr)*10)*saturate01((hz-12)/15);
+            const float tau=std::min(0.095f,quality/(kPi*hz));
+            const float r=std::exp(-1/(sr*tau)), w=kTwoPi*hz/sr;
+            a=2*r*std::cos(w);
+            b=-r*r;
+            x=amplitude*r*std::sin(w);
+            remaining=uint32_t(std::ceil(8*sr*tau));
+        }
+        float sample() {
+            if(!remaining) return 0;
+            --remaining;
+            const float out=x;
+            x=a*x+b*previous;
+            previous=out;
+            return out;
+        }
+    };
+    Mode bed, modes[3];
+    Rng noise;
+    OnePole grain, path;
+    float grainCut=0, pathCut=0, burst=0, burstDecay=0;
+    float left=0,right=0,level=0;
+    uint64_t delay=0;
+    uint32_t remaining=0;
+    bool started=false;
+
+    void start(float sr,const ContactSound& c,uint32_t seed) {
+        *this=ContactVoice{};
+        noise=Rng(seed);
+        const float size=clampf(c.sizeM,0.01f,24), wet=saturate01(c.wetness);
+        const float screen=saturate01(c.occlusion), pan=clampf(c.pan,-1,1);
+        const float speed=clampf(c.soundSpeedMps,250,1700);
+        delay=uint64_t(double(sr)*c.distanceM/speed+0.5);
+        // Square-root work to pressure, with a soft knee for large collapses.
+        level=0.72f*std::sqrt(c.workJ/(c.workJ+6))*(1-0.82f*screen)/std::max(1.f,c.distanceM);
+        left=level*std::sqrt(0.5f*(1-pan));
+        right=level*std::sqrt(0.5f*(1+pan));
+        const float cutoff=18000/(1+0.01f*c.distanceM+3*wet+16*screen*screen);
+        pathCut=1-std::exp(-kTwoPi*cutoff/sr);
+
+        // Broadband compression of the underlying soil, followed by either
+        // loose grain collisions or an inharmonic solid response.
+        bed.excite(sr,clampf(65/(size+0.1f),36,255),2.2f,0.54f);
+        float burstTime, highpass;
+        if(c.material==ContactMaterial::Timber) {
+            // Free-ended circular beam. I/A = radius^2/4. Use the same dry
+            // density, nominal pole radius and stiffness loss as CampFrame.
+            const float radius=std::min(0.02227f,0.07f*size);
+            const float speedE=std::sqrt(12e9f*(1-0.28f*wet)/(520*(1+0.18f*wet)));
+            const float scale=radius*speedE/(2*kTwoPi*size*size);
+            constexpr float root[]{4.730f,7.853f,10.996f};
+            for(int i=0;i<3;++i)
+                modes[i].excite(sr,root[i]*root[i]*scale,16-8*wet,0.46f/(1+0.55f*i));
+            burst=0.59f;
+            burstTime=0.009f;
+            highpass=950;
+        } else if(c.material==ContactMaterial::Rock) {
+            // First transverse half wavelength across the stone. Fractured,
+            // non-spherical aggregates have shape-dependent higher modes.
+            const float fundamental=0.5f*std::sqrt(26e9f/2650)/size;
+            constexpr float ratios[]{1,1.63f,2.34f};
+            for(int i=0;i<3;++i)
+                modes[i].excite(sr,ratios[i]*fundamental,105-74*wet,0.54f/(1+i));
+            burst=0.68f;
+            burstTime=0.0028f;
+            highpass=2300;
+        } else {
+            burst=0.62f*(1-0.6f*wet);
+            burstTime=clampf(0.024f+0.035f*size,0.025f,0.084f);
+            highpass=420;
+        }
+        grainCut=1-std::exp(-kTwoPi*highpass/sr);
+        burstDecay=std::exp(-1/(sr*burstTime));
+        remaining=std::max(bed.remaining,uint32_t(std::ceil(8*sr*burstTime)));
+        for(const auto& m:modes) remaining=std::max(remaining,m.remaining);
+    }
+
+    bool render(float& l,float& r) {
+        if(delay) { --delay; return true; }
+        started=true;
+        float x=bed.sample();
+        for(auto& m:modes) x+=m.sample();
+        if(burst>0.0001f) {
+            x+=burst*grain.hp(noise.nextBipolar(),grainCut);
+            burst*=burstDecay;
+        }
+        const float y=path.lp(x,pathCut)*std::min(1.f,remaining/48.f);
+        l+=left*y;
+        r+=right*y;
+        return --remaining!=0;
     }
 };
 
@@ -468,7 +572,9 @@ struct AudioEngine::Impl {
     struct Event {
         FootstepContact contact;
         float strength = 1.0f;
-        float thunderDelay = -1.0f; // non-negative for a thunder event
+        float thunderDelay = 0;
+        ContactSound impact{};
+        enum Kind { Footstep, Thunder, Contact } kind=Footstep;
     };
     void enqueue(const Event& event);
     static constexpr uint32_t kEventCap = 64; // power of two
@@ -561,6 +667,9 @@ struct AudioEngine::Impl {
     MinnaertVoice uwBubbles[kUwBubbles];
     StepVoice steps[kSteps];
     ThunderVoice thunder;
+    ContactVoice contacts[8];
+    unsigned contactCount=0;
+    Rng contactSeeds;
 
     // ---- spatial surf emitters (decorrelated per-source synthesis + band delay rings)
     Svf srcSplit[kMaxSurfSrc][3];
@@ -643,6 +752,7 @@ void AudioEngine::Impl::initDsp(uint32_t sampleRate, uint32_t seed) {
     rngPop = Rng(seed ^ 0xFD7046C5u);
     rngUwBubble = Rng(seed ^ 0xB55A4F09u);
     rngLocal = Rng(seed ^ 0x24A17CB1u);
+    contactSeeds = Rng(seed ^ 0x94877C31u);
     for (int i = 0; i < kMaxSurfSrc; ++i)
         srcRng[i] = Rng(seed ^ (0x9E3779B9u * (uint32_t)(i + 1)));
 
@@ -1260,8 +1370,20 @@ void AudioEngine::Impl::consumeEvents() {
     uint32_t w = evWrite.load(std::memory_order_acquire);
     while (r != w) {
         const Event& e = events[r & (kEventCap - 1u)];
-        if(e.thunderDelay >= 0.0f) thunder.trigger(float(sr), e.thunderDelay, e.strength, e.contact.pan);
-        else spawnFootstep(e);
+        if(e.kind==Event::Thunder) thunder.trigger(float(sr), e.thunderDelay, e.strength, e.contact.pan);
+        else if(e.kind==Event::Contact) {
+            ContactVoice next;
+            next.start(float(sr),e.impact,contactSeeds.nextU32());
+            if(contactCount<std::size(contacts)) contacts[contactCount++]=next;
+            else {
+                // Keep the strongest pending contacts in a burst. Never
+                // truncate an audible tail to admit a new voice.
+                ContactVoice* slot=nullptr;
+                for(auto& v:contacts)
+                    if(!v.started && v.level<(slot?slot->level:next.level)) slot=&v;
+                if(slot) *slot=next;
+            }
+        } else spawnFootstep(e);
         ++r;
     }
     evRead.store(r, std::memory_order_release);
@@ -1482,6 +1604,10 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
         float stepL = 0.0f, stepR = 0.0f;
         for (auto& v : steps) {
             if (v.active) v.render(fsr, stepL, stepR);
+        }
+        for(unsigned k=0;k<contactCount;){
+            if(contacts[k].render(stepL,stepR)) ++k;
+            else contacts[k]=contacts[--contactCount];
         }
 
         // ---- early reflections + late diffuse reverb from the traced scene
@@ -1875,9 +2001,21 @@ void AudioEngine::triggerFootstep(const FootstepContact& contact, float strength
     if (impl_) impl_->enqueue({contact, clampf(strength, 0.05f, 2.0f)});
 }
 
+void AudioEngine::triggerContact(const ContactSound& c) noexcept {
+    if(!impl_ || c.material>ContactMaterial::Sand || !std::isfinite(c.workJ) || c.workJ<=0 ||
+       !std::isfinite(c.sizeM) || c.sizeM<=0 || !(c.distanceM>=0 && c.distanceM<=512) ||
+       !std::isfinite(c.soundSpeedMps) || c.soundSpeedMps<=0 || !std::isfinite(c.pan) ||
+       !std::isfinite(c.wetness) || !std::isfinite(c.occlusion)) return;
+    Impl::Event e;
+    e.kind=Impl::Event::Contact;
+    e.impact=c;
+    impl_->enqueue(e);
+}
+
 void AudioEngine::triggerThunder(float delaySeconds, float strength, float pan) noexcept {
     if (!impl_ || !std::isfinite(delaySeconds) || !std::isfinite(strength) || !std::isfinite(pan)) return;
     Impl::Event e;
+    e.kind=Impl::Event::Thunder;
     e.thunderDelay = clampf(delaySeconds, 0.0f, 20.0f);
     e.strength = saturate01(strength);
     e.contact.pan = clampf(pan, -1.0f, 1.0f);

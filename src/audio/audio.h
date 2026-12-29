@@ -24,6 +24,20 @@ struct FootstepContact {
     float rockiness         = 0.0f;     // 0 = granular sand/soil .. 1 = hard rock/stone impact
 };
 
+// A single physical impulse, localized relative to the listener at emission.
+// See docs/CONTACT_SOUND.md for material assumptions and propagation limits.
+enum class ContactMaterial : uint8_t { Timber, Rock, Sand };
+struct ContactSound {
+    ContactMaterial material = ContactMaterial::Sand;
+    float workJ = 0;       // mechanical energy dissipated on contact [J]
+    float sizeM = 1;       // pole length, stone diameter or disturbed soil width [m]
+    float wetness = 0;     // material saturation [0,1]
+    float distanceM = 0;   // path length to listener [m]
+    float pan = 0;         // listener-relative direction, -1 left to +1 right
+    float occlusion = 0;   // clear at 0, fully screened at 1
+    float soundSpeedMps = 343;
+};
+
 // Spatial acoustics: game thread supplies the real scene (terrain heightfield, rock
 // obstacles, water plane, shoreline surf emitters, listener pose) a few times per second.
 // The engine ray-traces early reflections / occlusion / late reverb from this geometry.
@@ -97,8 +111,8 @@ struct AudioParams {
     float rainIntensity   = 0.0f;   // 0..1 rain (Marshall-Palmer drop-size hiss); optional
 };
 
-// Procedural audio engine. Game-thread API (updateParams/triggerFootstep) is lock-free:
-// parameters are published through atomics and footsteps through an SPSC ring buffer.
+// The game thread publishes parameters through atomics and one-shot sounds
+// through an SPSC ring buffer.
 // The realtime audio callback performs no allocation and takes no locks.
 class AudioEngine {
 public:
@@ -126,6 +140,7 @@ public:
 
     // Game thread: enqueue a one-shot sound (SPSC ring, drops if full).
     void triggerFootstep(const FootstepContact& contact, float strength = 1.0f) noexcept;
+    void triggerContact(const ContactSound& contact) noexcept;
     void triggerThunder(float delaySeconds, float strength, float pan) noexcept;
     void triggerFootstep(FootstepSurface surface, float strength = 1.0f, float pan = 0.0f) noexcept;
 

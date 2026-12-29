@@ -65,6 +65,7 @@ CASES = {
     "grip_mesh": ["tests/grip_mesh.cpp"],
     "surf": ["tests/surf_sound.cpp", *AUDIO],
     "audio_plumes": ["tests/audio_plumes.cpp", *AUDIO],
+    "contact_sound": ["tests/contact_sound.cpp", *AUDIO],
     "ecology": ["tests/ecology.cpp", *PLANTS],
     "foraging": ["tests/foraging.cpp", *PLANTS],
     "orbit": ["tests/orbit.cpp", "src/physics/engine/orbit.cpp", "src/physics/engine/planet.cpp",
