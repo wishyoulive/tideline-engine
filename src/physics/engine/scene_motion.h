@@ -64,6 +64,14 @@ public:
     uint64_t ticks = 0, dropped = 0;
     size_t sleeping = 0; // diagnostic for the most recent completed tick
     bool allowSleep = true;
+    double elapsed() const { return remainder; }
+    bool restoreClock(double t,uint64_t count,uint64_t skipped){
+        if(!(t>=0 && t<interval)) return false;
+        remainder=t;
+        ticks=count;
+        dropped=skipped;
+        return true;
+    }
 private:
     double remainder = 0;
     rd::RigidWorld world;

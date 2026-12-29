@@ -58,7 +58,7 @@ int main(int argc,char**){
     // cannot contain more gas than left the rock, even at the peak.
     double inferred=volume*4*8*8;
     assert(inferred>0.45*flux.emittedM3 && inferred<1.02*flux.emittedM3);
-    renderer.captureSession(s,CameraState{},0.3);
+    assert(renderer.captureSession(s,CameraState{},0.3));
     assert(s.pores.size()==1 && s.pores[0].flux.bubbleKg==flux.bubbleKg);
     renderer.shutdown();
     gpu.shutdown();

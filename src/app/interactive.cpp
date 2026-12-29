@@ -336,7 +336,10 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     }
     double tSim = world.presets[(size_t)presetIdx - 1].time - 3.0 + opt.warmup / 30.0 + 0.016;
     if(opt.loaded){
-        renderer.restoreSession(session);
+        if(!renderer.restoreSession(session)){
+            renderer.shutdown(); gpu.shutdown(); windowDestroy(win);
+            return 4;
+        }
         tSim=session.time;
     }
     windowSetTitle(win, "Tideline Engine");
@@ -486,9 +489,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
 
     auto& player=session.player;
     auto saveSession=[&](){
-        renderer.captureSession(session,cam,tSim);
         const std::string path=opt.savePath.empty() ? "tideline.sav" : opt.savePath;
-        bool ok=session.save(path);
+        bool ok=renderer.captureSession(session,cam,tSim) && session.save(path);
         consoleSetStatus(console,ok ? "Saved "+path : "Cannot save "+path);
         fprintf(stderr,"[save] %s %s\n",ok ? "saved" : "failed",path.c_str());
         return ok;

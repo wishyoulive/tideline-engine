@@ -719,7 +719,7 @@ bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
     const auto inPack=[](const auto& b){return b.held || b.stowed;};
     if(session){
         if(session->sectors.size()>=256 && !session->sectors.count(destination)) return false;
-        captureSession(*session,cam,session->time);
+        if(!captureSession(*session,cam,session->time)) return false;
     } else if(std::any_of(foliage.detached.begin(),foliage.detached.end(),inPack)) return false;
     auto& g = *gpu;
     if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS || !world->loadSector(destination)) return false;
@@ -730,6 +730,7 @@ bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
         for(auto& b:session->items) if(inPack(b)){
             if(!b.transported) session->removed.push_back({b.plant,b.leaf,b.shape});
             b.transported=true;
+            b.plant=UINT32_MAX;
             b.pos[0]-=shift*World::sectorWidth;
             pack.push_back(b);
         }
@@ -773,7 +774,7 @@ bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
     reactions.clear();
     swAudio = {};
     initSwash("beach",Params::I().getf("ocean.tide",0));
-    if(session) restoreSession(*session);
+    if(session && !restoreSession(*session)) return false;
     writeDescriptors();
     shadowDirty = true;
     return true;

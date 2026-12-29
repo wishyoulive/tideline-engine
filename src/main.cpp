@@ -479,7 +479,11 @@ int main(int argc, char** argv){
     if(!loadPath.empty()) renderer.restoreTerrain(session);
     // swash initial condition (after --exec so params like ocean.tide influence it)
     renderer.initSwash(simInit, P.getf("ocean.tide", 0.0));
-    if(!loadPath.empty()) renderer.restoreSession(session);
+    if(!loadPath.empty() && !renderer.restoreSession(session)){
+        renderer.shutdown();
+        gpu.shutdown();
+        return 4;
+    }
     // warmup before capture: particles AND swash advance at the same 1/30 s cadence (deterministic)
     double tBase = pre.time;
     for(int i=0;i<warmup;i++){
@@ -522,8 +526,8 @@ int main(int argc, char** argv){
     if(!dumpRefl.empty() && !renderer.saveReflDebugPng(dumpRefl)) saved = false;
     if(!dumpSimPrefix.empty() && !renderer.dumpSim(dumpSimPrefix)) saved = false;
     if(!savePath.empty()){
-        renderer.captureSession(session,cam,tFinal+benchFrames/60.0);
-        saved = session.save(savePath) && saved;
+        saved = renderer.captureSession(session,cam,tFinal+benchFrames/60.0) &&
+                session.save(savePath) && saved;
     }
     renderer.shutdown();
     gpu.shutdown();

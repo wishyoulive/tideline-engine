@@ -120,8 +120,8 @@ public:
     bool saveReflDebugPng(const std::string& path);
     void regenerateSky();
     bool streamPlanet(CameraState& cam, Checkpoint* session=nullptr);
-    void captureSession(Checkpoint&, const CameraState&, double time) const;
-    void restoreSession(Checkpoint&);
+    bool captureSession(Checkpoint&, const CameraState&, double time) const;
+    bool restoreSession(Checkpoint&);
     const char* strikeRock(Checkpoint&, const CameraState&);
     std::span<const PoreSite> rockPores() const {return pores;}
     void restoreRockStrikes(const Checkpoint&);

@@ -1,5 +1,7 @@
 #include "render/renderer.h"
 #include "sim/checkpoint.h"
+#include "physics/engine/plant_archive.h"
+#include "sim/state_block.h"
 #include "core/params.h"
 #include <cstring>
 
@@ -53,7 +55,18 @@ void plantSeed(FoliageSystem& f, const FoliageWeather& weather,const Fieldwork::
 }
 }
 
-void Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) const {
+bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) const {
+    if(foliageReady){
+        auto bytes=encodePlants(foliage);
+        if(bytes.empty()) return false;
+        auto packed=packState(bytes);
+        if(packed.empty()) return false;
+        s.canopy=std::move(packed);
+    } else s.canopy.clear();
+    s.plantTime=foliageAccum;
+    s.contactTime=foliage.motion.elapsed();
+    s.contactTicks=foliage.motion.ticks;
+    s.contactDropped=foliage.motion.dropped;
     s.seed=world->seed; s.planet=world->isPlanet;
     s.latitude=world->latitude; s.longitude=world->longitude; s.sector=world->planetSector;
     s.eye=cam.pos; s.yaw=cam.yawDeg; s.pitch=cam.pitchDeg;
@@ -82,9 +95,20 @@ void Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
         auto c=catchment.cells[i];
         if(c.water || c.snow || c.soil || c.brine || c.salt) s.reservoirs[i]=c;
     }
+    return true;
 }
 
-void Renderer::restoreSession(Checkpoint& s) {
+bool Renderer::restoreSession(Checkpoint& s) {
+    if(!s.canopy.empty()){
+        std::vector<uint8_t> bytes;
+        FoliageSystem candidate;
+        if(!unpackState(s.canopy,bytes,plant_archive::maxBytes) ||
+           !decodePlants(candidate,bytes) || !bindPlantActors(candidate,s.crabs,s.items)) return false;
+        foliage=std::move(candidate);
+        foliageReady=true;
+    }
+    foliageAccum=s.plantTime;
+    if(!foliage.motion.restoreClock(s.contactTime,s.contactTicks,s.contactDropped)) return false;
     if(!s.strikes.empty()) restoreRockStrikes(s);
     initPores(&s);
     for(auto [i,px]:s.footprints) std::memcpy(footprintCpu.data()+4*i,&px,4);
@@ -101,7 +125,16 @@ void Renderer::restoreSession(Checkpoint& s) {
         catchment.refresh(Params::I().get("ocean.tide",0),Params::I().get("ocean.salinity",35));
         catchmentDirty=true;
     }
-    if(!foliageReady){ stageShelters(s,0); return; }
+    if(!foliageReady){ stageShelters(s,0); return true; }
+    if(!s.canopy.empty()){
+        // Geometry, cuts and living organs were restored together. Applying
+        // the legacy construction log here would plant each sapling twice.
+        stageShelters(s,0);
+        rebuildFoliageMesh();
+        uploadFoliageBuffers();
+        shadowDirty=true;
+        return true;
+    }
     if(!s.crabs.empty()) foliage.restoreWildlife(s.crabs);
     for(auto& seed:s.work.planted) plantSeed(foliage,foliageWeather,seed);
     for(auto& c:s.work.camps) foliage.plants.push_back(structure(c));
@@ -150,6 +183,7 @@ void Renderer::restoreSession(Checkpoint& s) {
     }
     uploadFoliageBuffers();
     shadowDirty=true;
+    return true;
 }
 
 void Renderer::updateFieldwork(Checkpoint& s,double dt) {

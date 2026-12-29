@@ -27,6 +27,9 @@ struct Region {
     phys::Groundwater::State groundwater;
 
     std::vector<phys::fol::Crab> crabs;
+    std::vector<uint8_t> canopy;
+    double plantTime=0,contactTime=0;
+    uint64_t contactTicks=0,contactDropped=0;
 };
 
 struct Checkpoint : Region {

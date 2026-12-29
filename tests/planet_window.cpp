@@ -74,6 +74,8 @@ int main(int argc,char** argv) {
     assert(renderer.streamPlanet(cam,&session));
     assert(renderer.movingClasts().empty());
     assert(session.work.elevation.empty() && session.sectors.at(0).work.camps.size()==2);
+    assert(!session.sectors.at(0).canopy.empty() && session.sectors.at(0).plantTime>0);
+    const auto oldTicks=session.sectors.at(0).contactTicks;
     assert(session.sectors.at(0).removed.size()==1 && session.sectors.at(0).items.empty());
     assert(parts.size()==1 && parts[0].transported && parts[0].stowed && parts[0].massKg==carried);
     assert(world.clasts.empty());
@@ -96,11 +98,17 @@ int main(int argc,char** argv) {
         assert(restoredBody.angVel[i]==previousBody.angVel[i]);
     }
     assert(restoredBody.massKg==previousBody.massKg);
-    renderer.captureSession(session,cam,1);
+    assert(renderer.captureSession(session,cam,1));
+    assert(session.contactTicks==oldTicks && session.plantTime>0);
     const char* path=argc>1 ? argv[1] : "build/planet-test.sav";
     assert(session.save(path));
     Checkpoint resume;
     assert(resume.load(path));
+    assert(resume.canopy==session.canopy && resume.plantTime==session.plantTime);
+    assert(resume.contactTime==session.contactTime && resume.contactTicks==session.contactTicks);
+    assert(resume.sectors.at(1).canopy==session.sectors.at(1).canopy);
+    resume.canopy.at(resume.canopy.size()/2)^=1;
+    assert(!resume.save(path) && resume.load(path) && resume.canopy==session.canopy);
     assert(resume.items[0].stowed && resume.items[0].massKg==carried && resume.strikes.size()==1);
     assert(resume.fragments.size()==5 && resume.fragments[0].vel[1]==previousBody.vel[1]);
     assert(resume.pores.size()==renderer.rockPores().size() && !resume.pores.empty());
