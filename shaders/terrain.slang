@@ -56,8 +56,15 @@ VSOut terrain_vs_main(VSIn i) {
     return o;
 }
 
+// The ordinary camera and its planar reflection have fixed control flow.
+// Specialize them from a single module so the driver can drop unused work
+// and keep fewer intermediates live. Zero keeps the complete diagnostic
+// and submerged path, including the original per-view clipping behaviour.
+[[vk::constant_id(0)]] const uint TERRAIN_PASS = 0;
 [shader("fragment")]
 float4 terrain_fs_main(VSOut i) : SV_Target {
+    float passMode = TERRAIN_PASS == 0 ? u.p5.x : (TERRAIN_PASS == 2 ? 1.0 : 0.0);
+    float surfaceView = TERRAIN_PASS == 0 ? u.p17.z : 0.0;
     float3 wp = i.wp;
     float2 p = wp.xz;
     // Measure derivatives before divergent clip and material branches.
@@ -67,17 +74,17 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float sea = u.p1.z;
     // Grazing rays from below the mirror plane first cross the underside
     // of the beach. Back-facing soil must not reflect sunlight over itself.
-    if (u.p5.x > 0.5) {
+    if (passMode > 0.5) {
         float3 geom=cross(ddx(wp),ddy(wp));
         if (wp.y<sea || geom.y*dot(geom,u.camPosTime.xyz-wp)<=0.0) discard;
     }
-    float dbg = u.p6.z;
+    float dbg = TERRAIN_PASS == 0 ? u.p6.z : 0.0;
     float3 cam = u.camPosTime.xyz;
     float3 toCam = cam - wp;
     float dist = length(toCam);
     float3 V = toCam / max(dist, 1e-4);
     float2 uvS = i.pos.xy * u.p0.zw;
-    bool camUnder = (u.camFwd.w < 0.5) && (u.p6.w > 0.5);
+    bool camUnder = TERRAIN_PASS == 0 && (u.camFwd.w < 0.5) && (u.p6.w > 0.5);
 
     // ---------------- simulation state (manual bilinear .Load, no sampler dependence)
     float inDom;
@@ -85,7 +92,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // The opaque water surface shades its refracted bed independently.
     // Keep a cheap background under deep water for silhouette coverage.
     // Shallows, underwater cameras and debug modes retain the full material.
-    if (sw.r > 0.48 && inDom > 0.5 && !camUnder && dbg < 0.5 && u.p17.z < 0.5 && u.p5.x < 0.5) {
+    if (sw.r > 0.48 && inDom > 0.5 && !camUnder && dbg < 0.5 && surfaceView < 0.5 && passMode < 0.5) {
         float3 direct = sunLightRadiance() * saturate(u.sunDir.y) / PI;
         float3 bedLit = sandBaseColor(p, 1.0) * (direct + skyAmbientUp(skyTex, sampSky));
         return float4(bedLit * exp(-WATER_SIGMA * sw.r), 1.0);
@@ -102,13 +109,6 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // fade simulation-driven substrate state smoothly across the sim-domain boundary
     float domBlend = swashDomainWeight(p, 2.0) * inDom;
     h *= domBlend; foamF *= domBlend; wetRaw *= domBlend; sed *= domBlend; strand *= domBlend;
-    // Dry, unstranded sand needs neither the two foam grids nor bubble optics.
-    FoamSample foamState = zeroFoamSample();
-    if (h>SWASH_DRY_EPS || strand>0.0018 || (dbg>24.5 && dbg<27.5)) {
-        float foamIn;
-        foamState = sampleFoamPopulation(foamTex, foamAuxTex, p, foamIn);
-        if (domBlend<0.999) foamState = blendFoamSamples(zeroFoamSample(),foamState,domBlend);
-    }
     // stateful player footprint / sand compaction map (world x -80..80, z -24..136)
     float2 fpUV = (p - float2(-80.0, -24.0)) / 160.0;
     bool fpIn = fpUV.x > 0.0 && fpUV.x < 1.0 && fpUV.y > 0.0 && fpUV.y < 1.0;
@@ -123,7 +123,13 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float4 matCell = matTex.Load(int3(matCellI,0));
         return float4(matCell.r,saturate(matCell.g*4.0),matCell.b,1.0);
     }
-    if (dbg > 24.5 && dbg < 27.5) return foamDebugView(dbg, foamState.Ft, foamState.Fr, foamState.Gb, foamState.age, foamState.dx, foamState.dz, foamState.a_s, foamState.a_b, h, max(V.y, 0.25));
+    if (dbg > 24.5 && dbg < 27.5) {
+        float foamIn;
+        FoamSample observed = sampleFoamPopulation(foamTex, foamAuxTex, p, foamIn);
+        if (domBlend<0.999) observed = blendFoamSamples(zeroFoamSample(),observed,domBlend);
+        return foamDebugView(dbg, observed.Ft, observed.Fr, observed.Gb, observed.age, observed.dx,
+                             observed.dz, observed.a_s, observed.a_b, h, max(V.y,0.25));
+    }
 
     // ---------------- canonical substrate wetness (shoreTex.r) and suspended sediment tint
     float wetParam = clamp(u.p3.x, 0.0, 2.0);
@@ -155,7 +161,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float3 stores = catchmentTex.SampleLevel(sampClamp,catchUV,0).xyz * domBlend;
     float4 mineralsAtSurface=mineralTex.SampleLevel(sampClamp,catchUV,0);
     float carbonateCover = (1.0-exp(-mineralsAtSurface.x))*domBlend;
-    if ((u.p17.z>4.5 || (dbg>28.5 && dbg<29.5)) && u.p5.x<0.5) {
+    if ((surfaceView>4.5 || (dbg>28.5 && dbg<29.5)) && passMode<0.5) {
         // Filter wet samples separately so a dry cell cannot masquerade
         // as a strongly acidic film on a wet/dry boundary.
         float mask=mineralsAtSurface.w;
@@ -164,17 +170,17 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float saturation=solution.y/(1.0+solution.y);
         float grains=sqrt(carbonateCover);
         if(dbg>28.5) return float4(grains,pH*mask*domBlend,saturation*mask*domBlend,1);
-        float measure=u.p17.z<5.5?pH:saturation;
+        float measure=surfaceView<5.5?pH:saturation;
         float3 scale=lerp(float3(1.0,0.20,0.025),float3(0.015,0.11,0.18),saturate(2.0*measure));
         scale=lerp(scale,float3(0.03,0.78,0.68),saturate(2.0*measure-1.0));
-        return float4(u.p17.z>6.5 ? float3(grains) : scale*(mask*domBlend),1);
+        return float4(surfaceView>6.5 ? float3(grains) : scale*(mask*domBlend),1);
     }
     float4 ground = 0.0;
-    if (stores.x>0.0 || u.p17.z>0.5 || (u.p17.y>0.5 && wet>0.25)) ground = surfaceTex.SampleLevel(sampClamp,catchUV,0);
-    if (u.p17.z>0.5 && u.p5.x<0.5) {
-        float a = u.p17.z<1.5 ? saturate((ground.x+15.0)/65.0) :
-                  u.p17.z<2.5 ? saturate(ground.y/70.0) :
-                  u.p17.z<3.5 ? saturate((log2(max(ground.z,1.0e-12))*0.30103+12.0)/13.0) :
+    if (stores.x>0.0 || surfaceView>0.5 || (u.p17.y>0.5 && wet>0.25)) ground = surfaceTex.SampleLevel(sampClamp,catchUV,0);
+    if (surfaceView>0.5 && passMode<0.5) {
+        float a = surfaceView<1.5 ? saturate((ground.x+15.0)/65.0) :
+                  surfaceView<2.5 ? saturate(ground.y/70.0) :
+                  surfaceView<3.5 ? saturate((log2(max(ground.z,1.0e-12))*0.30103+12.0)/13.0) :
                   0.5+0.5*sign(ground.w)*saturate(log2(1.0+abs(ground.w))/12.0);
         float3 cold = lerp(float3(0.01,0.02,0.28),float3(0.02,0.95,0.83),saturate(a*2.0));
         float3 thermal = lerp(cold,float3(1.65,0.13,0.01),saturate(2.0*a-1.0));
@@ -425,7 +431,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float2 uv = uvS + float2(glossN.x,-glossN.z)*0.065;
         float2 edge = smoothstep(0.0,0.075,min(uv,1.0-uv));
         reflPlanarS = skyReflS;
-        if (u.p5.x<0.5 && u.p18.y>0.0)
+        if (passMode<0.5 && u.p18.y>0.0)
             reflPlanarS = lerp(skyReflS,reflTex.SampleLevel(sampClamp,uv,0.0).rgb,edge.x*edge.y);
         reflS = lerp(skyReflS,reflPlanarS,u.p18.y*(0.5 + 0.5*exp(-dist*0.004)));
     }
@@ -440,9 +446,16 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     sandCol = lerp(sandCol,grassLit,grassMask);
     sandCol = lerp(sandCol,rockLit,rockMask*(1.0-0.45*grassMask));
 
+    // Dry, unstranded sand needs neither the two foam grids nor bubble optics.
+    FoamSample foamState = zeroFoamSample();
+    if (h>SWASH_DRY_EPS || strand>0.0018) {
+        float foamIn;
+        foamState = sampleFoamPopulation(foamTex, foamAuxTex, p, foamIn);
+        if (domBlend<0.999) foamState = blendFoamSamples(zeroFoamSample(),foamState,domBlend);
+    }
     // ---------------- simulated thin water sheet (h > minDepth) over the bed
     float3 col = sandCol;
-    if ((sheetCover > 0.0005 || h > SWASH_DRY_EPS) && u.p5.x < 0.5 && !camUnder) {
+    if ((sheetCover > 0.0005 || h > SWASH_DRY_EPS) && passMode < 0.5 && !camUnder) {
         // Free-surface normal: eta = bed + h, so grad(eta) = grad(bed) + grad(h) (at rest
         // grad(h) = -grad(bed) => flat water normal). Clamp slope, add flow micro-ripples.
         float2 hg = clamp(g + swashHeightGrad(swashTex, p, 0.5), -0.45, 0.45);
@@ -470,7 +483,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     }
 
     // ---------------- stranded dry foam crust from bed.b (population slab + cracks)
-    if (strand > 0.0018 && u.p5.x < 0.5) {
+    if (strand > 0.0018 && passMode < 0.5) {
         col = applyStrandedFoam(col, p, strand, foamState.dx, foamState.dz, foamState.age,
                                 Ns, L, sh, sunRad, skyAmb, pix, sedTint, sheetCover);
     }

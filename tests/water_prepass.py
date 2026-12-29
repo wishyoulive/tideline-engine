@@ -13,8 +13,11 @@ def main():
     cli = ArgumentParser(description=__doc__)
     cli.add_argument("--exe", default=EXE)
     cli.add_argument("--size", nargs=2, type=int, default=(640, 360))
-    cli.add_argument("--check-culling", action="store_true", help="compare clipped and complete geometry")
+    mode=cli.add_mutually_exclusive_group()
+    mode.add_argument("--check-culling", action="store_true", help="compare clipped and complete geometry")
+    mode.add_argument("--check-terrain", action="store_true", help="compare specialized and general terrain passes")
     cli.add_argument("--frames", type=int, default=6)
+    cli.add_argument("--warmup", type=int, default=5)
     args = cli.parse_args()
     cases = [
         ("beach", ["--preset", "1"], ""),
@@ -26,6 +29,13 @@ def main():
         ("dry", ["--sim-init", "dry", "--preset", "4"], ""),
     ]
     setting="render.waterPrepass"
+    if args.check_terrain:
+        setting="render.terrainVariants"
+        cases.extend([
+            ("bubbles", ["--preset","2"], "set debug.view 25"),
+            ("soil", ["--preset","1"], "set debug.surface 5"),
+            ("film", ["--preset","1"], "set debug.view 5"),
+        ])
     if args.check_culling:
         setting="render.culling"
         cases.extend([
@@ -40,12 +50,13 @@ def main():
             for pre in ((0,1) if index%2==0 else (1,0)):
                 shot=Path(temp)/f"{name}-{pre}.png"
                 command = [args.exe, "--seed", "1337", *camera, "--width", str(args.size[0]),
-                           "--height", str(args.size[1]), "--warmup", "5", "--bench", str(args.frames),
+                           "--height", str(args.size[1]), "--warmup", str(args.warmup), "--bench", str(args.frames),
                            "--exec", f"set {setting} {pre}; {mode}", "--shot", str(shot)]
                 result=subprocess.run(command, capture_output=True, text=True, timeout=180)
                 log=result.stdout+result.stderr
                 if result.returncode or not shot.exists():
                     raise RuntimeError(log)
+                assert setting+" = " in log, log
                 frames[pre]=read_png(str(shot))["data"]
                 times=[float(v) for v in re.findall(r"\bmain=([0-9.]+)",log)]
                 gpu[pre]=median(times[-args.frames:]) if times else 0

@@ -457,7 +457,7 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
@@ -1718,8 +1718,19 @@ void Renderer::createPipelines(){
 
     pipeSky = g.makeGraphics(mainRP, scenePipeLayout, sSkyVS, "sky_vs_main", sSkyFS, "sky_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, 1, true);
-    pipeTerrain = g.makeGraphics(mainRP, scenePipeLayout, sTerrVS, "terrain_vs_main", sTerrFS, "terrain_fs_main", b2, a2,
-                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
+    // Same SPIR-V and attributes for all passes. Bake the camera class into the
+    // fragment stage so the common over-water case can discard the clip branch,
+    // diagnostics and submerged column integrations before register allocation.
+    auto makeTerrain=[&](uint32_t pass){
+        VkSpecializationMapEntry entry{0,0,sizeof(pass)};
+        VkSpecializationInfo spec{1,&entry,sizeof(pass),&pass};
+        return g.makeGraphics(mainRP, scenePipeLayout, sTerrVS, "terrain_vs_main", sTerrFS, "terrain_fs_main", b2, a2,
+                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS,
+                              VK_CULL_MODE_NONE, 1, true, true, &spec);
+    };
+    pipeTerrain = makeTerrain(0);
+    pipeTerrainAir = makeTerrain(1);
+    pipeTerrainMirror = makeTerrain(2);
     pipeGrip = g.makeGraphics(mainRP, scenePipeLayout, sRockVS, "rock_vs_main", sGripFS, "grip_fs_main", b3, a3,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
     pipeWeave = g.makeGraphics(mainRP, scenePipeLayout, sRockVS, "rock_vs_main", sWeaveFS, "weave_fs_main", b3, a3,
@@ -2784,6 +2795,8 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         shadowDirty=false;
     }
     bool skyOnly = (int)Params::I().get("debug.view", 0.0) == 7;
+    const bool fixedTerrain = params.get("render.terrainVariants",1)>0.5 &&
+                              params.get("debug.view",0)==0 && params.get("debug.surface",0)==0;
     // ---- reflection pass (planar mirror): sky + terrain + rocks with mirrored clip matrix
     {
         VkClearValue cv[2]{};
@@ -2797,7 +2810,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         if(!skyOnly && Params::I().get("refl.enabled", 1.0) > 0.0){
             VkDeviceSize off=0;
             // terrain (sheet/water overlay is guarded off for passMode>0.5 in terrain.slang)
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTerrain);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fixedTerrain ? pipeTerrainMirror : pipeTerrain);
             vkCmdBindVertexBuffers(cmd, 0, 1, &terrainVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, terrainIB.handle, 0, VK_INDEX_TYPE_UINT32);
             drawVisible(terrainBatches,1);
@@ -2844,7 +2857,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             if(pipeOceanCover && !mineralView && params.get("render.waterPrepass",1)>0.5 && params.get("debug.view",0)==0)
                 drawWater(true);
             // terrain
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTerrain);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fixedTerrain && !lastCamUnder ? pipeTerrainAir : pipeTerrain);
             vkCmdBindVertexBuffers(cmd, 0, 1, &terrainVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, terrainIB.handle, 0, VK_INDEX_TYPE_UINT32);
             drawVisible(terrainBatches);

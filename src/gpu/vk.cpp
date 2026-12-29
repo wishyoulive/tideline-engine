@@ -551,12 +551,14 @@ VkPipeline Gpu::makeGraphics(VkRenderPass rp, VkPipelineLayout layout,
                              const std::vector<VkVertexInputBindingDescription>& bindings,
                              const std::vector<VkVertexInputAttributeDescription>& attrs,
                              VkPrimitiveTopology topo, int blendMode, bool depthTest, bool depthWrite,
-                             VkCompareOp depthOp, VkCullModeFlags cull, int colorCount, bool hasDepth, bool writeColor){
+                             VkCompareOp depthOp, VkCullModeFlags cull, int colorCount, bool hasDepth, bool writeColor,
+                             const VkSpecializationInfo* fragmentSpec){
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT; stages[0].module = vs; stages[0].pName = vsEntry;
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = fs; stages[1].pName = fsEntry;
+    stages[1].pSpecializationInfo = fragmentSpec;
     VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     vi.vertexBindingDescriptionCount = (uint32_t)bindings.size();
     vi.pVertexBindingDescriptions = bindings.empty() ? nullptr : bindings.data();

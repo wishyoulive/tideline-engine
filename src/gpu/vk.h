@@ -79,7 +79,8 @@ struct Gpu {
                             VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
                             int blendMode = 0, bool depthTest = true, bool depthWrite = true,
                             VkCompareOp depthOp = VK_COMPARE_OP_LESS, VkCullModeFlags cull = VK_CULL_MODE_NONE,
-                            int colorCount = 1, bool hasDepth = true, bool writeColor = true);
+                            int colorCount = 1, bool hasDepth = true, bool writeColor = true,
+                            const VkSpecializationInfo* fragmentSpec = nullptr);
     VkPipeline makeCompute(VkPipelineLayout layout, VkShaderModule cs, const char* entry);
 
     // Commands

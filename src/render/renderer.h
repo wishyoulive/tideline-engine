@@ -357,6 +357,7 @@ private:
 
     // pipelines
     VkPipeline pipeWeave=VK_NULL_HANDLE,pipeGrip=VK_NULL_HANDLE;
+    VkPipeline pipeTerrainAir = VK_NULL_HANDLE, pipeTerrainMirror = VK_NULL_HANDLE;
     VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE, pipeTerrainDepth = VK_NULL_HANDLE,
                pipeOcean = VK_NULL_HANDLE, pipeOceanCover = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,
