@@ -7,14 +7,6 @@ namespace tl::phys::w3d {
 // ============================================================================
 // 1. Moist thermodynamics
 // ============================================================================
-double satVaporPressureWater(double T) {
-    double Tc = T - T0C;
-    return 611.21 * std::exp((18.678 - Tc / 234.5) * (Tc / (257.14 + Tc)));
-}
-double satVaporPressureIce(double T) {
-    double Tc = T - T0C;
-    return 611.15 * std::exp((23.036 - Tc / 333.7) * (Tc / (279.82 + Tc)));
-}
 double satMixingRatio(double T, double p, bool ice) {
     double es = ice ? satVaporPressureIce(T) : satVaporPressureWater(T);
     es = std::min(es, 0.99 * p);

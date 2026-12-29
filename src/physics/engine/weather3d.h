@@ -46,6 +46,7 @@
 //   v: nx*(ny+1)*nz  (face j at y = j*dy, between cells j-1 and j; periodic: v[ny]=v[0])
 //   w: nx*ny*(nz+1)  (face k at z = zf[k], between cells k-1 and k; w[0]=w[nz]=0)
 // ============================================================================
+#include <cmath>
 #include <vector>
 #include <cstddef>
 
@@ -88,8 +89,14 @@ inline double latentHeatSublimation(double T)  { return Ls0 + (Cpv - Ci) * (T - 
 // Saturation vapour pressure [Pa]: Buck (1981) / Alduchov-Eskridge (1996)
 // over liquid water (611.21 Pa, 18.678, 234.5, 257.14) and Buck (1981) over ice
 // (611.15 Pa, 23.036, 333.7, 279.82); valid -80C .. +50C, accuracy < 0.2%.
-double satVaporPressureWater(double T);
-double satVaporPressureIce(double T);
+inline double satVaporPressureWater(double T) {
+    double Tc = T - T0C;
+    return 611.21 * std::exp((18.678 - Tc / 234.5) * (Tc / (257.14 + Tc)));
+}
+inline double satVaporPressureIce(double T) {
+    double Tc = T - T0C;
+    return 611.15 * std::exp((23.036 - Tc / 333.7) * (Tc / (279.82 + Tc)));
+}
 // Saturation mixing ratio [kg/kg] with the e_s >= p guard.
 double satMixingRatio(double T, double p, bool ice = false);
 // d(qs)/dT along saturation with Clausius-Clapeyron [1/K].
