@@ -24,12 +24,17 @@ def compare(a, b):
     return size
 
 
-def check(folder, gpu):
+def check(folder, gpu, live):
     name = "gpu" if gpu else "cpu"
+    if live:
+        name += "-live"
     common = ["--width", "320", "--height", "180", "--validate"]
+    weather = "set weather.timeScale 6; set sky.clouds 0.55" if live else "set weather.precipitation 0.3"
     initial = ["--seed", "1337", "--warmup", "2", "--preset", "3", "--exec",
                f"set physics.gpu {gpu}; set ocean.swell 1.21; set wind.speed 6.7; "
-               "set swash.foam.initGb 0.00003; set weather.precipitation 0.3"]
+               f"set swash.foam.initGb 0.00003; {weather}"]
+    if live:
+        initial.append("--live")
     hashes = {}
 
     def simulate(tag, frames, *extra):
@@ -39,6 +44,7 @@ def check(folder, gpu):
                   "--dump-sim", folder / name, "--save", path)
         found = re.search(r" hash=([a-f0-9]+) now=([0-9.]+)", log)
         assert found, log
+        assert ("[atmosphere]" in log) == live, log
         hashes[tag] = found[1]
         print(f"{path.name}   {path.stat().st_size:9d} bytes   water {found[1]}   {found[2]} m³", flush=True)
         return path
@@ -62,6 +68,7 @@ def check(folder, gpu):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--live", action="store_true", help="Include live weather and its coupling to the coast")
     parser.add_argument("--backend", choices=["gpu", "cpu", "both"], default="both")
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
@@ -69,4 +76,4 @@ if __name__ == "__main__":
         out.mkdir(exist_ok=True, parents=True)
         for mode in (1, 0):
             if args.backend in ("both", "gpu" if mode else "cpu"):
-                check(out, mode)
+                check(out, mode, args.live)

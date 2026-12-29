@@ -35,6 +35,7 @@ struct Hydrology {
         double precipitation=0, evaporation=0, drainage=0, marineSalt=0;
         double runoff=0, exportedSalt=0, leachedSalt=0;
         double externalJ=0, exportedJ=0, jouleJ=0, groundC=0, sensibleJ=0;
+        double airSensibleJ=0; // positive into air, excludes seabed to seawater exchange
         // Joule heat is an internal transfer. It is already represented in
         // the electrical work included in externalJ.
     } budget;
@@ -212,6 +213,7 @@ private:
                 const double delivered=marine ? 0 : incoming-flux.precipitationJm2;
                 step.externalJ+=(delivered+flux.netHeatJm2+flux.electricalWorkJm2)*area;
                 step.sensibleJ+=flux.sensibleJm2*area;
+                if(!marine) step.airSensibleJ-=flux.sensibleJm2*area;
                 step.jouleJ+=flux.jouleJm2*area;
                 step.groundC+=flux.groundChargeCm2*area;
                 step.evaporation+=flux.evaporationKgM2*area;
@@ -311,6 +313,7 @@ private:
         budget.jouleJ+=step.jouleJ;
         budget.groundC+=step.groundC;
         budget.sensibleJ+=step.sensibleJ;
+        budget.airSensibleJ+=step.airSensibleJ;
         aquifer.advance(*this,f,interval);
     }
 };

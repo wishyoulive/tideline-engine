@@ -2,6 +2,7 @@
 #include "core/params.h"
 #include "sim/state_block.h"
 #include "sim/coast_archive.h"
+#include "sim/atmosphere.h"
 #include "sim/cpu_coast_archive.h"
 #include "physics/engine/plant_archive.h"
 #include <bit>
@@ -260,13 +261,28 @@ void region(Archive<reading>& a, R& s, uint32_t version){
         }
     }
     if(version>=8) coastState(a,s.coast);
+    if(version>=9){
+        a(s.hydroBudget.airSensibleJ,s.airClock,s.airWater,s.airHeat);
+        a.good &= s.airClock>=0 && s.airClock<phys::Hydrology::interval;
+        // Weather energy and water totals span a whole column, with a
+        // wider range than ordinary actor positions and local inventories.
+        uint32_t n=uint32_t(s.atmosphere.size());
+        a(n);
+        if(!a.good || n>16384 || s.atmosphere.size()>16384){ a.good=false; return; }
+        if constexpr(reading) s.atmosphere.resize(n);
+        a.raw(s.atmosphere.data(),n*sizeof(double));
+        if(n && a.good){
+            Atmosphere test;
+            a.good=test.restore(s.atmosphere);
+        }
+    }
 }
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=8;
+    uint32_t tag=0x45444954, version=9;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>8) return false;
+    if(tag!=0x45444954 || version<1 || version>9) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||
@@ -307,8 +323,13 @@ bool encode(Archive<reading>& a, C& s) {
 
 void Checkpoint::captureSettings(){
     settings.clear();
-    for(auto p:Params::I().list()) if(simulationSetting(p->path))
-        settings.push_back({p->path,p->value});
+    for(auto p:Params::I().list()) if(simulationSetting(p->path)){
+        // The automatic default depends on the presentation mode. Persist
+        // the actual choice so CLI replays of windowed games also evolve.
+        double value=p->value;
+        if(p->path=="weather.live" && value<0) value=atmosphere.empty()?0.:1.;
+        settings.push_back({p->path,value});
+    }
 }
 
 bool Checkpoint::applySettings() const {

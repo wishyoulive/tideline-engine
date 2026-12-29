@@ -29,6 +29,8 @@ struct Region {
 
     std::vector<phys::fol::Crab> crabs;
     CoastCheckpoint coast;
+    std::vector<double> atmosphere;
+    double airClock=0,airWater=0,airHeat=0;
     std::vector<uint8_t> canopy;
     double plantTime=0,contactTime=0;
     uint64_t contactTicks=0,contactDropped=0;

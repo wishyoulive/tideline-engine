@@ -21,7 +21,7 @@ enum {
     U_CLIP0=0, U_CLIP1, U_CLIP2, U_CLIP3, U_CAMPOS, U_CAMRIGHT, U_CAMUP, U_CAMFWD,
     U_SUNDIR, U_SUNCOLOR, U_SUNVP0, U_SUNVP1, U_SUNVP2, U_SUNVP3,
     U_P0, U_P1, U_P2, U_P3, U_P4, U_P5, U_P6, U_P7, U_P8, U_P9, U_P10, U_P11, U_P12,
-    U_P13, U_P14, U_P15, U_P16, U_P17, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE, U_P18 = U_WAVE + 23, U_P19, U_SHADOW_TILES
+    U_P13, U_P14, U_P15, U_P16, U_P17, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE, U_P18 = U_WAVE + 23, U_P19, U_SHADOW_TILES, U_WEATHER=U_SHADOW_TILES+3
 };
 static inline void set4(UboData& d, int idx, float x, float y, float z, float w){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=w; }
 static inline void setRows(UboData& d, int base, const float rows[4][4]){
@@ -210,7 +210,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         fprintf(stderr, "[vk] Render target allocation failed. Try a smaller resolution.\n");
         return false;
     }
-    if(!swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !surfaceTex.image || !catchmentStaging.mapped || !matTex.image){
+    if(!climateTex.image || !climateStaging.mapped || !swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !surfaceTex.image || !catchmentStaging.mapped || !matTex.image){
         fprintf(stderr,"[vk] FATAL: coast texture allocation failed\n"); return false;
     }
     fprintf(stderr,"[dbg] createRenderPasses...\n"); fflush(stderr);
@@ -246,7 +246,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(28, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(29, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(30, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(31, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(31, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     simLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -272,7 +273,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(7, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     swashLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -418,6 +420,7 @@ void Renderer::destroyImages(){
     auto& g = *gpu;
     destroySizeDependentImages();
     auto di=[&](Img& i){ g.destroyImage(i); };
+    di(climateTex); g.destroyBuffer(climateStaging);
     di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex); di(cloudShapeTex);
     di(matTex);
     for(int k=0;k<2;k++){ di(swashTex[k]); di(bedTex[k]); di(shoreTex[k]); di(foamTex[k]); di(foamAuxTex[k]); }
@@ -637,6 +640,12 @@ void Renderer::createImages(int width, int height){
     footprintStamps = 0;
     // 3D tileable cloud shape/detail volume (64^3 RGBA8): R=base fbm, G=mid fbm/billow,
     // B=inverted 3D Worley puffs, A=high-frequency erosion detail. Generated once on CPU.
+    climateTex=g.createImage3D(8,8,8,VK_FORMAT_R32G32B32A32_SFLOAT,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+    climateStaging=g.createBuffer(sizeof(air.volume),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
+    if(!climateTex.image || !climateStaging.mapped) return;
+    climateDirty=true;
+    g.immediateSubmit([&](VkCommandBuffer cmd){uploadAtmosphere(cmd);});
     cloudShapeTex = g.createImage3D(64, 64, 64, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     sampClamp = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     sampShadow = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -777,6 +786,12 @@ bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
     auto mode=session && session->coast.active() ? SwashInitMode(session->coast.mode) : SwashInitMode::Beach;
     initSwash(swashInitModeName(mode),Params::I().getf("ocean.tide",0));
     if(session && !restoreSession(*session)) return false;
+    if(session && weatherCoupled()){
+        // Cross-sector travel keeps global controls but must not turn the
+        // previous sector's measured wind into the new boundary forcing.
+        Params::I().set("wind.speed",air.now.wind);
+        Params::I().set("wind.angle",air.now.heading);
+    }
     writeDescriptors();
     shadowDirty = true;
     return true;
@@ -1058,7 +1073,7 @@ void Renderer::initFoliage(){
     foliageWeather.airTempC = 22.0;
     foliageWeather.humidity = 0.62;
     foliageWeather.rainRate = 0.0;
-    foliageWeather.cloudCover = P.getf("sky.clouds", 0.16f);
+    foliageWeather.cloudCover = weatherCoupled() ? air.now.optics.cloudFraction : P.getf("sky.clouds", 0.16f);
     foliageWeather.sunElevationRad = (double)P.getf("sun.elevation", 12.0f) * 3.14159265358979323846 / 180.0;
     foliageWeather.sunAzimuthRad = (double)P.getf("sun.azimuth", 0.0f) * 3.14159265358979323846 / 180.0;
     foliageWeather.sunIntensity = P.getf("sun.intensity", 1.0f);
@@ -1257,10 +1272,6 @@ int Renderer::harvestNear(float x, float z, float vx, float vz){
     return shape;
 }
 
-static Precipitation scenePrecipitation(const phys::fol::FoliageWeather& weather){
-    return precipitation(Params::I(), float(weather.rainRate / Precipitation::maxFlux), float(weather.airTempC));
-}
-
 void Renderer::prepareDetail(const CameraState& cam) {
     const auto& p=Params::I();
     V3 forward,right,up;
@@ -1286,7 +1297,7 @@ void Renderer::stepFoliage(double time, float dt){
     // Live parameters always reflected; external weather supplies temperature/humidity/rain/soil.
     foliageWeather.windSpeed = P.getf("wind.speed", 4.5f) * P.getf("foliage.windResponse", 1.0f);
     foliageWeather.windDirRad = P.getf("wind.angle", 0.0f);
-    foliageWeather.cloudCover = P.getf("sky.clouds", 0.16f);
+    foliageWeather.cloudCover = weatherCoupled() ? air.now.optics.cloudFraction : P.getf("sky.clouds", 0.16f);
     foliageWeather.sunElevationRad = (double)P.getf("sun.elevation", 12.0f) * 3.14159265358979323846 / 180.0;
     foliageWeather.sunAzimuthRad = (double)P.getf("sun.azimuth", 0.0f) * 3.14159265358979323846 / 180.0;
     foliageWeather.sunIntensity = P.getf("sun.intensity", 6.0f)/6.0;
@@ -1345,7 +1356,7 @@ void Renderer::stepFoliage(double time, float dt){
             }
             localsPtr=&foliageLocals;
         }
-        const auto precip = scenePrecipitation(foliageWeather);
+        const auto precip = precipitationNow();
         localWeather.rainRate = precip.liquid() * Precipitation::maxFlux;
         localWeather.airTempC = precip.airTempC;
         for(int tick=0;tick<plantsDue;++tick){
@@ -1453,6 +1464,7 @@ void Renderer::writeDescriptors(){
         writeImg(g, ds, 14, matTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 15, shoreTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSsbo(g, ds, 16, worldDataBuf, sizeof(WorldData));
+        writeImg(g,ds,32,climateTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 17, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 18, sampNoise);
         writeImg(g, ds, 19, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1495,6 +1507,7 @@ void Renderer::writeDescriptors(){
     writeImg(g, dsetPost, 3, bloomA.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     writeImg(g, dsetPost, 4, uiTex.view ? uiTex.view : dummy8.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     writeImg(g, dsetPost, 5, cloudNoiseTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g,dsetPost,32,climateTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     writeImg(g, dsetPost, 6, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     writeSampler(g, dsetPost, 7, sampNoise);
     writeImg(g, dsetPost, 8, skyLut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1949,7 +1962,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     set4(d, U_CAMUP, up.x, up.y, up.z, aspect);
     set4(d, U_CAMFWD, fwd.x, fwd.y, fwd.z, (float)passMode);
     set4(d, U_SUNDIR, sunDirIntensity.x, sunDirIntensity.y, sunDirIntensity.z, sunDirIntensity.w);
-    const auto precip = scenePrecipitation(foliageWeather);
+    const auto precip = precipitationNow();
     const auto strike = lightningAt(P, precip, time);
     set4(d, U_SUNCOLOR, sunColor.x, sunColor.y, sunColor.z, strike.flash);
     set4(d, U_P0, (float)pw, (float)ph, 1.0f/(float)pw, 1.0f/(float)ph);
@@ -2000,6 +2013,18 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
             (float)P.get("post.saturation", 1.04), (float)P.get("sky.cloud.ambient", 0.85));
     set4(d, U_P17, (float)VW / W, (float)P.get("surface.energy", 1), (float)P.get("debug.surface", 0),
             (float)P.get("render.sharpness", 0.35));
+    if(weatherCoupled()){
+        const auto& out=air.now;
+        const auto& c=out.optics;
+        d.f[U_P3][3]=float(c.cloudFraction);
+        if(c.cloudTopM>c.cloudBaseM){
+            set4(d,U_P15,c.cloudBaseM,c.cloudTopM,out.cloudX,out.cloudZ);
+            d.f[U_P16][0]=float(std::clamp(out.extinction,0.001,0.2));
+        }
+        const double scale=P.get("weather.timeScale",1);
+        set4(d,U_WEATHER,P.getf("weather.volume",1),float(air.elapsed()),float(out.extinction),
+             float(airClock*(scale>0 ? scale : 1)));
+    }
     // W1 water optics clarity -> p18 slot 59
     precipitationCount = !lastCamUnder && d.f[U_P6][2] == 0.0f ? uint32_t(24000 * precip.intensity) : 0;
     set4(d, U_P18, 0.35f, (float)P.get("refl.enabled", 1.0), precip.intensity, precip.snowFraction);
@@ -2459,6 +2484,7 @@ void Renderer::computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget){
 }
 
 void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time, float dt, bool advanceParticles){
+    uploadAtmosphere(cmd);
     cmdUploadFootprints(cmd); // Also cover paused frames and the CPU coast backend.
     if(skyDirty){ cmdGenerateSky(cmd); skyDirty = false; }
     if(advanceParticles) cmdParticles(cmd, true, time, dt);
@@ -2715,6 +2741,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     prepareDetail(cam);
     uploadShelters();
     publishPores();
+    advanceAtmosphere(advanceParticles ? dt : 0);
     stepFoliage(time, dt);
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
@@ -2967,14 +2994,16 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
     swAudio = {}; swTileAccum = 0;
     if(!gpu || !world) return;
     catchment.reset();
-    initPores();
-    const auto p=scenePrecipitation(foliageWeather);
-    const double waterC=Params::I().get("ocean.temperatureC",18);
     using Grid = phys::Hydrology;
     for(int j=0;j<Grid::nz;++j) for(int i=0;i<Grid::nx;++i) {
         float x=SWASH_X0+(i+0.5f)*float(Grid::dx), z=SWASH_Z0+(j+0.5f)*float(Grid::dx);
-        const int k=j*Grid::nx+i;
-        classifyGround(k,x,z);
+        classifyGround(j*Grid::nx+i,x,z);
+    }
+    resetAtmosphere();
+    initPores();
+    const auto p=precipitationNow();
+    const double waterC=Params::I().get("ocean.temperatureC",18);
+    for(int k=0;k<Grid::count;++k){
         const double temperature=catchment.terrain[k]<seaLevel ? waterC : p.airTempC;
         catchment.columns[k]={temperature,temperature,0};
     }
@@ -3128,7 +3157,7 @@ void Renderer::classifyGround(int i,float x,float z) {
 }
 
 void Renderer::advanceCatchment(double dt) {
-    const auto p=scenePrecipitation(foliageWeather);
+    const auto p=precipitationNow();
     auto& params=Params::I();
     phys::Hydrology::Forcing f;
     f.rain=p.liquid()*Precipitation::maxFlux;
@@ -3158,6 +3187,13 @@ void Renderer::advanceCatchment(double dt) {
         const double diffuse=0.25*(1-direct);
         b.solarWm2=1361*std::max(0.0f,sun.y)*(direct+diffuse)*(1-0.72*cloud)*
                    std::max(0.0,params.get("sun.intensity",6)/6);
+    }
+    if(weatherCoupled()){
+        // The atmosphere already accounted for direct and diffuse shortwave
+        // scattering. Applying a second cloud-cover multiplier loses energy.
+        b.solarWm2=std::max(0.,air.now.solar);
+        if(air.now.longwave>0)
+            b.skyC=std::pow(air.now.longwave/5.670374419e-8,0.25)-273.15;
     }
     catchmentDirty |= catchment.advance(dt,f);
     advancePores(dt,f);
@@ -3218,7 +3254,7 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
     waveStep.wind=sp.windSpeed;
     waveStep.tide=sp.seaLevel+sp.inflowMean;
     waveStep.swell=params.getf("ocean.swell",1);
-    const double rainFlux = scenePrecipitation(foliageWeather).liquid() * Precipitation::maxFlux;
+    const double rainFlux = precipitationNow().liquid() * Precipitation::maxFlux;
     const auto film = phys::shoreFilmStep(dtSub, sp.dryTau, rainFlux);
     int cur = swashCur;
     for(int s=0; s<nsub; ++s){
@@ -3291,7 +3327,7 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
     }
     if(!coast) return;
     const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
-    const double rainFlux = scenePrecipitation(foliageWeather).liquid() * Precipitation::maxFlux;
+    const double rainFlux = precipitationNow().liquid() * Precipitation::maxFlux;
     advanceCatchment(dt);
     coast->sim.params.reactions.swap(reactions);
     coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse, rainFlux);
@@ -3323,6 +3359,7 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
 }
 
 void Renderer::stepSwash(double time, float dt){
+    advanceAtmosphere(dt);
     if(!gpu || !world) return;
     refreshWaveField();
     writeWaveUbo();
@@ -3338,7 +3375,7 @@ void Renderer::stepSwash(double time, float dt){
     }
     if(!coast) return;
     const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
-    const double rainFlux = scenePrecipitation(foliageWeather).liquid() * Precipitation::maxFlux;
+    const double rainFlux = precipitationNow().liquid() * Precipitation::maxFlux;
     advanceCatchment(dt);
     coast->sim.params.reactions.swap(reactions);
     coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse, rainFlux);
@@ -3768,6 +3805,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     prepareDetail(cam);
     uploadShelters();
     publishPores();
+    advanceAtmosphere(advanceParticles ? dt : 0);
     stepFoliage(time, dt);
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);

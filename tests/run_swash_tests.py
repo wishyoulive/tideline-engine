@@ -557,7 +557,7 @@ def test_static():
     parts = open(os.path.join(shaders, "particles.slang"), encoding="utf-8", errors="replace").read()
     SUITE.check(tid, "particles moved to binding 10 (no collision with bedTex)", "vk::binding(10, 0)" in parts, "")
     main = open(os.path.join(src, "main.cpp"), encoding="utf-8", errors="replace").read()
-    SUITE.check(tid, "debug.view registered with soft max 27", re.search(r'P\.define\("debug\.view",[^;]*?,\s*27\.0\);', main, re.S) is not None, "")
+    SUITE.check(tid, "debug.view registered with soft max 28", re.search(r'P\.define\("debug\.view",[^;]*?,\s*28\.0\);', main, re.S) is not None, "")
     SUITE.check(tid, "debug views 10-14 implemented in common swashDebugView", "swashDebugView" in common and "view < 13.5" in common, "")
     SUITE.info(tid, "particles_sim.slang legacy shoreZ respawn (outside swash solver/rendering)", "particles_sim.slang:98 still calls shoreZ (known cross-worker item)")
     # ---- rendering world-quality contracts (w5): shared scene bindings 14/15, 3D cloud volume,
@@ -572,8 +572,14 @@ def test_static():
                 "createImage3D(64, 64, 64" in rsrc and ".add(17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE" in rsrc and
                 ".add(18, VK_DESCRIPTOR_TYPE_SAMPLER" in rsrc and "writeImg(g, ds, 17, cloudShapeTex.view" in rsrc,
                 "")
-    SUITE.check(tid, "FrameUB extended to 64 float4 slots (p13..p19 and shadow tiles)",
-                "float f[64][4]" in rh and "float4 shadowTile[3];" in common and all(("float4 p%d;" % i) in common for i in range(13, 20)), "")
+    def vectors(structure, dtype):
+        body = common.split("struct " + structure + " {", 1)[1].split("};", 1)[0]
+        return sum(int(n or 1) for n in re.findall(r"^\s*" + dtype + r"\s+\w+(?:\[(\d+)\])?;", body, re.M))
+    frame_size = vectors("FrameUB", "float4") + vectors("FrameUB", "WaveUB") * vectors("WaveUB", "float4")
+    SUITE.check(tid, "C++ and shader frame sizes agree including wave, cloud and shadow fields",
+                ("struct UboData { float f[%d][4]" % frame_size) in rh and
+                "float4 shadowTile[3];" in common and "float4 weather;" in common and
+                all(("float4 p%d;" % i) in common for i in range(13, 20)), "%d vectors" % frame_size)
     SUITE.check(tid, "common.slang has noiseAA + shared haze helpers",
                 "float noiseAA(float pix, float freq)" in common and "float hazeFadeFactor(float dist)" in common and
                 "float3 hazeColor(" in common, "")

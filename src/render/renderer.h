@@ -8,6 +8,7 @@
 #include "core/detail.h"
 #include "sim/coast_contract.h"
 #include "sim/coast_checkpoint.h"
+#include "sim/atmosphere.h"
 #include "sim/pore_state.h"
 #include "sim/impulse_tiles.h"
 #include "sim/wave_timestep.h"
@@ -22,11 +23,11 @@
 
 namespace tl {
 
-// UBO layout: 64 float4 slots, must match shaders/common.slang FrameUB exactly.
+// UBO layout: 65 float4 slots, must match shaders/common.slang FrameUB exactly.
 // 0..26 = legacy slots, 27..31 = W5 p13..p17 (quality/clouds/flare), 32..35 = reflection VP rows,
 // 36..58 = shared WaveUB (hdr[3], compA[10], compB[10], 368 B), 59..60 = p18..19 (water optics, precipitation, wind).
 // 61..63 = outer shadow projection offsets, scale and texel pitch.
-struct UboData { float f[64][4]; };
+struct UboData { float f[65][4]; };
 struct WaveUboData { float f[23][4]; };
 
 struct CameraState {
@@ -65,6 +66,9 @@ public:
     void setShadowSize(int size);
     void simParticles(double time, float dt);
     // Foliage weather coupling (live physics / interactive fills this every frame).
+    bool weatherCoupled() const;
+    const Atmosphere& atmosphere() const { return air; }
+    Precipitation precipitationNow() const;
     void setFoliageWeather(const phys::fol::FoliageWeather& w){ foliageWeather = w; foliageWeatherExternal = true; }
     void initFoliage();
     void restoreTerrain(const Checkpoint& session);
@@ -155,6 +159,15 @@ private:
     void uploadCatchment(VkCommandBuffer cmd);
     Img shoreTex[2];             // ping-pong canonical shore state RGBA32F: wetness, dz, compaction, armouring
     Img cloudNoiseTex;           // 512^2 RGBA8 tileable 2D cloud weather/cirrus noise
+    Atmosphere air;
+    bool climateDirty=true;
+    double airClock=0,airWater=0,airHeat=0;
+    Img climateTex;
+    Buf climateStaging;
+    Atmosphere::Forcing airForcing() const;
+    void resetAtmosphere();
+    void advanceAtmosphere(double dt);
+    void uploadAtmosphere(VkCommandBuffer cmd);
     Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;

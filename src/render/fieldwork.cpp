@@ -72,7 +72,11 @@ bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     s.latitude=world->latitude; s.longitude=world->longitude; s.sector=world->planetSector;
     s.eye=cam.pos; s.yaw=cam.yawDeg; s.pitch=cam.pitchDeg;
     s.fov=cam.fovDeg;
+    s.atmosphere=air.snapshot();
     s.captureSettings();
+    s.airClock=airClock;
+    s.airWater=airWater;
+    s.airHeat=airHeat;
     s.time=time;
     s.density=Params::I().get("foliage.density",1);
     s.walking=Params::I().get("camera.walkMode",0)>0.5;
@@ -115,6 +119,13 @@ bool Renderer::restoreSession(Checkpoint& s) {
     if(!s.strikes.empty()) restoreRockStrikes(s);
     initPores(&s);
     if(!restoreCoast(s.coast)) return false;
+    if(!s.atmosphere.empty()){
+        if(!air.restore(s.atmosphere)) return false;
+        airClock=s.airClock;
+        airWater=s.airWater;
+        airHeat=s.airHeat;
+        climateDirty=true;
+    }
     for(auto [i,px]:s.footprints) std::memcpy(footprintCpu.data()+4*i,&px,4);
     if(!s.footprints.empty()){
         footprintDirty={0,0,FOOTPRINT_RES-1,FOOTPRINT_RES-1};
@@ -125,6 +136,7 @@ bool Renderer::restoreSession(Checkpoint& s) {
     if(s.columns.size()==Hydrology::count) catchment.columns=s.columns;
     catchment.budget=s.hydroBudget;
     if(s.groundwater.cells.size()==Hydrology::count) catchment.aquifer.state=s.groundwater;
+    if(s.atmosphere.empty()) resetAtmosphere();
     if(!catchment.cells.empty()){
         catchment.refresh(Params::I().get("ocean.tide",0),Params::I().get("ocean.salinity",35));
         catchmentDirty=true;

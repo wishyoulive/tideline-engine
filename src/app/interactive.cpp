@@ -381,13 +381,18 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     }
     LivePhysicsRuntime livePhysics;
     bool liveOk = livePhysics.init();
+    auto localHumidity=[&](){
+        const float setting=P.getf("weather.humidity",-1);
+        if(setting>=0) return setting;
+        return renderer.weatherCoupled() ? float(renderer.atmosphere().now.humidity) : 0.62f;
+    };
     if(liveOk) consoleAppend(console, "physics live: " + livePhysics.status, consoleCols(ui));
     auto refreshAcousticScene = [&](){
         if(!audioOk) return;
         const float tide = P.getf("ocean.tide", 0.0f);
         acScene.seaLevel = tide;
-        acScene.airTempC = liveOk ? livePhysics.airTempC : 20.0f;
-        acScene.humidity = liveOk ? 100.0f * livePhysics.humidity : 60.0f;
+        acScene.airTempC = renderer.precipitationNow().airTempC;
+        acScene.humidity = 100.0f*localHumidity();
         float swell = std::max(0.0f, P.getf("ocean.swell", 1.0f));
         float amp = std::max(0.0f, P.getf("swash.inflow.amp", 0.235f));
         float windSpeed = acousticWindProxy;
@@ -652,9 +657,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             consoleSetStatus(console,exportPack("tideline.pack",P) ? "Exported tideline.pack" : "Cannot export pack");
         if(in.keyPressed[VK_F12]) pendingShot = nextShotPath();
 
-        const float climate = world.isPlanet ? float(world.site.annualTempC)-18.0f : 0.0f;
-        const auto precip = precipitation(P, liveOk ? livePhysics.rainIntensity : 0.0f,
-                                          (liveOk ? livePhysics.airTempC : 22.0f)+climate);
+        const auto precip=renderer.precipitationNow();
         float footImp = 0.0f;
         if(gui.open){
             if(in.keyPressed[VK_ESCAPE]){ settingsOpen(gui, false, in); in.clearAll(); }
@@ -746,7 +749,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 env.groundC=surface.surfaceC;
                 env.waterC=P.get("ocean.temperatureC",18);
                 env.humidity = P.get("weather.humidity",-1);
-                if(env.humidity<0) env.humidity=liveOk ? livePhysics.humidity : 0.62;
+                if(env.humidity<0) env.humidity=localHumidity();
                 env.windSpeed = P.getf("wind.speed",4.5f);
                 env.rain = precip.liquid();
                 env.depth = std::max(0.0,surface.elevation()-ctl.walker.feet.y);
@@ -914,7 +917,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             fw.windDirRad = FP.get("wind.angle", 0.0);
             fw.airTempC = precip.airTempC;
             fw.humidity=P.get("weather.humidity",-1);
-            if(fw.humidity<0) fw.humidity=liveOk ? (double)livePhysics.humidity : 0.62;
+            if(fw.humidity<0) fw.humidity=localHumidity();
             fw.rainRate = precip.intensity * Precipitation::maxFlux;
             fw.cloudCover = FP.get("sky.clouds", 0.16);
             fw.sunElevationRad = FP.get("sun.elevation", 12.0) * 3.14159265358979323846 / 180.0;
@@ -966,21 +969,11 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         // ---------------- live physics modules (all engine domains) ----------------
         if(liveOk && P.get("physics.live", 1.0) > 0.5){
             const auto& swash = renderer.swashAudioStats();
-            livePhysics.step(dtSim,tSim,cam.pos,incident,swash.valid ? swash.foam + 0.2*swash.shoreFlow : 0);
-            if(P.get("physics.live.couple", 1.0) > 0.5){
-                auto& PP = Params::I();
-                PP.set("sky.clouds", livePhysics.cloudCover, false);
-                PP.set("sky.cloud.base", livePhysics.cloudBaseM, false);
-                PP.set("sky.cloud.top", livePhysics.cloudTopM, false);
-                PP.set("sky.cloud.windX", livePhysics.cloudWindX, false);
-                PP.set("sky.cloud.windZ", livePhysics.cloudWindZ, false);
-                PP.set("wind.speed", livePhysics.windSpeed, false);
-                PP.set("wind.angle", livePhysics.windAngle, false);
-                PP.set("sun.color.r", livePhysics.sunR, false);
-                PP.set("sun.color.g", livePhysics.sunG, false);
-                PP.set("sun.color.b", livePhysics.sunB, false);
-                renderer.skyDirty = true;
-            }
+            livePhysics.humidity=localHumidity();
+            livePhysics.airTempC=precip.airTempC;
+            livePhysics.pressurePa=renderer.weatherCoupled() ? float(renderer.atmosphere().now.pressure) :
+                                   P.getf("weather.pressure",101325);
+            livePhysics.step(dtSim,incident,swash.valid ? swash.foam + 0.2*swash.shoreFlow : 0);
         }
         // ---------------- audio physical state feed (per frame)
         if(audioOk){

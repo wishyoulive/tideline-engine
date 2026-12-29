@@ -454,6 +454,20 @@ void WeatherModel3D::setTerrainHeight(const std::vector<double>& h) {
         enforceMasks();
     }
 }
+bool WeatherModel3D::setSolarForcing(double cosine,double irradiance){
+    if(!(cosine>=0 && cosine<=1 && irradiance>=0 && irradiance<=10000)) return false;
+    cfg_.cosSolarZenith=cosine;
+    cfg_.solarConstant=irradiance;
+    return true;
+}
+
+bool WeatherModel3D::setResolvedSurface(int i,int j,double fraction){
+    if(i<0 || j<0 || i>=nx_ || j>=ny_ || !(fraction>=0 && fraction<=1)) return false;
+    resolvedColumn_=fraction>0 ? colidx(i,j) : -1;
+    resolvedArea_=fraction;
+    return true;
+}
+
 SurfaceExchange WeatherModel3D::addSurfaceExchange(int i,int j,double vapourKg,double sensibleJ) {
     if(!inDomainX(i) || !inDomainY(j) || !std::isfinite(vapourKg) ||
        !std::isfinite(sensibleJ) || (vapourKg==0 && sensibleJ==0)) return {};
@@ -486,7 +500,7 @@ SurfaceExchange WeatherModel3D::addSurfaceExchange(int i,int j,double vapourKg,d
 
 std::vector<double> WeatherModel3D::stateHeader() const {
     const auto& c=cfg_;
-    return {1.,double(nx_),double(ny_),double(nz_),dx_,dy_,dz_,z0_,
+    std::vector<double> state{1.,double(nx_),double(ny_),double(nz_),dx_,dy_,dz_,z0_,
             double(c.pressureMode),double(c.periodicX),double(c.periodicY),
             c.coriolisF,c.coriolisBeta,c.gravity,c.theta0,c.stratificationN,c.rho0,
             c.ref.surfacePressure,c.ref.surfaceTemp,double(c.turbulence),c.smagorinskyCs,
@@ -496,6 +510,11 @@ std::vector<double> WeatherModel3D::stateHeader() const {
             double(c.radiation),c.solarConstant,c.cosSolarZenith,c.co2ppm,
             double(c.surfaceFluxes),double(c.prognosticSkinTemp),c.skinHeatCapacity,
             c.z0mLand,c.z0hLand,c.z0mOcean,c.z0hOcean};
+    if(resolvedColumn_>=0){
+        state.push_back(resolvedColumn_);
+        state.push_back(resolvedArea_);
+    }
+    return state;
 }
 
 namespace {
@@ -812,92 +831,51 @@ void WeatherModel3D::computeMomentumTendency(const std::vector<double>& uu, cons
     };
     auto fAtY = [&](double y) { return cfg_.coriolisF + cfg_.coriolisBeta * (y - 0.5 * ny_ * dy_); };
 
-    auto dY_of = [&](auto fn, int i, int j, int k) -> double {
-        if (ny_ == 1) return 0.0;
-        if (cfg_.periodicY) return (fn(i, wrapJ(j + 1), k) - fn(i, wrapJ(j - 1), k)) / (2.0 * dy_);
-        if (j == 0) return (fn(i, 1, k) - fn(i, 0, k)) / dy_;
-        if (j == ny_ - 1) return (fn(i, ny_ - 1, k) - fn(i, ny_ - 2, k)) / dy_;
-        return (fn(i, j + 1, k) - fn(i, j - 1, k)) / (2.0 * dy_);
+    // The projection makes the dry mass flux through each scalar cell
+    // divergence-free. Average the same fluxes onto a velocity's staggered
+    // control volume. Its divergence is then the mean of the two adjacent
+    // scalar divergences, including the density variation with altitude.
+    auto U=[&](int i,int j,int k){return sampleU(uu,i,j,k);};
+    auto V=[&](int i,int j,int k){return sampleV(vv,i,j,k);};
+    auto W=[&](int i,int j,int k){return sampleW(ww,i,j,k);};
+    auto rho=[&](int k){return rho0Ref[k];};
+    auto rhof=[&](int k){
+        return k<=0 || k>=nz_ ? 0. : 0.5*(rho(k-1)+rho(k));
     };
-    auto dX_of = [&](auto fn, int i, int j, int k) -> double {
-        if (nx_ == 1) return 0.0;
-        if (cfg_.periodicX) return (fn(wrapI(i + 1), j, k) - fn(wrapI(i - 1), j, k)) / (2.0 * dx_);
-        if (i == 0) return (fn(1, j, k) - fn(0, j, k)) / dx_;
-        if (i == nx_ - 1) return (fn(nx_ - 1, j, k) - fn(nx_ - 2, j, k)) / dx_;
-        return (fn(i + 1, j, k) - fn(i - 1, j, k)) / (2.0 * dx_);
+    // A minmod slope limits each face to the interval between its donor
+    // and the centred value. Equal and opposite fluxes remove the spurious
+    // kinetic energy growth of the old pointwise centred derivative.
+    auto transport=[](auto q,double left,double right){
+        auto slope=[](double a,double b){
+            return a*b>0 ? std::copysign(std::min(std::abs(a),std::abs(b)),a) : 0.;
+        };
+        const double l=q(-1),c=q(0),r=q(1);
+        const double s=0.5*slope(c-l,r-c);
+        const double fromLeft=left>0 ? l+0.5*slope(l-q(-2),c-l) : c-s;
+        const double toRight=right<0 ? r-0.5*slope(r-c,q(2)-r) : c+s;
+        return left*fromLeft-right*toRight;
     };
-    auto dZ_of = [&](auto fn, int i, int j, int k) -> double {
-        if (k == 0) return (fn(i, j, 1) - fn(i, j, 0)) / dz_;
-        if (k == nz_ - 1) return (fn(i, j, nz_ - 1) - fn(i, j, nz_ - 2)) / dz_;
-        return (fn(i, j, k + 1) - fn(i, j, k - 1)) / (2.0 * dz_);
+    auto advection=[&](auto q,int i,int j,int k,int x,int y,int z){
+        auto fx=[&](int f){ return 0.5*(rho(k)*U(i+f,j,k)+rho(k-z)*U(i+f-x,j-y,k-z)); };
+        auto fy=[&](int f){ return 0.5*(rho(k)*V(i,j+f,k)+rho(k-z)*V(i-x,j+f-y,k-z)); };
+        auto fz=[&](int f){ return 0.5*(rhof(k+f)*W(i,j,k+f)+rhof(k+f-z)*W(i-x,j-y,k+f-z)); };
+        const double mx=transport([&](int d){ return q(i+d,j,k); },fx(0),fx(1));
+        const double my=transport([&](int d){ return q(i,j+d,k); },fy(0),fy(1));
+        const double mz=transport([&](int d){ return q(i,j,k+d); },fz(0),fz(1));
+        return (mx/dx_+my/dy_+mz/dz_)/(z ? rhof(k) : rho(k));
     };
-
-    // ---------------- u faces --------------
-    int iuBegin = cfg_.periodicX ? 0 : 1;
-    int iuEnd = cfg_.periodicX ? nx_ : nx_; // exclusive
-    for (int k = 0; k < nz_; ++k) {
-        for (int j = 0; j < ny_; ++j) {
-            for (int iu = iuBegin; iu < iuEnd; ++iu) {
-                if (!uFaceFluid(iu, j, k)) continue;
-                int jj = cfg_.periodicY ? wrapJ(j) : j;
-                double uc = sampleU(uu, iu, jj, k);
-                double uEast = sampleU(uu, iu + 1, jj, k);
-                double uWest = sampleU(uu, iu - 1, jj, k);
-                double dudx = (uEast - uWest) / (2.0 * dx_);
-                auto uRow = [&](int a, int b, int cc) { return sampleU(uu, a, b, cc); };
-                double dudy = dY_of(uRow, iu, jj, k);
-                double dudz = dZ_of(uRow, iu, jj, k);
-                double vAtU = 0.25 * (sampleV(vv, iu - 1, jj, k) + sampleV(vv, iu, jj, k)
-                                      + sampleV(vv, iu - 1, jj + 1, k) + sampleV(vv, iu, jj + 1, k));
-                double wAtU = 0.25 * (sampleW(ww, iu - 1, jj, k) + sampleW(ww, iu, jj, k)
-                                      + sampleW(ww, iu - 1, jj, k + 1) + sampleW(ww, iu, jj, k + 1));
-                double adv = -(uc * dudx + vAtU * dudy + wAtU * dudz);
-                double f = fAtY((jj + 0.5) * dy_);
-                du[uidx(iu, jj, k)] = adv + f * vAtU;
-            }
+    for(int k=0;k<nz_;++k) for(int j=0;j<ny_;++j) for(int i=0;i<nx_;++i){
+        if(uFaceFluid(i,j,k)){
+            double cross=0.25*(V(i-1,j,k)+V(i,j,k)+V(i-1,j+1,k)+V(i,j+1,k));
+            du[uidx(i,j,k)]=advection(U,i,j,k,1,0,0)+fAtY((j+0.5)*dy_)*cross;
         }
-    }
-    // ---------------- v faces --------------
-    int jvBegin = cfg_.periodicY ? 0 : 1;
-    for (int k = 0; k < nz_; ++k) {
-        for (int jv = jvBegin; jv < ny_; ++jv) {
-            for (int i = 0; i < nx_; ++i) {
-                if (!vFaceFluid(i, jv, k)) continue;
-                int ii = cfg_.periodicX ? wrapI(i) : i;
-                double vc = sampleV(vv, ii, jv, k);
-                double dvdy = (sampleV(vv, ii, jv + 1, k) - sampleV(vv, ii, jv - 1, k)) / (2.0 * dy_);
-                auto vCol = [&](int a, int b, int cc) { return sampleV(vv, a, b, cc); };
-                double dvdx = dX_of(vCol, ii, jv, k);
-                auto vRow = [&](int a, int b, int cc) { return sampleV(vv, a, b, cc); };
-                double dvdz = dZ_of(vRow, ii, jv, k);
-                double uAtV = 0.25 * (sampleU(uu, ii, jv - 1, k) + sampleU(uu, ii + 1, jv - 1, k)
-                                      + sampleU(uu, ii, jv, k) + sampleU(uu, ii + 1, jv, k));
-                double wAtV = 0.25 * (sampleW(ww, ii, jv - 1, k) + sampleW(ww, ii, jv, k)
-                                      + sampleW(ww, ii, jv - 1, k + 1) + sampleW(ww, ii, jv, k + 1));
-                double adv = -(vc * dvdy + uAtV * dvdx + wAtV * dvdz);
-                double f = fAtY(jv * dy_);
-                dv[vidx(ii, jv, k)] = adv - f * uAtV;
-            }
+        if(vFaceFluid(i,j,k)){
+            double cross=0.25*(U(i,j-1,k)+U(i+1,j-1,k)+U(i,j,k)+U(i+1,j,k));
+            dv[vidx(i,j,k)]=advection(V,i,j,k,0,1,0)-fAtY(j*dy_)*cross;
         }
-    }
-    // ---------------- w faces --------------
-    for (int k = 1; k < nz_; ++k) {
-        for (int j = 0; j < ny_; ++j) {
-            for (int i = 0; i < nx_; ++i) {
-                if (!wFaceFluid(i, j, k)) continue;
-                double wc = sampleW(ww, i, j, k);
-                auto wFn = [&](int a, int b, int cc) { return sampleW(ww, a, b, cc); };
-                double dwdx = dX_of(wFn, i, j, k);
-                double dwdy = dY_of(wFn, i, j, k);
-                double dwdz = (sampleW(ww, i, j, k + 1) - sampleW(ww, i, j, k - 1)) / (2.0 * dz_);
-                double uAtW = 0.25 * (sampleU(uu, i, j, k - 1) + sampleU(uu, i + 1, j, k - 1)
-                                      + sampleU(uu, i, j, k) + sampleU(uu, i + 1, j, k));
-                double vAtW = 0.25 * (sampleV(vv, i, j, k - 1) + sampleV(vv, i, j + 1, k - 1)
-                                      + sampleV(vv, i, j, k) + sampleV(vv, i, j + 1, k));
-                double adv = -(wc * dwdz + uAtW * dwdx + vAtW * dwdy);
-                double bf = 0.5 * (bAt(i, j, k - 1) + bAt(i, j, k));
-                dw[widx(i, j, k)] = adv + bf;
-            }
+        if(k && wFaceFluid(i,j,k)){
+            double force=0.5*(bAt(i,j,k-1)+bAt(i,j,k));
+            dw[widx(i,j,k)]=advection(W,i,j,k,0,0,1)+force;
         }
     }
 
@@ -1175,14 +1153,17 @@ void WeatherModel3D::applyDiffusionTendencyScalar(const std::vector<double>& s,
                 if (!isFluid(i, j, k)) continue;
                 int c = cidx(i, j, k);
                 double sc = s[c];
-                double Kc = khField[c];
+                // Diffuse mixing ratios through a shared mass flux.
+                // Equal changes in q on either side of a face would
+                // create water when the two cells have different mass.
+                const double Kc = rho0Cell[c] * khField[c];
                 double d = 0.0;
                 // x
                 if (cfg_.periodicX || i + 1 < nx_) {
                     int ip = cfg_.periodicX ? wrapI(i + 1) : i + 1;
                     if (isFluid(ip, j, k)) {
                         int cn = cidx(ip, j, k);
-                        double Kf = 0.5 * (Kc + khField[cn]);
+                        double Kf = 0.5 * (Kc + rho0Cell[cn] * khField[cn]);
                         d += Kf * (s[cn] - sc) * invdx2;
                     }
                 }
@@ -1190,7 +1171,7 @@ void WeatherModel3D::applyDiffusionTendencyScalar(const std::vector<double>& s,
                     int im = cfg_.periodicX ? wrapI(i - 1) : i - 1;
                     if (isFluid(im, j, k)) {
                         int cn = cidx(im, j, k);
-                        double Kf = 0.5 * (Kc + khField[cn]);
+                        double Kf = 0.5 * (Kc + rho0Cell[cn] * khField[cn]);
                         d -= Kf * (sc - s[cn]) * invdx2;
                     }
                 }
@@ -1199,7 +1180,7 @@ void WeatherModel3D::applyDiffusionTendencyScalar(const std::vector<double>& s,
                     int jp = cfg_.periodicY ? wrapJ(j + 1) : j + 1;
                     if (isFluid(i, jp, k)) {
                         int cn = cidx(i, jp, k);
-                        double Kf = 0.5 * (Kc + khField[cn]);
+                        double Kf = 0.5 * (Kc + rho0Cell[cn] * khField[cn]);
                         d += Kf * (s[cn] - sc) * invdy2;
                     }
                 }
@@ -1207,22 +1188,22 @@ void WeatherModel3D::applyDiffusionTendencyScalar(const std::vector<double>& s,
                     int jm = cfg_.periodicY ? wrapJ(j - 1) : j - 1;
                     if (isFluid(i, jm, k)) {
                         int cn = cidx(i, jm, k);
-                        double Kf = 0.5 * (Kc + khField[cn]);
+                        double Kf = 0.5 * (Kc + rho0Cell[cn] * khField[cn]);
                         d -= Kf * (sc - s[cn]) * invdy2;
                     }
                 }
                 // z
                 if (k + 1 < nz_ && isFluid(i, j, k + 1)) {
                     int cn = cidx(i, j, k + 1);
-                    double Kf = 0.5 * (Kc + khField[cn]);
+                    double Kf = 0.5 * (Kc + rho0Cell[cn] * khField[cn]);
                     d += Kf * (s[cn] - sc) * invdz2;
                 }
                 if (k - 1 >= 0 && isFluid(i, j, k - 1)) {
                     int cn = cidx(i, j, k - 1);
-                    double Kf = 0.5 * (Kc + khField[cn]);
+                    double Kf = 0.5 * (Kc + rho0Cell[cn] * khField[cn]);
                     d -= Kf * (sc - s[cn]) * invdz2;
                 }
-                ds[c] += d;
+                ds[c] += d/rho0Cell[c];
             }
         }
     }
@@ -2619,12 +2600,15 @@ void WeatherModel3D::applySurfaceFluxes(double dt) {
             // Effective moisture flux: limit downward (condensation/deposition)
             // flux to the vapour available in the layer so qv stays non-negative
             // and the applied latent flux equals the actual mass transfer.
-            double eMass = d.evaporationKgM2S;
+            // A detailed land model supplies the rest through addSurfaceExchange.
+            // Surface drag still applies over the entire atmospheric column.
+            double bulkArea=col==resolvedColumn_ ? 1-resolvedArea_ : 1;
+            double eMass = d.evaporationKgM2S*bulkArea;
             if (eMass < 0.0) {
                 double maxOut = qv[c] * rho * dz_ / dt;
                 eMass = std::max(eMass, -maxOut);
             }
-            double shf = d.sensibleHeatWm2;
+            double shf = d.sensibleHeatWm2*bulkArea;
             double lhf = Lv0 * eMass;
             sensHeatCol[col] = shf;
             latHeatCol[col] = lhf;

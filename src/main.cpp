@@ -104,9 +104,12 @@ static void defineParams(){
     P.define("debug.surface", 0.0, "1", "Ground maps (0 off, 1 thermal, 2 salt, 3 conductivity, 4 potential)", 0, 4);
     P.define("weather.lightning", 0.0, "1", "Enable storm flashes and delayed thunder (0 off, 1 on)", 0.0, 1.0);
     P.define("weather.airTempC", -100.0, "C", "Air temperature (-100 live, snow below -1, rain above 2)", -100.0, 60.0);
-    P.define("weather.timeScale", 60.0, "1", "Weather model time acceleration relative to wall clock (0 = real time, 60 = 1 min/s)", 0.0, 3600.0);
-    P.define("weather.variability", 1.0, "1", "Synoptic maritime front amplitude (wind gusts, cloud cover, rain, cooling)", 0.0, 2.0);
-    P.define("weather.frontPeriod", 60.0, "s", "Front passage cycle period (wall-clock seconds; front peaks at 1/4 period)", 10.0, 3600.0);
+    P.define("weather.live", -1, "1", "Prognostic atmosphere (-1 for interactive only, 0 off, 1 always)", -1, 1);
+    P.define("weather.volume", 1, "1", "Resolved 3D cloud extinction contribution", 0, 1);
+    P.define("weather.nuclei", 100, "cm^-3", "Cloud condensation nuclei at initial activation", 1, 10000);
+    P.define("weather.timeScale", 1, "1", "Atmosphere time multiplier (0 and 1 real time)", 0, 3600);
+    P.define("weather.variability", 1, "1", "Initial maritime relative humidity contrast", 0, 2);
+    P.define("weather.frontPeriod", 60, "s", "Time for the regional wind to adjust toward its boundary value", 10, 3600);
     P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation, 20 canonical shore state (wet,dz,comp,armour), 21 material map, 22 rock cavity/AO, 23 rock strata/lithology, 24 underwater absorption/caustics, 25 foam population (Ft,Fr,Gb,age scaled), 26 bubble radii/column optics, 27 material coords + coverage, 28 rock temperature, saturation and pressure", 0.0, 28.0);
     // General simulation parameters (exposed for the console/mod experiments; consumed by kernels as they land)
     P.define("player.muscle.punchForce", 850.0, "N", "Peak actuator force of a punch (body mechanics + tissue limits still apply)", 0.0, 1e30);
@@ -238,6 +241,7 @@ static void printHelp(){
     printf("  --width W --height H   window / output resolution (default 3840x2160)\n");
     printf("  --warmup N             warmup steps at 1/30 s for particles AND swash sim (default 100)\n");
     printf("  --sim-init <mode>      swash initial state: beach|dry|bowl|channel (default beach)\n");
+    printf("  --live                 run the coupled 3D atmosphere in headless captures and benchmarks\n");
     printf("  --dump-sim <prefix>    write depth, speed, foam, wetness and shore PNGs plus [sim] stats\n");
     printf("  --dump-refl <png>      dump planar reflection debug image (headless)\n");
     printf("  --exec \"cmd; cmd\"      run console commands before rendering / sim init\n");
@@ -261,6 +265,7 @@ static void printHelp(){
 
 int main(int argc, char** argv){
     std::string shot;
+    bool liveRequested=false;
     int presetIdx = 1, width = 3840, height = 2160, warmup = 100;
     std::string execCmds, dumpRefl, dumpSimPrefix, simInit = "beach";
     uint32_t sceneSeed = 1337;
@@ -342,6 +347,7 @@ int main(int argc, char** argv){
         }
         else if(a=="--width" && i+1<argc) width = atoi(argv[++i]);
         else if(a=="--height" && i+1<argc) height = atoi(argv[++i]);
+        else if(a=="--live") liveRequested=true;
         else if(a=="--warmup" && i+1<argc) warmup = atoi(argv[++i]);
         else if(a=="--exec" && i+1<argc) execCmds = argv[++i];
         else if(a=="--dump-refl" && i+1<argc) dumpRefl = argv[++i];
@@ -437,6 +443,7 @@ int main(int argc, char** argv){
         P.set("camera.walkMode",session.walking);
         camOverride=true; camPos=session.eye; camYaw=session.yaw; camPitch=session.pitch;
     }
+    if(liveRequested) P.set("weather.live",1);
     if(session.survival) P.set("camera.walkMode",1.0);
     if(!exportPath.empty() && shot.empty() && !benchFrames){
         std::vector<std::string> commands;
@@ -531,6 +538,13 @@ int main(int argc, char** argv){
         fprintf(stderr, "[bench] %dx%d frames=%d mean_ms=%.3f median_ms=%.3f p95_ms=%.3f fps=%.2f\n",
                 width, height, benchFrames, totalMs/benchFrames, median, p95,
                 1000.0*benchFrames/std::max(0.001, totalMs));
+    }
+    if(renderer.atmosphere().ready()){
+        const auto& a=renderer.atmosphere();
+        const auto& c=a.now.optics;
+        fprintf(stderr,"[atmosphere] t=%.3f cover=%.6g base_m=%.2f top_m=%.2f tau=%.6g radius_um=%.5g solar_wm2=%.5g air_c=%.5g humidity=%.5g rain_mm=%.9g snow_mm=%.9g evap_kg=%.8g sensible_j=%.8g\n",
+                a.elapsed(),c.cloudFraction,c.cloudBaseM,c.cloudTopM,c.opticalDepth,c.liquidRadiusM*1e6,
+                a.now.solar,a.now.airC,a.now.humidity,a.sum.liquidKgM2,a.sum.snowKgM2,a.sum.localVapourKg,a.sum.localSensibleJ);
     }
     bool saved = shot.empty() || renderer.saveLdrPng(shot);
     if(!dumpRefl.empty() && !renderer.saveReflDebugPng(dumpRefl)) saved = false;

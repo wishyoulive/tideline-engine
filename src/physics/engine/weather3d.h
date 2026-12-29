@@ -313,6 +313,14 @@ public:
     double cloudOpticalDepthSW(int i, int j, int band) const;
     CloudOptics cloudOptics(int i, int j) const;
     CloudOptics meanCloudOptics() const;
+    // Each channel is the vertical optical depth across this cell.
+    struct LayerOptics { double liquid, ice, rain, snow; };
+    LayerOptics cellOptics(int i,int j,int k) const {
+        if(i<0 || j<0 || k<0 || i>=nx_ || j>=ny_ || k>=nz_) return {};
+        return layerOptics(cidx(i,j,k));
+    }
+    bool setSolarForcing(double cosine,double irradiance);
+    bool setResolvedSurface(int i,int j,double fraction);
     // Apply a signed, integrated external exchange to the first fluid cell.
     // The caller debits only the returned amounts from its surface stores.
     SurfaceExchange addSurfaceExchange(int i, int j, double vapourKg, double sensibleJ);
@@ -462,9 +470,8 @@ private:
 
     // Moments of cloudy and precipitating layers. Projected areas are
     // stored as twice geometric area per horizontal area (Qext=2).
-    struct LayerOptics {
-        double liquid, ice, rain, snow;
-    };
+    int resolvedColumn_=-1;
+    double resolvedArea_=0;
     LayerOptics layerOptics(int c) const;
     CloudOptics summarizeOptics(int first, int end) const;
     std::vector<double> stateHeader() const;

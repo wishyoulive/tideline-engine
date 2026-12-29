@@ -28,7 +28,7 @@ phys::GasBoundary Renderer::poreBoundary(size_t index,int& land,
     auto& site=pores[index];
     phys::GasBoundary b;
     const auto& params=Params::I();
-    b.pressurePa=std::clamp(params.get("weather.pressure",101325),1.,1.e7);
+    b.pressurePa=std::clamp(weatherCoupled() ? air.now.pressure : params.get("weather.pressure",101325),1.,1.e7);
     b.salinity=forcing.salinity;
     b.gravity=std::max(0.,params.get("core.gravity",9.81));
     b.windMs=forcing.boundary.windMs;

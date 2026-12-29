@@ -59,6 +59,7 @@ struct FrameUB {
     float4 p18;          // x=water clarity, y=planar reflections, z=precipitation, w=snow fraction
     float4 p19;          // wind response, near texel (m), depth range (m), tan(solar radius)
     float4 shadowTile[3]; // offset xy, relative scale, texel pitch (m)
+    float4 weather;       // grid blend, model time, mean extinction, fractional model time
 };
 
 struct Particle {
