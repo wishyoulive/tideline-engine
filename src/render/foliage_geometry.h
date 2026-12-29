@@ -1,0 +1,354 @@
+#pragma once
+#include "core/math.h"
+#include "physics/engine/foliage.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <vector>
+
+namespace tl::canopy {
+// A knot describes a leaf cross section in the parent node's frame. X is
+// across the blade, Y follows its axis, Z points out of the upper epidermis.
+// The live node supplies orientation, expansion, water and pigment separately.
+struct Knot {
+    V3 centre, edge;
+    float t;
+};
+
+struct OrganMesh {
+    std::vector<float>& vertices;
+    std::vector<uint32_t>& full;
+    std::vector<uint32_t>& coarse;
+    float node, plant, lengthM, widthM;
+    uint32_t randomState;
+    float random() {
+        randomState ^= randomState << 13;
+        randomState ^= randomState >> 17;
+        randomState ^= randomState << 5;
+        return float(randomState >> 8) * (1.0f / 16777216.0f);
+    }
+    uint32_t vertex(V3 p, V3 n, float u, float t, float tissue, float ao) {
+        auto index=uint32_t(vertices.size()/12);
+        vertices.insert(vertices.end(), {p.x,p.y,p.z,n.x,n.y,n.z,u,t,node,plant,tissue,ao});
+        return index;
+    }
+    void solid(std::initializer_list<uint32_t> face) {
+        full.insert(full.end(),face);
+        coarse.insert(coarse.end(),face);
+    }
+
+    // The two index streams use the same roots, silhouette points and tips.
+    // A single vertex closes a pointed tip, avoiding zero-area triangles.
+    template<size_t N>
+    void strip(const std::array<Knot,N>& knots, float tissue, float roll,
+               float occlusion, float light=1.0f, float uvTile=0) {
+        static_assert(N>=2);
+        const uint32_t base=uint32_t(vertices.size()/12);
+        const bool pointed=dot(knots.back().edge,knots.back().edge)<1e-16f;
+        for(size_t i=0; i<N; ++i) {
+            const auto& k=knots[i];
+            auto& prev=knots[i>0?i-1:0];
+            auto& next=knots[std::min(i+1,N-1)];
+            const bool tip=pointed && i==N-1;
+            V3 side=tip?prev.edge:k.edge;
+            V3 along=next.centre-prev.centre;
+            V3 norm=normalize(cross(side,along));
+            const float ao=mixf(occlusion,light,k.t);
+            if(tip) {
+                vertex(k.centre,norm,tissue==1?0:uvTile+0.5f,k.t,tissue,ao);
+            } else {
+                // Face derivatives follow the actual twist of the strip.
+                V3 torsion=next.edge-prev.edge;
+                V3 bend=normalize(side)*roll;
+                V3 left=normalize(normalize(cross(side,along-torsion))+bend);
+                V3 right=normalize(normalize(cross(side,along+torsion))-bend);
+                const float width=tissue==1?length(k.edge):0.5f;
+                const float axis=tissue==1?0:uvTile+0.5f;
+                vertex(k.centre-k.edge,left,axis-width,k.t,tissue,ao);
+                vertex(k.centre+k.edge,right,axis+width,k.t,tissue,ao);
+            }
+        }
+        auto connect=[&](std::vector<uint32_t>& stream, uint32_t stride) {
+            for(uint32_t i=0; i+1<N;) {
+                uint32_t j=std::min<uint32_t>(i+stride,N-1);
+                if (j>i+1) {
+                    // Match the 5 cm bound projected by the renderer. Keep
+                    // high-curvature knots even on a distant blade.
+                    const auto& mid=knots[i+1];
+                    float t=(mid.t-knots[i].t)/(knots[j].t-knots[i].t);
+                    V3 p=mid.centre-mix(knots[i].centre,knots[j].centre,t);
+                    V3 d=mid.edge-mix(knots[i].edge,knots[j].edge,t);
+                    if(std::max(dot(p+d,p+d),dot(p-d,p-d))>0.05f*0.05f) --j;
+                }
+                uint32_t a=base+i*2,b=base+j*2;
+                stream.insert(stream.end(),{a,a+1,b});
+                if(!pointed || j+1<N) stream.insert(stream.end(),{a+1,b+1,b});
+                i=j;
+            }
+        };
+        connect(full,1);
+        connect(coarse,2);
+    }
+
+    void grass() {
+        // A constant-length circular blade with a helically rolled margin.
+        std::array<Knot,6> rows;
+        float turn=0.20f+1.42f*random();
+        float twist=2.1f*(random()-0.5f), root=0.64f*(random()-0.5f);
+        for(int k=0;k<6;++k) {
+            float t=k*0.20f;
+            float half=0.53f*widthM*(0.75f+0.25f*std::sin(PI*t))*std::sqrt(1-t);
+            float s=std::sin(t*turn),c=std::cos(t*turn);
+            float roll=root+twist*t;
+            V3 right{std::cos(roll),s*std::sin(roll),c*std::sin(roll)};
+            rows[k]={V3{0,s,c-1}*(lengthM/turn),right*half,t};
+        }
+        strip(rows,2,0.56f,0.19f,0.89f+random()*0.11f);
+    }
+
+    void broadLeaf() {
+        // The petiole and blade have a continuous midrib. Stagger the folded
+        // edges, position of maximum width, and the natural taper per leaf.
+        std::array<Knot,8> rows;
+        float curl=0.09f+random()*0.26f, skew=(random()-0.5f)*0.16f;
+        float torsion=(random()-0.5f)*0.94f;
+        float shoulder=0.53f+0.22f*random();
+        for(int k=0;k<8;++k) {
+            float t=k/7.0f;
+            float w=k==0?0.055f:(k==7?0:std::pow(std::sin(PI*((t-0.085f)/0.915f)),shoulder));
+            float half=0.49f*widthM*w*(0.88f+0.22f*t);
+            V3 axis{skew*std::sin(PI*t),t,0.05f*std::sin(PI*t)-curl*t*t};
+            V3 right{std::cos(t*torsion),0,std::sin(t*torsion)};
+            rows[k]={axis*lengthM,right*half,t};
+        }
+        strip(rows,1,0.37f,0.43f,0.96f);
+    }
+
+    void palm(float age) {
+        // The rachis is integrated in arc length. A young spear rises above
+        // the crown, an older one curves back under the weight of its pinnae.
+        constexpr int segments=12;
+        std::array<Knot,segments+1> rows;
+        float rise=0.072f+0.26f*age+0.13f*random();
+        float arc=0.82f+1.34f*age+0.62f*(random()-0.5f);
+        float twist=(random()-0.5f)*0.88f;
+        V3 p{};
+        for(int k=0; k<=segments; ++k) {
+            float t=float(k)/segments;
+            float tMid=std::max(0.0f,t-0.5f/segments);
+            float angle=rise-arc*tMid*(0.64f+0.36f*tMid);
+            V3 dir{0,std::cos(angle),std::sin(angle)};
+            if(k) p+=dir*(lengthM/segments);
+            float torsion=twist*t;
+            V3 across{std::cos(torsion),-dir.z*std::sin(torsion),dir.y*std::sin(torsion)};
+            rows[k]={p,across*(lengthM*(0.016f-0.015f*t)),t};
+        }
+        strip(rows,3.25f+0.125f*age,1.1f,0.29f,0.95f);
+
+        // Distinct insertions on either side of each knot follow its actual
+        // straight segment. All pinnae therefore stay attached during motion.
+        int count=std::clamp(int(lengthM*11.5f),26,48);
+        float twistPhase=random()*TAU;
+        for(int side : {-1,1}) for(int k=0; k<count; ++k) {
+            float u=(k+0.52f+0.20f*side+0.48f*(random()-0.5f))/count;
+            float t=0.095f+0.89f*u;
+            int a=int(segments*t);
+            float s=segments*t-a;
+            V3 root=mix(rows[a].centre,rows[a+1].centre,s);
+            V3 axis=normalize(rows[a+1].centre-rows[a].centre);
+            V3 lateral=normalize(mix(rows[a].edge,rows[a+1].edge,s));
+            V3 up=normalize(cross(lateral,axis));
+            float profile=std::sqrt(std::max(0.0f,std::sin(PI*(0.035f+0.96f*u))));
+            float len=widthM*(0.56f+random()*0.18f)*profile;
+            // Neighbours form smaller, wind-combed groups with occasional
+            // gaps where a brittle leaflet has broken below the tip.
+            float comb=std::sin(twistPhase+k*0.93f+side*1.27f);
+            if(random()<0.048f*age) len*=0.28f+0.42f*random();
+            float sweep=0.26f+u*u*0.76f+0.25f*comb+0.26f*random();
+            V3 fwd=normalize(lateral*float(side)+axis*sweep);
+            float opening=0.54f-0.36f*age+0.19f*comb+0.30f*(random()-0.5f);
+            float fall=0.90f+age*0.43f+0.58f*random();
+            float roll=0.60f*comb+0.65f*(random()-0.5f);
+            float width=(0.302f+0.15f*random())*lengthM/count*(0.54f+0.46f*profile);
+            V3 edge=normalize(cross(fwd,up));
+            std::array<Knot,4> blade;
+            V3 centre=root;
+            for(int j=0;j<4;++j) {
+                float x=j/3.0f;
+                float slope=opening-fall*(x-1.0f/6.0f);
+                if(j) centre+=(fwd*std::cos(slope)+up*std::sin(slope))*(len/3);
+                V3 normal=up*std::cos(slope)-fwd*std::sin(slope);
+                float angle=roll*(0.32f+1.48f*x);
+                V3 across=edge*std::cos(angle)+normal*std::sin(angle);
+                float span=j==3?0:(j==0?0.63f:j==1?1:0.72f);
+                blade[j]={centre,across*(width*span),x};
+            }
+            // A UV tile gives each leaflet its own pigment and flutter phase.
+            strip(blade,3+0.125f*age,0.37f,0.46f+u*0.26f,0.94f,float(2*k+(side+1)*count));
+        }
+    }
+
+    void pine() {
+        // A spiral of tapering needle bundles surrounds a woody short shoot.
+        V3 axis{0.0f,0.78f,-0.12f};
+        V3 twig=axis*lengthM;
+        V3 edge{0.011f*lengthM,0,0};
+        strip(std::array<Knot,2>{{{{},edge,0},{twig,edge*0.45f,1}}},4.25f,0.65f,0.4f,0.83f);
+        float phase=random()*TAU;
+        constexpr int bundles=15;
+        for(int k=0;k<bundles;++k) {
+            float t=(k+0.33f)/bundles;
+            float phi=phase+2.39996323f*k;
+            V3 lateral{std::cos(phi),0,std::sin(phi)};
+            V3 v=normalize(lateral*(1-t*0.68f)+axis*(0.45f+t));
+            V3 right=normalize(cross(v,lateral-0.4f*axis));
+            float len=lengthM*(0.47f+random()*0.25f)*(1-t*t*0.5f);
+            V3 base=twig*t;
+            // Paired fascicles share one sheath. A triangular bundle has
+            // one-sided area halfWidth * length. Distribute the modeled
+            // needle area between them without adding a second layer.
+            float half=widthM*lengthM*0.68f/(2*bundles*len);
+            V3 normal=normalize(cross(right,v));
+            V3 spread=right*half;
+            float density=0.42f+0.22f*t;
+            uint32_t a=vertex(base-spread,normalize(normal+right*0.55f),0,0,4,density);
+            uint32_t b=vertex(base+spread,normalize(normal-right*0.55f),1,0,4,density);
+            float fork=1.2f+1.95f*random();
+            // Splay the pair out of plane. Coplanar tips on opposite sides
+            // of this axis would still overlap near their shared base.
+            float splay=0.09f+0.15f*random();
+            V3 dir1=normalize(v+normal*splay),dir2=normalize(v-normal*splay);
+            uint32_t c=vertex(base+dir1*(0.93f*len)-spread*fork,cross(right,dir1),0.5f,1,4,0.92f);
+            uint32_t d=vertex(base+dir2*(1.07f*len)+spread*fork,cross(right,dir2),0.5f,1,4,0.99f);
+            solid({a,b,c,a,b,d});
+        }
+    }
+
+    void blossom() {
+        V3 stalk{0,lengthM,0};
+        V3 support{widthM*0.025f,0,0};
+        strip(std::array<Knot,2>{{{{},support,0},{stalk,support*0.5f,1}}},2.25f,0.45f,0.61f);
+        float phase=random()*TAU;
+        for(int k=0;k<4;++k) {
+            float angle=phase+k*2.39996323f;
+            V3 r{std::cos(angle),0,std::sin(angle)};
+            V3 centre=stalk*(0.44f+0.19f*k)+r*(0.42f*widthM);
+            V3 base=stalk*(0.28f+0.19f*k);
+            V3 tilt=normalize(r*0.79f+V3{0.0f,0.48f,0.0f});
+            V3 a=normalize(cross(tilt,stalk)),b=cross(tilt,a);
+            strip(std::array<Knot,2>{{{base,a*(widthM*0.019f),0},
+                  {centre,a*(widthM*0.015f),1}}},2.25f,0.42f,0.61f);
+            float radius=widthM*(0.32f+0.085f*random());
+            uint32_t hub=vertex(centre+tilt*(0.13f*radius),tilt,0.5f,0.5f,9,0.98f);
+            for(int j=0;j<5;++j) {
+                float phi=j*(TAU/5);
+                V3 ray=a*std::cos(phi)+b*std::sin(phi);
+                vertex(centre+ray*(0.27f*radius),normalize(tilt+ray),0.5f+0.5f*std::cos(phi),
+                       0.5f+0.5f*std::sin(phi),9,0.87f);
+                solid({hub,hub+j+1,hub+(j+1)%5+1});
+            }
+            for(int j=0;j<5;++j) {
+                float phi=TAU*(j+0.05f*random())/5;
+                V3 ray=a*std::cos(phi)+b*std::sin(phi);
+                V3 side=cross(ray,tilt);
+                V3 tip=centre+ray*radius+tilt*((0.22f+0.10f*random())*radius);
+                strip(std::array<Knot,3>{{
+                    {centre+ray*(radius*0.12f),side*(0.10f*radius),0},
+                    {centre+ray*(radius*0.70f)+tilt*(0.08f*radius),side*(0.38f*radius),0.65f},
+                    {tip,side*(0.21f*radius),1}
+                }},5,0.42f,0.76f);
+            }
+        }
+    }
+
+    void grains() {
+        std::array<Knot,5> shaft;
+        float phase=random()*TAU;
+        for(int j=0; j<5; ++j) {
+            float t=0.25f*j;
+            shaft[j]={V3{0,t,-0.16f*t*t}*lengthM,V3{0.083f-0.05f*t,0,0}*widthM,t};
+        }
+        strip(shaft,2.25f,0.52f,0.42f);
+        for(int j=0; j<9; ++j) {
+            float t=0.48f+0.061f*j;
+            int k=int(t*4);
+            V3 p=mix(shaft[k].centre,shaft[k+1].centre,t*4-k);
+            float angle=phase+2.46f*j;
+            V3 side{std::cos(angle),0,std::sin(angle)};
+            V3 dir=normalize(side*(1.45f-t)+V3{0,1,-0.31f*t});
+            V3 across=normalize(cross(dir,side));
+            float len=lengthM*(0.10f+0.065f*random());
+            strip(std::array<Knot,3>{{
+                {p,across*(widthM*0.05f),0},
+                {p+dir*(len*0.4f),across*(widthM*0.24f),0.4f},
+                {p+dir*len,{},1}
+            }},6,0.63f,0.51f,0.91f);
+        }
+    }
+
+    // Closed husks and cone scales. Duplicate UV seams around the sides but
+    // share a single pole vertex to avoid degenerates in both index streams.
+    void fruit(bool coconut) {
+        const int sides=coconut?9:6, rings=coconut?5:3;
+        float phase=random()*TAU;
+        const float radius=widthM*(coconut?0.313f:0.244f);
+        V3 axis{0,(coconut?-0.54f:0.37f)*lengthM,0};
+        V3 stem{widthM*0.029f,0,0};
+        V3 junction=axis*0.30f;
+        strip(std::array<Knot,2>{{{{},stem,0},{junction,stem*0.58f,1}}},0,0.67f,0.53f);
+        for(int f=0;f<3;++f) {
+            float phi=phase+f*(TAU/3);
+            float w=radius*(0.83f+0.16f*random());
+            float h=w*(coconut?1.24f:1.85f);
+            V3 centre=axis+V3{std::cos(phi),0.26f*(f-1),std::sin(phi)}*(w*1.04f);
+            // A short pedicel enters each husk near its proximal pole.
+            V3 socket=centre+V3{0,(coconut?0.83f:-0.83f)*h,0};
+            V3 across=V3{std::sin(phi),0,-std::cos(phi)}*(widthM*0.019f);
+            strip(std::array<Knot,2>{{{junction,across,0},{socket,across*0.71f,1}}},0,0.60f,0.62f);
+            float tissue=coconut?7.0f:8.0f;
+            uint32_t top=vertex(centre+V3{0,h,0},{0,1,0},0.5f,0,tissue,0.59f);
+            uint32_t bottom=vertex(centre-V3{0,h,0},{0,-1,0},0.5f,1,tissue,0.94f);
+            for(int j=1;j<rings;++j) {
+                float t=float(j)/rings;
+                float lat=PI*t;
+                float y=std::cos(lat);
+                float bulge=std::sin(lat)*(1-(coconut?0.13f:0.21f)*y);
+                uint32_t row=uint32_t(vertices.size()/12);
+                for(int i=0;i<=sides;++i) {
+                    float lon=(i%sides)*(TAU/sides)+phi;
+                    float r=bulge*(1+0.035f*std::cos(3*lon));
+                    V3 n{r*std::cos(lon),y,r*std::sin(lon)};
+                    V3 p=centre+V3{w*n.x,h*y,w*n.z};
+                    n=normalize({n.x,y*(w/h),n.z});
+                    vertex(p,n,float(i)/sides,t,tissue,0.58f+0.38f*t);
+                }
+                for(int i=0;i<sides;++i) {
+                    auto a=row+i;
+                    if(j==1) solid({top,a+1,a});
+                    else {
+                        auto prev=a-sides-1;
+                        solid({prev,prev+1,a,a,prev+1,a+1});
+                    }
+                    if(j==rings-1) solid({bottom,a,a+1});
+                }
+            }
+        }
+    }
+
+    void make(phys::fol::LeafShape shape, uint32_t leafIndex) {
+        using enum phys::fol::LeafShape;
+        switch(shape) {
+            case GrassBlade: grass(); break;
+            case BroadLeaf: broadLeaf(); break;
+            case PalmFrond: palm(smoothstep(1,14,float(leafIndex))); break;
+            case PineCluster: pine(); break;
+            case FlowerCluster: blossom(); break;
+            case SeedHead: grains(); break;
+            case CoconutCluster: fruit(true); break;
+            case PineCone: fruit(false); break;
+        }
+    }
+};
+} // namespace tl::canopy

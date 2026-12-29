@@ -636,12 +636,6 @@ float shadowOnPlane(float3 wp,float3 N,Texture2D<float> shadowTex) {
     return sunVisibility(wp,slope,shadowTex);
 }
 
-float shadowFactor(float3 wp, float ndl, Texture2D<float> shadowTex) {
-    float c=saturate(ndl);
-    float slope=sqrt(max(0.0,1.0-c*c))/max(0.10,c);
-    return sunVisibility(wp,float2(slope,0),shadowTex);
-}
-
 // ---------------------------------------------------------------- misc shading
 float3 acesFilm(float3 x) {
     const float a = 2.51; const float b = 0.03; const float c = 2.43; const float d = 0.59; const float e = 0.14;

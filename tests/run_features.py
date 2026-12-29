@@ -18,6 +18,7 @@ CASES = {
     "detail": ["tests/detail.cpp"],
     "frustum": ["tests/frustum.cpp"],
     "shadows": ["tests/shadow_clipmaps.cpp"],
+    "canopy_mesh": ["tests/foliage_geometry.cpp"],
     "plant_detail": ["tests/plant_detail.cpp", *PLANTS],
     "canopy_topology": ["tests/canopy_topology.cpp", *PLANTS],
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],
