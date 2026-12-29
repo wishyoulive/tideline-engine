@@ -134,6 +134,10 @@ VkRenderPass makeLdrRP(Gpu& g, VkFormat colorFmt, VkImageLayout finalLayout){
     deps[1].srcSubpass=0; deps[1].dstSubpass=VK_SUBPASS_EXTERNAL;
     deps[1].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; deps[1].dstStageMask=VK_PIPELINE_STAGE_TRANSFER_BIT;
     deps[1].srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; deps[1].dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+    if(finalLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL){
+        deps[0].srcStageMask=deps[1].dstStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        deps[0].srcAccessMask=deps[1].dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    }
     VkRenderPassCreateInfo ci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
     ci.attachmentCount=1; ci.pAttachments=&att; ci.subpassCount=1; ci.pSubpasses=&sub; ci.dependencyCount=2; ci.pDependencies=deps;
     VkRenderPass rp=VK_NULL_HANDLE; VKREQ(vkCreateRenderPass(g.device,&ci,nullptr,&rp)); return rp;
@@ -174,9 +178,9 @@ TargetPlan Renderer::targetPlan(int width, int height, int shadow) const {
     double reflection = p.get("refl.enabled", 1) > 0 ? std::clamp(p.get("refl.scale", 0.5), 0.25, 0.5) : 0;
     double bloom = p.get("post.bloom", 0.65) > 0 ? std::clamp(p.get("post.bloomScale", 0.5), 0.25, 0.5) : 0;
     auto plan = planTargets(width, height, std::min(adaptive.limit, p.get("render.scale", 1)),
-                            reflection, bloom, shadow, budget);
+                            reflection, bloom, shadow, budget, int(std::lround(p.get("render.upscale",3))), !headless);
     if(!hdr.image || W != width || H != height || VW != plan.vw || VH != plan.vh ||
-       RW != plan.rw || RH != plan.rh || BW != plan.bw || BH != plan.bh || requestedShadow != plan.shadow){
+       RW != plan.rw || RH != plan.rh || BW != plan.bw || BH != plan.bh || requestedShadow != plan.shadow || stagedPost != plan.staged){
         fprintf(stderr, "[vk] Texture estimate %llu MiB, budget %llu MiB (%s), scene %dx%d reflection %dx%d bloom %dx%d shadow %d%s\n",
             (unsigned long long)(plan.total(width, height) >> 20), (unsigned long long)(budget >> 20),
             gpu->hasMemoryBudget ? "VK_EXT_memory_budget" : "VMA estimate",
@@ -187,7 +191,7 @@ TargetPlan Renderer::targetPlan(int width, int height, int shadow) const {
 }
 
 bool Renderer::targetsReady() const {
-    return shadowImg.view && hdr.view && ldrImg.view && depthImg.view && reflImg.view &&
+    return (!stagedPost || postScene.view) && shadowImg.view && hdr.view && ldrImg.view && depthImg.view && reflImg.view &&
            reflDepth.view && bloomA.view && bloomB.view && uiTex.view && uiStaging.mapped;
 }
 
@@ -205,6 +209,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     adaptive = {};
     const auto plan = targetPlan(W, H);
     VW = plan.vw; VH = plan.vh; RW = plan.rw; RH = plan.rh; BW = plan.bw; BH = plan.bh;
+    stagedPost = plan.staged;
     requestedShadow = plan.shadow;
 
     fprintf(stderr,"[dbg] createImages...\n"); fflush(stderr);
@@ -330,7 +335,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     simPipeLayout = g.createPipeLayout({simLayout});
     skyGenPipeLayout = g.createPipeLayout({skyGenLayout});
     bloomPipeLayout = g.createPipeLayout({bloomLayout});
-    postPipeLayout = g.createPipeLayout({postLayout});
+    postPipeLayout = g.createPipeLayout({postLayout}, 2*sizeof(uint32_t));
     swashPipeLayout = g.createPipeLayout({swashLayout});
     shorePipeLayout = g.createPipeLayout({shoreLayout});
     tilePipeLayout = g.createPipeLayout({tileLayout});
@@ -395,6 +400,10 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     createDescriptorSets();
     fprintf(stderr,"[dbg] createPipelines...\n"); fflush(stderr);
     createPipelines();
+    if(!pipePost || !pipePostScene || !pipeResolve){
+        fprintf(stderr,"[vk] Failed to create display pipelines\n");
+        return false;
+    }
     fprintf(stderr,"[dbg] writeDescriptors...\n"); fflush(stderr);
     writeDescriptors();
     gpuCoastReady = impulseBuf.mapped && pipeSwash && pipeShore && pipeCoastTiles && dsetSwash[0] && dsetShore[0] && dsetTiles && uboSwash.handle && uboShore.handle && uboFoam.handle && waveUbo.handle;
@@ -415,7 +424,7 @@ void Renderer::destroySizeDependentImages(bool keepWindow){
     auto& g = *gpu;
     if(!keepWindow){ destroyWindowImages(); g.destroyImage(ldrImg); }
     auto di=[&](Img& i){ g.destroyImage(i); };
-    di(hdr); di(depthImg); di(reflImg); di(reflDepth); di(bloomA); di(bloomB);
+    di(postScene); di(hdr); di(depthImg); di(reflImg); di(reflDepth); di(bloomA); di(bloomB);
 }
 
 void Renderer::destroyImages(){
@@ -445,10 +454,10 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeWeave,pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeWeave,pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
-    for(auto rp:{shadowRP,reflRP,mainRP,ldrRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
-    for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
+    for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
+    for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
     for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout,tilePipeLayout,displayPipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
     for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout,tileLayout,displayLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
@@ -463,8 +472,9 @@ void Renderer::shutdown(){
 
 void Renderer::createWindowImages(){
     auto& g = *gpu;
-    uiTex = g.createImage((uint32_t)W, (uint32_t)H, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    uiStaging = g.createBuffer((VkDeviceSize)W*(VkDeviceSize)H*4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    uint32_t w = headless ? 1u : W, h = headless ? 1u : H;
+    uiTex = g.createImage(w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    uiStaging = g.createBuffer(VkDeviceSize(w)*h*4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
     if(!uiTex.view || !uiStaging.mapped) return;
     g.immediateSubmit([&](VkCommandBuffer cmd){
         g.transition(cmd, uiTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -477,6 +487,8 @@ void Renderer::createWindowImages(){
 
 void Renderer::createSizeDependentImages(){
     auto& g = *gpu;
+    if(stagedPost) postScene = g.createImage(VW, VH, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
     hdr = g.createImage(VW, VH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
     depthImg = g.createImage(VW, VH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     reflImg = g.createImage(RW, RH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -492,6 +504,7 @@ void Renderer::createSizeFramebuffers(){
     auto& g = *gpu;
     fbRefl = makeFB(g, reflRP, {reflImg.view, reflDepth.view}, RW, RH);
     fbMain = makeFB(g, mainRP, {hdr.view, depthImg.view}, VW, VH);
+    if(stagedPost) fbPostScene = makeFB(g, postSceneRP, {postScene.view}, VW, VH);
     if(!fbLdr) fbLdr = makeFB(g, ldrRP, {ldrImg.view}, W, H);
 }
 
@@ -692,6 +705,7 @@ void Renderer::createRenderPasses(){
     shadowRP = makeDepthOnlyRP(g, VK_FORMAT_D32_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     reflRP = makeColorDepthRP(g, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     mainRP = makeColorDepthRP(g, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    postSceneRP = makeLdrRP(g, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     ldrRP = makeLdrRP(g, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     fbShadow = makeFB(g, shadowRP, {shadowImg.view}, SH, SH);
     createSizeFramebuffers();
@@ -1460,6 +1474,7 @@ void Renderer::createDescriptorSets(){
     dsetBloomH = alloc(bloomLayout);
     dsetBloomV = alloc(bloomLayout);
     dsetPost = alloc(postLayout);
+    dsetResolve = alloc(postLayout);
     dsetSwash[0] = alloc(swashLayout);
     dsetSwash[1] = alloc(swashLayout);
     dsetShore[0] = alloc(shoreLayout);
@@ -1526,16 +1541,20 @@ void Renderer::writeDescriptors(){
     writeBloom(dsetBloomH, uboBloomH, bloomA.view, bloomB.view);
     writeBloom(dsetBloomV, uboBloomV, bloomB.view, bloomA.view);
 
-    writeUbo(g, dsetPost, 0, uboPost);
-    writeSampler(g, dsetPost, 1, sampClamp);
-    writeImg(g, dsetPost, 2, hdr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    writeImg(g, dsetPost, 3, bloomA.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    writeImg(g, dsetPost, 4, uiTex.view ? uiTex.view : dummy8.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    writeImg(g, dsetPost, 5, cloudNoiseTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    writeImg(g,dsetPost,32,climateTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    writeImg(g, dsetPost, 6, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    writeSampler(g, dsetPost, 7, sampNoise);
-    writeImg(g, dsetPost, 8, skyLut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    auto writePost=[&](VkDescriptorSet set, VkImageView source){
+        writeUbo(g, set, 0, uboPost);
+        writeSampler(g, set, 1, sampClamp);
+        writeImg(g, set, 2, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, set, 3, bloomA.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, set, 4, uiTex.view ? uiTex.view : dummy8.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, set, 5, cloudNoiseTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g,set,32,climateTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, set, 6, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeSampler(g, set, 7, sampNoise);
+        writeImg(g, set, 8, skyLut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    };
+    writePost(dsetPost, hdr.view);
+    writePost(dsetResolve, stagedPost ? postScene.view : hdr.view);
     writeSwashDescriptors();
 }
 
@@ -1626,6 +1645,8 @@ void Renderer::createPipelines(){
     VkShaderModule sPartSim = mod(SPV_particles_sim, SPV_particles_sim_size);
     VkShaderModule sPartVS = mod(SPV_particles_vs, SPV_particles_vs_size), sPartFS = mod(SPV_particles_fs, SPV_particles_fs_size);
     VkShaderModule sBloomPre = mod(SPV_bloom_pre, SPV_bloom_pre_size), sBloomH = mod(SPV_bloom_h, SPV_bloom_h_size), sBloomV = mod(SPV_bloom_v, SPV_bloom_v_size);
+    VkShaderModule sPostScene = mod(SPV_post_scene, SPV_post_scene_size);
+    VkShaderModule sResolve = mod(SPV_post_resolve, SPV_post_resolve_size);
     VkShaderModule sPostVS = mod(SPV_post_vs, SPV_post_vs_size), sPostFS = mod(SPV_post_fs, SPV_post_fs_size);
     VkShaderModule sSwash = mod(SPV_coast_gpu_sim, SPV_coast_gpu_sim_size);
     VkShaderModule sShore = mod(SPV_coast_gpu_shore, SPV_coast_gpu_shore_size);
@@ -1669,8 +1690,13 @@ void Renderer::createPipelines(){
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, true, true, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, 1, true);
     pipeParticles = g.makeGraphics(mainRP, scenePipeLayout, sPartVS, "particles_vs_main", sPartFS, "particles_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 1, true, false, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
-    pipePost = g.makeGraphics(ldrRP, postPipeLayout, sPostVS, "post_vs_main", sPostFS, "post_fs_main", b0, a0,
-                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
+    auto fullScreen=[&](VkRenderPass pass, VkShaderModule fs, const char* name){
+        return g.makeGraphics(pass, postPipeLayout, sPostVS, "post_vs_main", fs, name, b0, a0,
+                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
+    };
+    pipePost = fullScreen(ldrRP, sPostFS, "post_fs_main");
+    pipePostScene = fullScreen(postSceneRP, sPostScene, "post_scene_main");
+    pipeResolve = fullScreen(ldrRP, sResolve, "post_resolve_main");
     {
         std::vector<VkVertexInputBindingDescription> bFol = {
             {0, 48, VK_VERTEX_INPUT_RATE_VERTEX}, {1, 20, VK_VERTEX_INPUT_RATE_INSTANCE}};
@@ -1687,7 +1713,7 @@ void Renderer::createPipelines(){
                                           VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 0, true);
     }
 
-    for(auto m:{sWeaveFS,sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
+    for(auto m:{sWeaveFS,sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sPostScene,sResolve,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
         if(m) vkDestroyShaderModule(g.device, m, nullptr);
 }
 
@@ -2164,7 +2190,9 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
         set4(d, U_P9, (float)SKY_W, (float)SKY_H, 0, 0);
         g.writeBuffer(uboSky, &d, sizeof(d));
     }
-    set4(d, U_P9, 0, 0, seaLevel, (swapchainReady && swapFormatSrgb) ? 0.0f : 1.0f);
+    int filter = int(std::lround(Params::I().get("render.upscale",3)));
+    if(filter==3) filter = d.f[U_P13][0] < 0.5f ? 1 : 2;
+    set4(d, U_P9, float(VW), float(VH), float(filter), 0);
     g.writeBuffer(uboPost, &d, sizeof(d));
     set4(d, U_P9, (float)BW, (float)BH, 0, 0);
     g.writeBuffer(uboBloomPre, &d, sizeof(d));
@@ -2338,32 +2366,40 @@ void Renderer::cmdBloom(VkCommandBuffer cmd){
     g.transition(cmd, bloomA, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 }
 
-void Renderer::cmdPostLdr(VkCommandBuffer cmd){
-    VkClearValue cv{}; cv.color = {{0.0f,0.0f,0.0f,1.0f}};
+void Renderer::drawPost(VkCommandBuffer cmd, VkRenderPass pass, VkFramebuffer fb, VkExtent2D extent,
+                        VkPipeline pipe, VkDescriptorSet set, bool srgb){
+    VkClearValue cv{}; cv.color = {{0,0,0,1}};
     VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-    bi.renderPass=ldrRP; bi.framebuffer=fbLdr; bi.renderArea={{0,0},{(uint32_t)W,(uint32_t)H}}; bi.clearValueCount=1; bi.pClearValues=&cv;
+    bi.renderPass=pass; bi.framebuffer=fb; bi.renderArea={{0,0},extent};
+    bi.clearValueCount=1; bi.pClearValues=&cv;
     vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport vp{0,0,(float)W,(float)H,0,1}; vkCmdSetViewport(cmd,0,1,&vp);
-    VkRect2D sc{{0,0},{(uint32_t)W,(uint32_t)H}}; vkCmdSetScissor(cmd,0,1,&sc);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipePost);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeLayout, 0, 1, &dsetPost, 0, nullptr);
+    VkViewport vp{0,0,float(extent.width),float(extent.height),0,1};
+    VkRect2D sc{{0,0},extent};
+    vkCmdSetViewport(cmd,0,1,&vp);
+    vkCmdSetScissor(cmd,0,1,&sc);
+    const uint32_t display[2] = {uint32_t(srgb), uint32_t(!headless)};
+    vkCmdPushConstants(cmd,postPipeLayout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(display),display);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeLayout, 0, 1, &set, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
+}
+
+void Renderer::cmdPostScene(VkCommandBuffer cmd){
+    if(!stagedPost) return;
+    drawPost(cmd,postSceneRP,fbPostScene,{uint32_t(VW),uint32_t(VH)},pipePostScene,dsetPost);
+    postScene.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
+
+void Renderer::cmdPostLdr(VkCommandBuffer cmd){
+    drawPost(cmd,ldrRP,fbLdr,{uint32_t(W),uint32_t(H)},stagedPost ? pipeResolve : pipePost,
+             stagedPost ? dsetResolve : dsetPost);
     ldrImg.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 }
 
 void Renderer::cmdPostSwap(VkCommandBuffer cmd, uint32_t imageIndex){
-    VkClearValue cv{}; cv.color = {{0.0f,0.0f,0.0f,1.0f}};
-    VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-    bi.renderPass=swapRP; bi.framebuffer=swapFbs[imageIndex]; bi.renderArea={{0,0},swapExtent};
-    bi.clearValueCount=1; bi.pClearValues=&cv;
-    vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport vp{0,0,(float)swapExtent.width,(float)swapExtent.height,0,1}; vkCmdSetViewport(cmd,0,1,&vp);
-    VkRect2D sc{{0,0},swapExtent}; vkCmdSetScissor(cmd,0,1,&sc);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSwapPost);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeLayout, 0, 1, &dsetPost, 0, nullptr);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
+    drawPost(cmd,swapRP,swapFbs[imageIndex],swapExtent,stagedPost ? pipeSwapResolve : pipeSwapPost,
+             stagedPost ? dsetResolve : dsetPost,swapFormatSrgb);
 }
 
 SurfWater Renderer::surfWaterAt(float x, float z) const {
@@ -2524,6 +2560,7 @@ void Renderer::cmdUploadUi(VkCommandBuffer cmd, int rows){
 void Renderer::computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget){
     cmdBloom(cmd);
     tsWrite(cmd, 5);
+    cmdPostScene(cmd);
     if(!swapchainTarget) cmdPostLdr(cmd);
     tsWrite(cmd, 6);
 }
@@ -3586,12 +3623,12 @@ bool Renderer::resizeTargets(int width, int height){
     auto plan = targetPlan(width, height);
     bool keepWindow = W == width && H == height;
     if(keepWindow && VW == plan.vw && VH == plan.vh && RW == plan.rw && RH == plan.rh &&
-       BW == plan.bw && BH == plan.bh && targetsReady()) return true;
+       BW == plan.bw && BH == plan.bh && stagedPost == plan.staged && targetsReady()) return true;
 
     auto& g = *gpu;
     g.waitIdle();
-    for(auto fb : {fbRefl, fbMain}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
-    fbRefl = fbMain = VK_NULL_HANDLE;
+    for(auto fb : {fbRefl, fbMain, fbPostScene}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
+    fbRefl = fbMain = fbPostScene = VK_NULL_HANDLE;
     if(!keepWindow && fbLdr){
         vkDestroyFramebuffer(g.device, fbLdr, nullptr);
         fbLdr = VK_NULL_HANDLE;
@@ -3599,6 +3636,7 @@ bool Renderer::resizeTargets(int width, int height){
     destroySizeDependentImages(keepWindow);
     W = width; H = height;
     VW = plan.vw; VH = plan.vh; RW = plan.rw; RH = plan.rh; BW = plan.bw; BH = plan.bh;
+    stagedPost = plan.staged;
     createSizeDependentImages();
     if(!targetsReady()){
         fprintf(stderr, "[vk] Resize to %dx%d failed to allocate render targets\n", W, H);
@@ -3728,7 +3766,9 @@ bool Renderer::createSwapRenderResources(){
     if(!swapRP){ fprintf(stderr, "[tideline] swapchain render pass creation failed\n"); return false; }
     VkShaderModule sVS = g.createShader(SPV_post_vs, SPV_post_vs_size);
     VkShaderModule sFS = g.createShader(SPV_post_fs, SPV_post_fs_size);
-    if(!sVS || !sFS){
+    VkShaderModule sResolve = g.createShader(SPV_post_resolve, SPV_post_resolve_size);
+    if(!sVS || !sFS || !sResolve){
+        if(sResolve) vkDestroyShaderModule(g.device, sResolve, nullptr);
         if(sVS) vkDestroyShaderModule(g.device, sVS, nullptr);
         if(sFS) vkDestroyShaderModule(g.device, sFS, nullptr);
         fprintf(stderr, "[tideline] swapchain post shader module creation failed\n");
@@ -3738,9 +3778,12 @@ bool Renderer::createSwapRenderResources(){
     std::vector<VkVertexInputAttributeDescription> a0;
     pipeSwapPost = g.makeGraphics(swapRP, postPipeLayout, sVS, "post_vs_main", sFS, "post_fs_main", b0, a0,
                                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
+    pipeSwapResolve = g.makeGraphics(swapRP, postPipeLayout, sVS, "post_vs_main", sResolve, "post_resolve_main", b0, a0,
+                                   VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
+    vkDestroyShaderModule(g.device, sResolve, nullptr);
     vkDestroyShaderModule(g.device, sVS, nullptr);
     vkDestroyShaderModule(g.device, sFS, nullptr);
-    if(!pipeSwapPost){ fprintf(stderr, "[tideline] swapchain post pipeline creation failed\n"); return false; }
+    if(!pipeSwapPost || !pipeSwapResolve){ fprintf(stderr, "[tideline] swapchain post pipeline creation failed\n"); return false; }
     return true;
 }
 
@@ -3827,6 +3870,7 @@ bool Renderer::resizeSwapchain(int width, int height){
     auto& g = *gpu;
     g.waitIdle();
     destroySwapObjects();
+    if(pipeSwapResolve){ vkDestroyPipeline(g.device,pipeSwapResolve,nullptr); pipeSwapResolve=VK_NULL_HANDLE; }
     if(pipeSwapPost){ vkDestroyPipeline(g.device, pipeSwapPost, nullptr); pipeSwapPost = VK_NULL_HANDLE; }
     if(swapRP){ vkDestroyRenderPass(g.device, swapRP, nullptr); swapRP = VK_NULL_HANDLE; }
     if(!createSwapExchange(width, height)){ swapchainReady = false; return false; }
@@ -3843,6 +3887,7 @@ void Renderer::shutdownSwapchain(){
     g.waitIdle();
     if(frameCmd){ vkFreeCommandBuffers(g.device, g.cmdPool, 1, &frameCmd); frameCmd = VK_NULL_HANDLE; }
     destroySwapObjects();
+    if(pipeSwapResolve){ vkDestroyPipeline(g.device,pipeSwapResolve,nullptr); pipeSwapResolve=VK_NULL_HANDLE; }
     if(pipeSwapPost){ vkDestroyPipeline(g.device, pipeSwapPost, nullptr); pipeSwapPost = VK_NULL_HANDLE; }
     if(swapRP){ vkDestroyRenderPass(g.device, swapRP, nullptr); swapRP = VK_NULL_HANDLE; }
     if(semAcquire){ vkDestroySemaphore(g.device, semAcquire, nullptr); semAcquire = VK_NULL_HANDLE; }
@@ -3868,7 +3913,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     // avoid resizing every frame on devices with shared system memory.
     if(g.hasMemoryBudget && ++budgetFrame % 120 == 0){
         vmaSetCurrentFrameIndex(g.allocator, budgetFrame);
-        TargetPlan current{VW, VH, RW, RH, BW, BH, SH};
+        TargetPlan current{VW, VH, RW, RH, BW, BH, SH, stagedPost, !headless};
         uint64_t budget = g.localTextureBudget(current.total(W, H));
         if(budget + 16 * textureMiB < autoBudget || budget > autoBudget + 32 * textureMiB)
             autoBudget = budget;
@@ -3876,7 +3921,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     auto targets = targetPlan(W, H);
     if(targets.shadow != requestedShadow) setShadowSize(targets.shadow);
     if(targets.vw != VW || targets.vh != VH || targets.rw != RW || targets.rh != RH ||
-       targets.bw != BW || targets.bh != BH){
+       targets.bw != BW || targets.bh != BH || targets.staged != stagedPost){
         if(!resizeTargets(W, H)) return false;
     }
     consumeCoastTiles();
@@ -3935,6 +3980,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     cmdScene(frameCmd, cam, time, dt, advanceParticles);
     cmdBloom(frameCmd);
     tsWrite(frameCmd, 5);
+    cmdPostScene(frameCmd);
     if(!pendingShotPath.empty()) cmdPostLdr(frameCmd);
     cmdPostSwap(frameCmd, img);
     tsWrite(frameCmd, 6);

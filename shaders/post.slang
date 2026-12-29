@@ -54,14 +54,18 @@ float3 lensGhost(float2 uv, float2 gp, float aspect, float radius, float thickne
 
 #include "cloud_transport.slang"
 
-[shader("fragment")]
-float4 post_fs_main(PostVSOut i) : SV_Target {
-    float2 uv = i.uv;
+struct Presentation {
+    uint srgbAttachment;
+    uint hasUI;
+};
+[[vk::push_constant]] ConstantBuffer<Presentation> presentation;
+
+float4 develop(float2 uv) {
     float3 hdr = hdrTex.SampleLevel(sampClamp, uv, 0.0).rgb;
     // Recover local contrast lost to bilinear upscaling. Limit the high pass
     // by local range and radiance so HDR sun glints cannot create dark rings.
     if (u.p6.z < 0.5 && (u.p17.x >= 0.999 || u.p17.w > 0.0)) {
-        float2 stepUV = u.p0.zw / max(u.p17.x, 0.25);
+        float2 stepUV = 1.0 / u.p9.xy;
         float3 a = hdrTex.SampleLevel(sampClamp, uv + float2(stepUV.x, 0), 0).rgb;
         float3 b = hdrTex.SampleLevel(sampClamp, uv - float2(stepUV.x, 0), 0).rgb;
         float3 c = hdrTex.SampleLevel(sampClamp, uv + float2(0, stepUV.y), 0).rgb;
@@ -194,22 +198,74 @@ float4 post_fs_main(PostVSOut i) : SV_Target {
     float vig = 1.0 - dot(q, q) * 0.085 * u.p4.w;
     col *= clamp(vig, 0.0, 1.0);
 
-    // filmic grain (stronger in shadows, tiny in highlights)
-    float gseed = uint(floor(u.p1.x * 24.0));
-    float grain = hash21(uv * u.p0.xy, gseed + 5u) - 0.5;
-    col += grain * u.p4.z * (0.30 + 0.70 * (1.0 - saturate(lum)));
+    return float4(col, lum);
+}
 
-    col = saturate(col);
-    // encode to sRGB in-shader only when the target is a UNORM surface (u.p9.w = 1);
-    // an *_SRGB swapchain does the conversion in the hardware.
-    if (u.p9.w > 0.5) col = linearToSrgb(col);
-
-    // UI overlay (our own stroke-font texture; straight alpha over display-space color)
-    float4 ui = uiTex.SampleLevel(sampClamp, uv, 0.0);
-    col = lerp(col, ui.rgb, saturate(ui.a));
+float4 present(float4 developed, float2 uv) {
+    float3 col = developed.rgb;
+    if (u.p4.z > 0.0) {
+        uint gseed = uint(floor(u.p1.x * 24.0));
+        float grain = hash21(uv * u.p0.xy, gseed + 5u) - 0.5;
+        col += grain * u.p4.z * (1.0 - 0.70 * saturate(developed.a));
+    }
+    // The screenshot and swapchain can have different transfer functions.
+    // Blend straight-alpha UI in its own (display) space before the final
+    // 8-bit quantisation, at one UI texel per physical output pixel.
+    col = linearToSrgb(saturate(col));
+    if (presentation.hasUI != 0u) {
+        float4 ui = uiTex.SampleLevel(sampClamp, uv, 0.0);
+        col = lerp(col, ui.rgb, saturate(ui.a));
+    }
 
     // dither to 8-bit
     float d = (hash21(uv * u.p0.xy, 99u) - 0.5) / 255.0;
     col = saturate(col + float3(d, d, d));
+    if (presentation.srgbAttachment != 0u) {
+        col = lerp(pow((col + 0.055) / 1.055, 2.4), col / 12.92, step(col, 0.04045));
+    }
     return float4(col, 1.0);
+}
+
+[shader("fragment")]
+float4 post_fs_main(PostVSOut i) : SV_Target {
+    return present(develop(i.uv), i.uv);
+}
+
+[shader("fragment")]
+float4 post_scene_main(PostVSOut i) : SV_Target {
+    return develop(i.uv);
+}
+
+// Five bilinear reads approximate separable Catmull-Rom. Fold the two
+// positive weights into the texture unit, omit the four tiny corner terms
+// and renormalise so a constant patch stays constant at every subpixel.
+float4 reconstruct(float2 uv) {
+    float2 dim = u.p9.xy;
+    float2 p = uv * dim - 0.5;
+    float2 base = floor(p) + 0.5;
+    float2 f = frac(p);
+    float2 w0 = -0.5 * f * (1.0 - f) * (1.0 - f);
+    float2 w3 = -0.5 * f * f * (1.0 - f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 mid = 1.0 - w0 - w3;
+    float2 c = (base + w2 / mid) / dim;
+    float2 l = (base - 1.0) / dim, h = (base + 2.0) / dim;
+    float4 centre = hdrTex.SampleLevel(sampClamp, c, 0);
+    float4 lr = w0.x * hdrTex.SampleLevel(sampClamp, float2(l.x, c.y), 0)
+              + w3.x * hdrTex.SampleLevel(sampClamp, float2(h.x, c.y), 0);
+    float4 tb = w0.y * hdrTex.SampleLevel(sampClamp, float2(c.x, l.y), 0)
+              + w3.y * hdrTex.SampleLevel(sampClamp, float2(c.x, h.y), 0);
+    float4 col = (mid.x * mid.y * centre + mid.x * tb + mid.y * lr)
+               / (mid.x + mid.y - mid.x * mid.y);
+    // Bound overshoot at white foam, leaf edges and glints.
+    float4 limit = min(0.04, centre * 0.30);
+    return centre + clamp(col - centre, -limit, limit);
+}
+
+[shader("fragment")]
+float4 post_resolve_main(PostVSOut i) : SV_Target {
+    float4 c;
+    if (u.p9.z > 1.5) c = reconstruct(i.uv);
+    else c = hdrTex.SampleLevel(sampClamp, i.uv, 0);
+    return present(c, i.uv);
 }

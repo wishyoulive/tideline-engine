@@ -70,7 +70,7 @@ struct Gpu {
     VkDescriptorSetLayout createSetLayout(const std::vector<VkDescriptorSetLayoutBinding>& bindings);
     VkDescriptorPool createPool(uint32_t maxSets, const std::vector<VkDescriptorPoolSize>& sizes);
     VkDescriptorSet allocSet(VkDescriptorPool pool, VkDescriptorSetLayout layout);
-    VkPipelineLayout createPipeLayout(const std::vector<VkDescriptorSetLayout>& sets);
+    VkPipelineLayout createPipeLayout(const std::vector<VkDescriptorSetLayout>& sets, uint32_t fragmentBytes = 0);
     VkPipeline makeGraphics(VkRenderPass rp, VkPipelineLayout layout,
                             VkShaderModule vs, const char* vsEntry,
                             VkShaderModule fs, const char* fsEntry,

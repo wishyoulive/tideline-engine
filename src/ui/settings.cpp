@@ -23,6 +23,7 @@ const Item kGraphics[] = {
     {"render.quality", "Render quality tier"},
     {"window.resolution", "Window size"},
     {"render.scale", "Render scale (upscaled output)"},
+    {"render.upscale", "Upscale (full / linear / cubic / auto)"},
     {"render.sharpness", "Upscale sharpness"},
     {"render.fov", "Field of view"},
     {"window.vsync", "VSync (0/1, next resize)"},
@@ -309,6 +310,7 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
                 float frac = clampf((float)(mx - L.trackX) / (float)std::max(1, L.trackW), 0.0f, 1.0f);
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
                 if(p->path == "fabric.substeps" || p->path == "render.quality" || p->path == "swash.substeps" ||
+                   p->path == "render.upscale" || p->path == "ecology.plantLimit" || p->path == "ecology.youngLimit" ||
                    p->path == "lod.maxLevel" || p->path == "debug.surface") nv = std::round(nv);
                 if(p->path == "render.textureMiB"){
                     int index = (int)std::round(frac * 6.0f);

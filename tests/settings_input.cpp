@@ -16,6 +16,7 @@ int main(){
     ui.h = 540;
     ui.pixels.resize(ui.w * ui.h * 4);
     auto& params = Params::I();
+    params.define("render.upscale", 3, "1", "", 0, 3);
     params.define("render.sharpness", 0, "1", "", 0, 1);
     params.define("shadow.size", 2048, "px", "", 512, 32768);
     settingsOpen(gui, true, input);
@@ -33,10 +34,12 @@ int main(){
         assert(gui.requestedPreset == i);
         gui.requestedPreset = -1;
     }
-    click(530, 199);
+    click(497, 199);
+    assert(params.get("render.upscale") == 1);
+    click(530, 227);
     double sharpness = params.get("render.sharpness");
     assert(sharpness > 0.4 && sharpness < 0.6);
-    gui.scroll = 14 * 28;
+    gui.scroll = 15 * 28;
     click(530, 199);
     assert(params.get("shadow.size") == 4096);
     std::puts("Window presets, continuous sharpness and discrete shadow size passed.");

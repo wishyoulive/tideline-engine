@@ -7,6 +7,7 @@ texture estimate, memory budget and chosen dimensions at startup and on changes.
 | --- | --- | --- |
 | `render.textureMiB` | 0 | Auto, or select 256 to 8192 MiB in F1. A manual budget can lower the automatic ceiling. |
 | `render.scale` | 1 | Upper bound on scene resolution along each axis. The output and UI stay full size. |
+| `render.upscale` | 3 | At scale 0.8 and below, select 0 for full-size post, 1 linear, 2 cubic or 3 automatic. |
 | `render.targetFps` | 0 | Opt in to adaptive resolution in the interactive viewer. Set 0 for fixed resolution. |
 | `refl.scale` | 0.5 | Fraction of scene width and height for planar reflections, down to 0.25. |
 | `post.bloomScale` | 0.5 | Same range for both bloom buffers. |
@@ -113,3 +114,37 @@ simulation at full resolution. Use this command to reproduce the last row.
 ```sh
 build/tideline --resolution 2160p --seed 1337 --preset 1 --warmup 8 --bench 30 --exec "set render.scale 0.5; set refl.scale 0.25; set post.bloomScale 0.25"
 ```
+
+## Upscaling and final colour
+
+With adequate texture memory, automatic mode runs bloom composition, shafts,
+the high-altitude cloud pass, colour response and sharpening at the internal
+scene dimensions. A half-float image stores the result and the luminance
+used for grain. Its cost is 8 bytes per scene pixel. If it would exceed the
+budget, the renderer keeps the original scene size and uses a single pass.
+The native path uses no intermediate image. Headless jobs use a transparent
+1 × 1 UI texture and skip sampling it.
+
+Quality 0 uses one hardware bilinear sample. Higher tiers use a five-sample
+Catmull–Rom approximation, normalised to preserve constant colours and
+limited to reduce ringing at bright edges. Grain, UI and dithering are
+evaluated per output pixel. Screenshots and the window each select their
+own sRGB transfer based on the attachment. Resolution scaling cannot
+recover details below the scene pixel size.
+
+In an isolated Linux RX 640 run on preset 1, seed 1337, 8 warmup frames
+and 30 measured frames, the same executable produced these timings.
+All runs used quality 0 with scene, reflection and bloom scales of 0.25.
+The frame rate includes CPU work. The post column is the GPU median.
+
+| Scene → output | Mode | Post (ms) | Mean FPS |
+| --- | --- | ---: | ---: |
+| 960 × 540 → 3840 × 2160 | Full-size post | 9.13 | 31.80 |
+| 960 × 540 → 3840 × 2160 | Linear | 1.58 | 42.35 |
+| 1920 × 1080 → 7680 × 4320 | Full-size post | 37.81 | 11.55 |
+| 1920 × 1080 → 7680 × 4320 | Linear | 6.31 | 19.30 |
+| 1920 × 1080 → 7680 × 4320 | Cubic | 11.31 | 16.77 |
+
+Run `python3 tests/upscale.py` for odd extents, both filters, automatic
+selection, grain, underwater rendering and native pixel equality. The
+test also checks Vulkan diagnostics when validation layers are available.

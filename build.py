@@ -58,6 +58,8 @@ SHADER_ENTRIES = [
     ("bloom_v",      "bloom.slang",      "bloom_v_main",    "compute"),
     ("post_vs",      "post.slang",       "post_vs_main",    "vertex"),
     ("post_fs",      "post.slang",       "post_fs_main",    "fragment"),
+    ("post_scene",   "post.slang",       "post_scene_main", "fragment"),
+    ("post_resolve", "post.slang",       "post_resolve_main", "fragment"),
 ]
 
 def run(cmd, **kw):

@@ -48,7 +48,8 @@ public:
     World* world = nullptr;
     int W = 1280, H = 720;
     int RW = 0, RH = 0;      // reflection target size
-    int VW = 0, VH = 0;      // 3D scene render target size (render.scale of W,H; UI/post stay W,H)
+    int VW = 0, VH = 0;      // 3D scene size. UI and final quantisation stay at W,H.
+    bool stagedPost = false;
     int BW = 0, BH = 0;      // bloom target size
     int requestedShadow = 0;  // remember failed requests so a fallback is stable
     int SH = 2048;           // shadow map size
@@ -147,6 +148,7 @@ public:
 private:
     // images & buffers
     Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
+    Img postScene;
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
     Img foamTex[2], foamAuxTex[2]; // ping-pong RGBA32F foam population (Ft,Fr,Gb,Nb) + aux (dx,dz,Ns,age)
     Img swashElevTex;            // R32F grid-resolution terrain elevation (+ rock obstacles for swash)
@@ -319,7 +321,7 @@ private:
     VkDescriptorSet dsetShadow[SunClipmaps::count]{}, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
                       dsetSim = VK_NULL_HANDLE, dsetSky = VK_NULL_HANDLE,
                       dsetBloomPre = VK_NULL_HANDLE, dsetBloomH = VK_NULL_HANDLE, dsetBloomV = VK_NULL_HANDLE,
-                      dsetPost = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE},
+                      dsetPost = VK_NULL_HANDLE, dsetResolve = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE},
                       dsetShore[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE}, dsetTiles = VK_NULL_HANDLE;
 
     // render passes & framebuffers
@@ -347,6 +349,9 @@ private:
     std::vector<VkFramebuffer> swapFbs;
     VkRenderPass swapRP = VK_NULL_HANDLE;
     VkPipeline pipeSwapPost = VK_NULL_HANDLE;
+    VkRenderPass postSceneRP = VK_NULL_HANDLE;
+    VkFramebuffer fbPostScene = VK_NULL_HANDLE;
+    VkPipeline pipePostScene = VK_NULL_HANDLE, pipeResolve = VK_NULL_HANDLE, pipeSwapResolve = VK_NULL_HANDLE;
     VkSemaphore semAcquire = VK_NULL_HANDLE, semRender = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     VkCommandBuffer frameCmd = VK_NULL_HANDLE;
@@ -408,6 +413,9 @@ private:
     void uploadCloudVolumes();
     void cmdBloom(VkCommandBuffer cmd);
     void cmdPostLdr(VkCommandBuffer cmd);
+    void cmdPostScene(VkCommandBuffer cmd);
+    void drawPost(VkCommandBuffer cmd, VkRenderPass pass, VkFramebuffer fb, VkExtent2D extent,
+                  VkPipeline pipe, VkDescriptorSet set, bool srgb=false);
     void cmdPostSwap(VkCommandBuffer cmd, uint32_t imageIndex);
     void cmdUploadUi(VkCommandBuffer cmd, int rows);
     void cmdUploadFootprints(VkCommandBuffer cmd);

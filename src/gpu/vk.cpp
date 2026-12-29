@@ -533,8 +533,10 @@ VkDescriptorSet Gpu::allocSet(VkDescriptorPool pool, VkDescriptorSetLayout layou
     if(r != VK_SUCCESS){ fprintf(stderr, "[vk] allocSet failed: %s\n", vkResultStr(r)); }
     return s;
 }
-VkPipelineLayout Gpu::createPipeLayout(const std::vector<VkDescriptorSetLayout>& sets){
+VkPipelineLayout Gpu::createPipeLayout(const std::vector<VkDescriptorSetLayout>& sets, uint32_t fragmentBytes){
     VkPipelineLayoutCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    VkPushConstantRange fragment{VK_SHADER_STAGE_FRAGMENT_BIT, 0, fragmentBytes};
+    if(fragmentBytes){ ci.pushConstantRangeCount=1; ci.pPushConstantRanges=&fragment; }
     ci.setLayoutCount = (uint32_t)sets.size();
     ci.pSetLayouts = sets.empty() ? nullptr : sets.data();
     VkPipelineLayout l = VK_NULL_HANDLE;
