@@ -20,6 +20,7 @@ struct RockRec {
 struct WorldData {
     MaterialRec mat[32];
     RockRec rock[64];
+    uint4 region; // seed variation, sector low/high, sector width in metres
 };
 
 static const int MAT_SAND = 0;

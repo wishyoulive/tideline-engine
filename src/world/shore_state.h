@@ -44,12 +44,14 @@ struct alignas(16) RockRec {
 };
 static_assert(sizeof(RockRec) == 512, "RockRec must be 512 bytes");
 
-// worldData SSBO: 32 materials + 64 rock records = 36864 bytes.
+// WorldData SSBO. Keep procedural seeds in integer storage so the bit
+// pattern survives even when it would encode a NaN as a float.
 struct alignas(16) WorldData {
     MaterialRec mat[32];
     RockRec rock[64];
+    uint32_t region[4]; // seed variation, sector low/high, sector width in metres
 };
-static_assert(sizeof(WorldData) == 36864, "WorldData layout must match shaders/surface.slang");
+static_assert(sizeof(WorldData) == 36880, "WorldData layout must match shaders/surface.slang");
 
 // shore_step UBO (128 bytes = float4 u[8]):
 //   u[0]=(nx,nz,substep,canonicalFlag) u[1]=(x0,z0,cell,dt)

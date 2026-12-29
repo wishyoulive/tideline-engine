@@ -675,6 +675,10 @@ void Renderer::createRenderPasses(){
 void Renderer::uploadWorldData(){
     auto& g = *gpu;
     WorldData wd{};
+    wd.region[0]=world->variation();
+    wd.region[1]=uint32_t(world->planetSector);
+    wd.region[2]=uint32_t(uint64_t(world->planetSector)>>32);
+    wd.region[3]=world->isPlanet ? World::sectorWidth : 0;
     for(int i=0;i<32 && i<(int)world->materials.size();i++) wd.mat[i] = world->materials[(size_t)i];
     for(int i=0;i<64 && i<(int)world->rocks.size();i++) wd.rock[i] = world->rocks[(size_t)i];
     if(!worldDataBuf.handle) worldDataBuf = g.createBuffer(sizeof(WorldData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
