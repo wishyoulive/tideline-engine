@@ -41,6 +41,9 @@ const Item kGraphics[] = {
     {"render.textureMiB", "Texture budget (0 auto)"},
     {"render.targetFps", "Adaptive FPS (0 off)"},
     {"lod.enabled", "Adaptive detail"},
+    {"lod.errorPixels", "Geometry tolerance (px)"},
+    {"lod.near", "Full detail radius (m)"},
+    {"lod.maxLevel", "Slow state level limit"},
     {"lod.waveCfl", "Wave speed stepping"},
     {"refl.scale", "Reflection scale"},
     {"post.bloomScale", "Bloom scale"},
@@ -272,7 +275,8 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
             if(g.dragIndex == i && down){
                 float frac = clampf((float)(mx - L.trackX) / (float)std::max(1, L.trackW), 0.0f, 1.0f);
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
-                if(p->path == "render.quality" || p->path == "swash.substeps") nv = std::round(nv);
+                if(p->path == "render.quality" || p->path == "swash.substeps" ||
+                   p->path == "lod.maxLevel") nv = std::round(nv);
                 if(p->path == "render.textureMiB"){
                     int index = (int)std::round(frac * 6.0f);
                     nv = index ? (128 << index) : 0;

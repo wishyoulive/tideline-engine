@@ -4,6 +4,7 @@
 #include "audio/rock_mesh.h"
 #include "world/world.h"
 #include "core/math.h"
+#include "core/detail.h"
 #include "sim/coast_contract.h"
 #include "sim/wave_timestep.h"
 #include "sim/surf_water.h"
@@ -72,6 +73,7 @@ public:
     void rebuildFoliageMesh();
     void uploadFoliageBuffers();
     void stepFoliage(double time, float dt);
+    void prepareDetail(const CameraState& cam);
     std::vector<phys::fol::DetachedPart>& harvestedParts(){ return foliage.detached; }
     int harvestNear(float x, float z, float vx, float vz); // E key harvest/detach foliage organ
     // Player interaction state (walk mode): feet world position, velocity, and a 0..1
@@ -213,9 +215,17 @@ private:
 
     // meshes
     // Bounds in the horizontal plane also cover moving water and the mirrored camera.
+    detail::View detailView;
+    struct DetailStats {
+        unsigned gridTriangles=0, fullTriangles=0, lod[3]{}, leafGroups[2]{};
+    } detailStats;
     struct Batch {
         uint32_t first, count;
         float x, z, halfX, halfZ;
+        float y=0, halfY=0;
+        uint32_t reduced[2]{}, reducedSize[2]{};
+        float error[2]{};
+        int level[2]{}; // main and reflection have independent histories
     };
     std::vector<Batch> terrainBatches, oceanBatches, rockBatches;
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
@@ -231,6 +241,7 @@ private:
     uint32_t foliageIndexCount = 0, foliageVertexCount = 0;
     struct FoliageDrawRange {
         float cx=0, cz=0, radius=0, plantRadius=0;
+        int level=0;
         uint32_t first=0, count=0, coarseFirst=0, coarseCount=0;
         uint32_t tubeFirst[2]{}, tubeCount[2]{}; // stems, branches
     };

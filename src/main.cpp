@@ -63,6 +63,11 @@ static void defineParams(){
     P.define("render.textureMiB", 0.0, "MiB", "Soft texture budget, 0 uses the GPU heap budget", 0.0, 8192.0);
     P.define("render.targetFps", 0.0, "fps", "Interactive GPU frame target, 0 disables adaptive resolution", 0.0, 144.0);
     P.define("lod.enabled", 1.0, "1", "Adaptive detail for the active scene and its simulations", 0.0, 1.0);
+    P.define("lod.errorPixels", 1.0, "px", "Target projected feature error in internal scene pixels", 0.1, 4.0);
+    P.define("lod.near", 8.0, "m", "Always use full detail within this distance of the viewer", 2, 100);
+    P.define("lod.maxLevel", 2.0, "1", "Slow state update stride limit as a power of two (0, 1, 2, 3)", 0, 3);
+    P.define("ocean.lod", 1.0, "1", "Offshore geometry error sensitivity", 0.5, 3.0);
+    P.define("terrain.detail", 1.0, "1", "Terrain geometry error sensitivity", 0.5, 3.0);
     P.define("lod.waveCfl", 1.0, "1", "Plan coastal steps from measured wave speeds with a safety margin", 0.0, 1.0);
     P.define("refl.scale", 0.5, "1", "Reflection width and height relative to scene", 0.25, 0.5);
     P.define("post.bloomScale", 0.5, "1", "Bloom width and height relative to scene", 0.25, 0.5);

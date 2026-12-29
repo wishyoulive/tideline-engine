@@ -1,6 +1,7 @@
 #include "sim/checkpoint.h"
 #include "physics/engine/timestep.h"
 #include "render/renderer.h"
+#include "render/grid_lod.h"
 #include <cstdlib>
 #include "core/params.h"
 #include "core/precipitation.h"
@@ -915,23 +916,58 @@ void Renderer::generateMeshes(bool rocksOnly){
         }
         return a;
     };
-    // Group adjacent cells into independent index ranges without changing tessellation.
-    auto gridIndices = [](int nx, int nz, const std::vector<float>& v, std::vector<Batch>& batches){
-        constexpr int tile = 32;
+    auto gridIndices = [&](int nx, int nz, const std::vector<float>& v, std::vector<Batch>& batches, bool ocean){
+        constexpr int tile=32;
+        std::vector<float> y;
+        if(!ocean){
+            y.resize(size_t(nx)*nz);
+            for(size_t n=0;n<y.size();++n) y[n]=world->heightAt(v[2*n],v[2*n+1]);
+        }
         batches.clear();
         std::vector<uint32_t> idx;
-        idx.reserve((nx-1)*(nz-1)*6);
-        for(int z=0; z<nz-1; z+=tile) for(int x=0; x<nx-1; x+=tile){
-            int x1 = std::min(x+tile, nx-1), z1 = std::min(z+tile, nz-1);
-            uint32_t start = (uint32_t)idx.size();
-            for(int j=z;j<z1;j++) for(int i=x;i<x1;i++){
-                uint32_t a=j*nx+i, b=a+1, c=a+nx, d=c+1;
-                idx.insert(idx.end(), {a,b,c,b,d,c});
+        idx.reserve((nx-1)*(nz-1)*10);
+        // Store each tier contiguously so adjacent visible tiles share draws.
+        for(int level=0;level<=2;++level){
+            size_t k=0;
+            for(int z=0;z<nz-1;z+=tile) for(int x=0;x<nx-1;x+=tile,++k){
+                int x1=std::min(x+tile,nx-1), z1=std::min(z+tile,nz-1);
+                int lo=2*(z*nx+x), hi=2*(z1*nx+x1);
+                if(!level){
+                    uint32_t first=uint32_t(idx.size());
+                    gridLevel(idx,nx,x,z,x1,z1,1);
+                    Batch batch{first,uint32_t(idx.size())-first,
+                        (v[lo]+v[hi])*0.5f, (v[lo+1]+v[hi+1])*0.5f,
+                        (v[hi]-v[lo])*0.5f, (v[hi+1]-v[lo+1])*0.5f};
+                    if(ocean) batch.halfY=6;
+                    else {
+                        float ymin=y[lo/2], ymax=ymin;
+                        for(int j=z;j<=z1;++j) for(int i=x;i<=x1;++i){
+                            ymin=std::min(ymin,y[j*nx+i]);
+                            ymax=std::max(ymax,y[j*nx+i]);
+                        }
+                        batch.y=0.5f*(ymin+ymax);
+                        batch.halfY=0.5f*(ymax-ymin)+0.12f;
+                    }
+                    batches.push_back(batch);
+                    continue;
+                }
+                auto& batch=batches[k];
+                const int stride=1<<level, l=level-1;
+                // Partial tiles use the finest topology at the domain boundary.
+                if((x1-x)%stride || (z1-z)%stride){
+                    batch.error[l]=1.0e8f;
+                    continue;
+                }
+                uint32_t first=uint32_t(idx.size());
+                gridLevel(idx,nx,x,z,x1,z1,stride);
+                batch.reduced[l]=first;
+                batch.reducedSize[l]=uint32_t(idx.size())-first;
+                const bool active=v[lo]<=128 && v[hi]>=-128 && v[lo+1]<=88 && v[hi+1]>=-72;
+                // In the coupled coastal grid, preserve geometry across the
+                // moving wet/dry front. Offshore, scale the error with swell.
+                if(ocean) batch.error[l]=active ? 1.0e8f : (level==1 ? 0.20f : 0.75f);
+                else batch.error[l]=gridError(idx,first,v,y,nx)+(active ? 0.08f : 0.003f);
             }
-            int lo=2*(z*nx+x), hi=2*(z1*nx+x1);
-            batches.push_back({start, (uint32_t)idx.size()-start,
-                (v[lo]+v[hi])*0.5f, (v[lo+1]+v[hi+1])*0.5f,
-                (v[hi]-v[lo])*0.5f, (v[hi+1]-v[lo+1])*0.5f});
         }
         return idx;
     };
@@ -943,8 +979,8 @@ void Renderer::generateMeshes(bool rocksOnly){
         int NX = (int)xs.size(), NZ = (int)zs.size();
         std::vector<float> v; v.reserve((size_t)NX*NZ*2);
         for(int j=0;j<NZ;j++) for(int i=0;i<NX;i++){ v.push_back(xs[i]); v.push_back(zs[j]); }
-        auto idx = gridIndices(NX, NZ, v, terrainBatches);
-        terrainIndexCount=(uint32_t)idx.size();
+        auto idx = gridIndices(NX, NZ, v, terrainBatches, false);
+        terrainIndexCount=uint32_t((NX-1)*(NZ-1)*6);
         uploadMesh(terrainVB, terrainIB, v, idx);
     }
     // ---- ocean nonuniform grid: 1x0.70 m cells across the swash shoreline
@@ -955,8 +991,8 @@ void Renderer::generateMeshes(bool rocksOnly){
         int NX=(int)xs.size(), NZ=(int)zs.size();
         std::vector<float> v; v.reserve(NX*NZ*2);
         for(int j=0;j<NZ;j++) for(int i=0;i<NX;i++){ v.push_back(xs[i]); v.push_back(zs[j]); }
-        auto idx = gridIndices(NX, NZ, v, oceanBatches);
-        oceanIndexCount=(uint32_t)idx.size();
+        auto idx = gridIndices(NX, NZ, v, oceanBatches, true);
+        oceanIndexCount=uint32_t((NX-1)*(NZ-1)*6);
         uploadMesh(oceanVB, oceanIB, v, idx);
     }
     // ---- sculpted multi-phase boulders merged into one mesh (src/world/rock_gen.cpp).
@@ -1617,6 +1653,18 @@ static Precipitation scenePrecipitation(const phys::fol::FoliageWeather& weather
     return precipitation(Params::I(), float(weather.rainRate / Precipitation::maxFlux), float(weather.airTempC));
 }
 
+void Renderer::prepareDetail(const CameraState& cam) {
+    const auto& p=Params::I();
+    V3 forward,right,up;
+    World::cameraBasis(cam.yawDeg,cam.pitchDeg,forward,right,up);
+    detailView.project(cam.pos,forward,VW,VH,cam.fovDeg);
+    detailView.enabled=p.get("lod.enabled",1)>0.5;
+    detailView.tolerance=clampf(p.getf("lod.errorPixels",1),0.1f,4);
+    detailView.radius=clampf(p.getf("lod.near",8),2,100);
+    detailView.maxStride=1 << std::clamp(int(std::round(p.get("lod.maxLevel",2))),0,3);
+    detailStats={};
+}
+
 void Renderer::stepFoliage(double time, float dt){
     reactions.clear();
     foliage.motion.strongest = {};
@@ -1689,10 +1737,11 @@ void Renderer::stepFoliage(double time, float dt){
         localWeather.airTempC = precip.airTempC;
         for(int tick=0;tick<plantsDue;++tick){
             localWeather.time = time - foliageAccum - (plantsDue-tick-1)*0.05;
-            foliage.stepPlants(0.05,localWeather,growth,localsPtr);
+            foliage.stepPlants(0.05,localWeather,growth,localsPtr,&detailView);
         }
         foliage.updateSnapshot();
     }
+    const bool structureChanged = foliage.structureVersion != foliageMeshVersion;
     // Construction and planting can change node indices between growth ticks.
     if(foliage.structureVersion != foliageMeshVersion){
         rebuildFoliageMesh();
@@ -1715,7 +1764,7 @@ void Renderer::stepFoliage(double time, float dt){
             range.radius = std::max(range.radius, distance + 1.0f);
         }
     }
-    uploadFoliageBuffers();
+    if(plantsDue || structureChanged || !foliage.detached.empty()) uploadFoliageBuffers();
 }
 
 void Renderer::initParticles(){
@@ -2378,6 +2427,10 @@ void Renderer::tsReadback(){
         fprintf(stderr, "[perf] gpu_total=%.2f ms swash=%.2f sky=%.2f refl=%.2f main=%.2f bloom=%.2f post=%.2f quality=%d wave_steps=%d signal_mps=%.3f\n",
                 lastPassMs[6], lastPassMs[0], lastPassMs[1], lastPassMs[2], lastPassMs[3],
                 lastPassMs[4], lastPassMs[5], resolvedQuality(), waveStep.substeps, waveStep.measured);
+        fprintf(stderr,"[detail] grid_triangles=%u/%u tiles=%u,%u,%u canopy_groups=%u,%u plants_updated=%u deferred=%u\n",
+                detailStats.gridTriangles,detailStats.fullTriangles,detailStats.lod[0],detailStats.lod[1],
+                detailStats.lod[2],detailStats.leafGroups[0],detailStats.leafGroups[1],
+                foliage.advancedPlants,foliage.deferredPlants);
     }
 }
 
@@ -2842,7 +2895,14 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
     float reach = std::cos(pitch) - std::abs(std::sin(pitch))*tanY;
     float span = tanY * (float)W/H;
     float sx = std::sin(yaw), cz = std::cos(yaw);
-    auto drawVisible = [&](const std::vector<Batch>& batches){
+    const auto& params=Params::I();
+    const float waveScale=std::max(1.0f,params.getf("ocean.swell",1))*
+                          std::max(1.0f,params.getf("wind.speed",4.5f)/10);
+    auto drawVisible = [&](std::vector<Batch>& batches, int pass=0){
+        bool grid=&batches!=&rockBatches, ocean=&batches==&oceanBatches;
+        float sensitivity=grid ? params.getf(ocean?"ocean.lod":"terrain.detail",1) : 1;
+        if(ocean) sensitivity*=waveScale;
+        if(pass) sensitivity*=float(RH)/std::max(1,VH);
         uint32_t first=0, count=0;
         for(auto& b : batches){
             auto outside = [&](float nx, float nz){
@@ -2851,13 +2911,31 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             };
             bool culled = reach > 0 && (outside(span*sx+reach*cz, -span*cz+reach*sx)
                                      || outside(span*sx-reach*cz, -span*cz-reach*sx));
-            if(!culled){
-                if(!count) first=b.first;
-                count+=b.count;
-            } else if(count){
-                vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
+            if(culled) continue;
+            uint32_t next=b.first, n=b.count;
+            if(grid){
+                const float y=ocean ? seaLevel : b.y;
+                const float radius=std::sqrt(b.halfX*b.halfX+b.halfY*b.halfY+b.halfZ*b.halfZ);
+                auto feature=detailView.sample({b.x,pass ? 2*seaLevel-y : y,b.z},radius);
+                int& level=b.level[pass];
+                level=feature.meshLevel(b.error[0]*sensitivity,b.error[1]*sensitivity,level);
+                if(level && !b.reducedSize[level-1]) level=0;
+                if(level){
+                    next=b.reduced[level-1];
+                    n=b.reducedSize[level-1];
+                }
+                if(!pass){
+                    detailStats.gridTriangles+=n/3;
+                    detailStats.fullTriangles+=b.count/3;
+                    ++detailStats.lod[level];
+                }
+            }
+            if(count && first+count!=next){
+                vkCmdDrawIndexed(cmd,count,1,first,0,0);
                 count=0;
             }
+            if(!count) first=next;
+            count+=n;
         }
         if(count) vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
     };
@@ -2877,15 +2955,14 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         vkCmdBindVertexBuffers(c, 0, 2, buffers, offsets);
         vkCmdBindIndexBuffer(c, foliageIB.handle, 0, VK_INDEX_TYPE_UINT32);
 
-        // Switch once a 5 cm feature at the nearest edge projects below one pixel.
-        const float lodDist = 0.05f * VH / (2.0f * folTan);
+
         uint32_t first = 0, count = 0, instanceFirst[2]{}, instanceCount[2]{};
         auto drawTubes = [&](int k){
             if(instanceCount[k])
                 vkCmdDrawIndexed(c, tubeIndexCount[k], instanceCount[k], tubeIndexFirst[k], 0, instanceFirst[k]);
             instanceCount[k] = 0;
         };
-        for(const auto& dr : foliageRanges){
+        for(auto& dr : foliageRanges){
             float dx = dr.cx - cam.pos.x, dz = dr.cz - cam.pos.z;
             float dist = std::sqrt(dx*dx + dz*dz);
             float maxDist = shadowPass ? (92.0f + dr.radius) : (235.0f + dr.radius);
@@ -2903,7 +2980,13 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                 if(!instanceCount[k]) instanceFirst[k] = dr.tubeFirst[k];
                 instanceCount[k] += dr.tubeCount[k];
             }
-            bool coarse = !shadowPass && dist > lodDist + dr.radius;
+            bool coarse=false;
+            if(!shadowPass){
+                auto feature=detailView.sample({dr.cx,world->heightAt(dr.cx,dr.cz),dr.cz},dr.radius);
+                dr.level=feature.meshLevel(0.05f,1e8f,dr.level);
+                coarse=dr.level!=0;
+                ++detailStats.leafGroups[coarse];
+            }
             uint32_t next = coarse ? dr.coarseFirst : dr.first;
             if(count && first + count != next){
                 vkCmdDrawIndexed(c, count, 1, first, 0, 0);
@@ -2951,7 +3034,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTerrain);
             vkCmdBindVertexBuffers(cmd, 0, 1, &terrainVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, terrainIB.handle, 0, VK_INDEX_TYPE_UINT32);
-            drawVisible(terrainBatches);
+            drawVisible(terrainBatches,1);
             // rocks
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeRock);
             vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
@@ -3021,6 +3104,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     auto& g = *gpu;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
     consumeProbes();
+    prepareDetail(cam);
     stepFoliage(time, dt);
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
@@ -4012,6 +4096,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     }
     consumeCoastTiles();
     consumeProbes();
+    prepareDetail(cam);
     stepFoliage(time, dt);
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);

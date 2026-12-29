@@ -10,6 +10,7 @@
 // same cell/tissue state. Consumers read immutable snapshots (node transforms + plant state).
 #include "physics/engine/scene_motion.h"
 #include "physics/engine/ecology.h"
+#include "core/detail.h"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -201,6 +202,17 @@ struct FoliageSystem {
     std::vector<Plant> plants;
     uint64_t structureVersion = 1;
     FoliageSnapshot snapshot;
+    // Averages only slow forcing. Gusts, damage and physical contact wake
+    // the whole affected plant before processing that tick.
+    struct PlantWork {
+        detail::Clock clock;
+        FoliageWeather mean;
+        double growth=1;
+        FoliageLocalEnv ground;
+    };
+    std::vector<PlantWork> work;
+    uint64_t plantTick=0;
+    unsigned advancedPlants=0, deferredPlants=0;
 
     void clear();
     void initialize(const std::vector<PlantPlacement>& placements, const FoliageWeather& env);
@@ -213,7 +225,7 @@ struct FoliageSystem {
     void restoreWildlife(const std::vector<Crab>& state);
     void stepWildlife(double dt, const FoliageWeather& env);
     void stepPlants(double dt, const FoliageWeather& env, double growthScale,
-                    const std::vector<FoliageLocalEnv>* locals);
+                    const std::vector<FoliageLocalEnv>* locals, const detail::View* view=nullptr);
     void stepDetached(double dt, const FoliageWeather& env);
     // Detach the nearest reachable flower / seed head / coconut cluster / cone around (x,z).
     // Returns leaf shape value (4..7) on success, -1 if nothing is in reach.

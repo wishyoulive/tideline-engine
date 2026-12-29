@@ -847,6 +847,7 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
     if(p.dead || dt <= 0.0 || p.nodes.empty() || p.leaves.empty()) return;
     dt = clampd(dt, 0.0, 3600.0);
     if(dt <= 0.0) return;
+    p.ageS += dt;
     Species sp = p.species;
 
     // ---- local soil moisture & salt spray exposure from weather/tide
@@ -1122,9 +1123,7 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
             lf.restYaw = std::atan2(fwd.z, fwd.x);
         }
     }
-    // recompute world transforms before applying wind drag (uses previous pose)
-    computeTransforms(p);
-    // subtree drag propagation (children always later indices)
+    // Subtree drag uses local areas. The first wind step computes the pose.
     for(auto& n : p.nodes){ n.effectiveDrag = 0.0; }
     for(int i = (int)p.nodes.size() - 1; i >= 0; --i){
         SkeletonNode& n = p.nodes[(size_t)i];
@@ -1210,15 +1209,15 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
     if(anyBreak) p.growthBudget = 0.0;
 
     // ---- update cell/tissue turgor & health from plant state
-    double woodWet = 0.35 + 0.65 * clampd(env.rainRate * 80.0 + env.humidity * 0.4, 0.0, 1.0);
+    // Preserve the previous 5% relaxation per 50 ms when combining slow ticks.
+    const double rootExchange = -std::expm1(std::log(0.95)*dt/0.05);
     for(auto& c : p.cells){
         if(!c.alive) continue;
         if(c.type == CellType::Palisade || c.type == CellType::Spongy || c.type == CellType::Epidermis) continue; // updated per leaf
         c.turgorPa = 4.2e5 * clampd(p.turgor * (0.75 + 0.25 * c.wall), 0.0, 1.0);
-        c.water = (c.type == CellType::Root || c.type == CellType::RootHair) ? (c.water + (p.soilMoistureLocal - c.water) * 0.05) : clampd(0.55 + 0.45 * p.turgor, 0.0, 1.0);
+        c.water = (c.type == CellType::Root || c.type == CellType::RootHair) ? (c.water + (p.soilMoistureLocal - c.water) * rootExchange) : clampd(0.55 + 0.45 * p.turgor, 0.0, 1.0);
         c.health = clampd(p.turgor * 0.4 + 0.6 - 0.3 * p.temperatureStress, 0.0, 1.0);
         if(c.type == CellType::Xylem) c.wall = std::min(0.98, c.wall + 0.000002 * dt * std::max(0.0, p.turgor));
-        (void)woodWet;
     }
 
     // ---- plant death: no living leaves and depleted reserves under sustained stress
@@ -1351,6 +1350,7 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
 }
 
 void FoliageSystem::clear(){
+    work.clear(); plantTick=0; advancedPlants=deferredPlants=0;
     plants.clear(); crabs.clear(); detached.clear(); motion = {}; snapshot = FoliageSnapshot{};
     structureVersion = 1;
 }
@@ -1372,7 +1372,12 @@ void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScal
     updateSnapshot();
 }
 
-void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double growthScale, const std::vector<FoliageLocalEnv>* locals){
+void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double growthScale,
+                              const std::vector<FoliageLocalEnv>* locals, const detail::View* view){
+    if(!(dt>0) || !std::isfinite(dt)) return;
+    ++plantTick;
+    advancedPlants=deferredPlants=0;
+    work.resize(plants.size());
     bool structureChanged = false;
     for(size_t pi = 0; pi < plants.size(); ++pi){
         Plant& p = plants[pi];
@@ -1380,7 +1385,63 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
         uint32_t beforeNodes = (uint32_t)p.nodes.size();
         uint32_t beforeLeaves = (uint32_t)p.leaves.size();
         const FoliageLocalEnv* le = (locals && pi < locals->size()) ? &(*locals)[pi] : nullptr;
-        stepPlant(p, dt, env, growthScale, le);
+        auto& w=work[pi];
+        int stride=1;
+        if(view && view->enabled && dt<=0.051 && growthScale<=8){
+            const double reach=std::max(1.0,p.height);
+            const double dx=p.x-env.playerX, dz=p.z-env.playerZ;
+            const double range=env.playerRadius+reach+0.5;
+            const bool reacting=(env.playerPush>0 && dx*dx+dz*dz<range*range) ||
+                env.windSpeed>=5 || p.windStress>0.5 || p.growthBudget>=0.95 ||
+                std::abs(p.y-env.seaLevel)<0.4 || p.turgor<0.25;
+            const auto sample=view->sample({float(p.x),float(p.y+0.5*reach),float(p.z)},
+                                            float(reach),reacting);
+            float sweep=float(dt*(0.01+env.windSpeed*(0.015+0.025*reach)));
+            stride=sample.stride(sweep,w.clock.stride);
+        }
+        FoliageLocalEnv local=le ? *le : FoliageLocalEnv{};
+        if(w.clock.pending>0 && (stride<w.clock.stride || w.growth!=growthScale ||
+            (w.ground.soilMoisture<0)!=(local.soilMoisture<0) ||
+            std::abs(w.mean.windDirRad-env.windDirRad)>0.25 ||
+            std::abs(w.mean.airTempC-env.airTempC)>2 ||
+            std::abs(w.mean.rainRate-env.rainRate)>0.001)){
+            // Keep the old forcing on its own side of a discontinuity.
+            stepPlant(p,w.clock.pending,w.mean,w.growth,&w.ground);
+            w.clock={};
+            stride=1;
+        }
+        const double pending=w.clock.pending;
+        const double elapsed=w.clock.advance(dt,stride,plantTick,p.seed);
+        if(!pending && elapsed){
+            stepPlant(p,elapsed,env,growthScale,le);
+        } else {
+            if(!pending){
+                w.mean=env;
+                w.growth=growthScale;
+                w.ground=local;
+            } else {
+                auto mix=[t=dt/(dt+pending)](double& accum, double next){ accum+=t*(next-accum); };
+                mix(w.mean.rainRate,env.rainRate);
+                mix(w.mean.windSpeed,env.windSpeed);
+                mix(w.mean.windDirRad,env.windDirRad);
+                mix(w.mean.humidity,env.humidity);
+                mix(w.mean.airTempC,env.airTempC);
+                mix(w.mean.cloudCover,env.cloudCover);
+                mix(w.mean.sunIntensity,env.sunIntensity);
+                mix(w.mean.sunElevationRad,env.sunElevationRad);
+                mix(w.mean.saltSpray,env.saltSpray);
+                mix(w.mean.soilMoisture,env.soilMoisture);
+                mix(w.mean.seaLevel,env.seaLevel);
+                mix(w.mean.time,env.time);
+                mix(w.ground.soilMoisture,local.soilMoisture);
+                mix(w.ground.saltMul,local.saltMul);
+                mix(w.ground.wetness,local.wetness);
+                mix(w.ground.burialDelta,local.burialDelta);
+            }
+            if(!elapsed){ ++deferredPlants; continue; }
+            stepPlant(p,elapsed,w.mean,growthScale,&w.ground);
+        }
+        ++advancedPlants;
         // Gust drag can tear storage organs free. Estimate stalk strength from
         // tissue section, projected area, turgor and damage. Detached bodies
         // then follow the exact same contact and consumption path as harvests.
