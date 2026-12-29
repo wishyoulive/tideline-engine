@@ -20,8 +20,6 @@ public:
     // Live coupled outputs.
     float airTempC=20,humidity=0.60f,pressurePa=101325;
     float acousticFoamCoupling = 0.0f; // normalized acoustic field RMS at listener
-    float sunR = 1.0f, sunG = 1.0f, sunB = 1.0f;
-    double waterAbsorptionM = 0.0;
     std::string status;
 
 private:

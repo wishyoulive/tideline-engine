@@ -67,6 +67,7 @@ const Item kGraphics[] = {
     {"sun.elevation", "Sun elevation"},
     {"sun.azimuth", "Sun azimuth"},
     {"sun.intensity", "Sun intensity"},
+    {"sun.temperatureK", "Sun colour temperature (K)"},
     {"ocean.lod", "Ocean LOD"},
     {"terrain.detail", "Terrain detail"},
 };
@@ -76,6 +77,8 @@ const Item kWater[] = {
     {"ocean.choppiness", "Choppiness"},
     {"ocean.foam", "Ocean foam"},
     {"ocean.roughness", "Water roughness"},
+    {"ocean.absorption550", "Particle absorption (/m)"},
+    {"ocean.backscatter550", "Particle backscatter (/m)"},
     {"sand.wetness", "Sand wetness"},
     {"sand.ripples", "Sand ripples"},
     {"wind.speed", "Wind speed (m/s)"},

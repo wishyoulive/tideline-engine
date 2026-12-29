@@ -3,7 +3,6 @@
 #include "world/world.h"
 
 #include "physics/engine/weather3d.h"
-#include "physics/engine/spectral_rt.h"
 #include "physics/engine/acoustics.h"
 #include "physics/engine/thermo_db.h"
 #include "physics/engine/hydro3d.h"
@@ -28,7 +27,6 @@ double clampd(double v, double a, double b) { return v < a ? a : (v > b ? b : v)
 } // namespace
 
 struct LivePhysicsRuntime::Impl {
-    srt::OpticalConstants waterNk;
     thermo_db::ThermoDatabase thermo;
     AcousticSolver acoustics;
     Hydro3D hydro;
@@ -44,8 +42,7 @@ struct LivePhysicsRuntime::Impl {
     double sampledC=20,sampledRH=0.55,sampledPa=101325;
 
     Impl()
-        : waterNk(srt::refractiveIndex(srt::Material::Water, 550.0e-9)),
-          hydro([] { HydroConfig c; c.nx = 6; c.ny = 6; c.nz = 6; c.dx = c.dy = c.dz = 1.0; c.nu = 1.0e-3; c.gravity[0] = 0; c.gravity[1] = -9.81; c.gravity[2] = 0; return c; }()),
+        : hydro([] { HydroConfig c; c.nx = 6; c.ny = 6; c.nz = 6; c.dx = c.dy = c.dz = 1.0; c.nu = 1.0e-3; c.gravity[0] = 0; c.gravity[1] = -9.81; c.gravity[2] = 0; return c; }()),
           maxwell([] { MaxwellConfig c; c.nx = 8; c.ny = 8; c.nz = 8; c.dx = c.dy = c.dz = 1.0e-3; return c; }()) {
         // Thermo database gives live transport/thermal properties for acoustic medium and water.
         const int iN2 = thermo.findSpecies("N2");
@@ -103,15 +100,6 @@ LivePhysicsRuntime::~LivePhysicsRuntime() = default;
 bool LivePhysicsRuntime::init() {
     impl_ = std::make_unique<Impl>();
     if (!impl_) return false;
-    waterAbsorptionM=4.0*3.141592653589793*std::max(0.,impl_->waterNk.k)/550.e-9;
-    const srt::XYZ sunXyz = srt::cieXYZBlackbody(5778.0);
-    const double X = std::max(sunXyz.X, 1e-9), Y = std::max(sunXyz.Y, 1e-9), Z = std::max(sunXyz.Z, 1e-9);
-    double r = 3.2406 * X - 1.5372 * Y - 0.4986 * Z;
-    double g = -0.9689 * X + 1.8758 * Y + 0.0415 * Z;
-    double b = 0.0557 * X - 0.2040 * Y + 1.0570 * Z;
-    r = std::max(0.0, r); g = std::max(0.0, g); b = std::max(0.0, b);
-    const double mx = std::max({r, g, b, 1e-9});
-    sunR = static_cast<float>(r / mx); sunG = static_cast<float>(g / mx); sunB = static_cast<float>(b / mx);
     status = "coast, spectral optics, thermodynamics and acoustic fields";
     return true;
 }

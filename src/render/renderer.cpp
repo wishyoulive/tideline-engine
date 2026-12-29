@@ -21,8 +21,10 @@ enum {
     U_CLIP0=0, U_CLIP1, U_CLIP2, U_CLIP3, U_CAMPOS, U_CAMRIGHT, U_CAMUP, U_CAMFWD,
     U_SUNDIR, U_SUNCOLOR, U_SUNVP0, U_SUNVP1, U_SUNVP2, U_SUNVP3,
     U_P0, U_P1, U_P2, U_P3, U_P4, U_P5, U_P6, U_P7, U_P8, U_P9, U_P10, U_P11, U_P12,
-    U_P13, U_P14, U_P15, U_P16, U_P17, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE, U_P18 = U_WAVE + 23, U_P19, U_SHADOW_TILES, U_WEATHER=U_SHADOW_TILES+3
+    U_P13, U_P14, U_P15, U_P16, U_P17, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE, U_P18 = U_WAVE + 23, U_P19, U_SHADOW_TILES, U_WEATHER=U_SHADOW_TILES+3,
+    U_SPECTRUM, U_WATER_BEAM=U_SPECTRUM+radiometry::Sunlight::count, U_WATER_DIFFUSE, U_WATER_RETURN
 };
+static_assert(sizeof(UboData)==(U_WATER_RETURN+1)*4*sizeof(float));
 static inline void set4(UboData& d, int idx, float x, float y, float z, float w){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=w; }
 static inline void setRows(UboData& d, int base, const float rows[4][4]){
     for(int r=0;r<4;r++) for(int c=0;c<4;c++) d.f[base+r][c]=rows[r][c];
@@ -1700,18 +1702,14 @@ void Renderer::buildClipMatrices(const CameraState& cam){
 // integration through the layered atmosphere (Rayleigh N2/O2, humid marine + free-troposphere +
 // Junge aerosol, ozone Chappuis), with the SAME band tables/weights as shaders/sky_gen.slang.
 // Surfaced to shaders via U_P8.yzw.
-static void sunTransmittanceCpu(const V3& dir, double haze, float out[3]){
-    out[0]=out[1]=out[2]=0.0f;
-    if(dir.y <= 0.0) return;
+static radiometry::RGB sunTransmittanceCpu(const V3& dir,double haze,const radiometry::Sunlight& light){
+    if(dir.y<=0) return {};
     const double R = 6371000.0, TOP = 100000.0;
     const double sr[10] = { 4.180206e-05, 3.161914e-05, 2.435654e-05, 1.906446e-05, 1.513474e-05,
                             1.216736e-05, 9.728333e-06, 7.625971e-06, 5.799017e-06, 4.306848e-06 };
     const double sm[10] = { 3.057348e-05, 2.792154e-05, 2.565108e-05, 2.368801e-05, 2.197594e-05,
                             2.047125e-05, 1.903567e-05, 1.758739e-05, 1.608962e-05, 1.460688e-05 };
     const double so[10] = { 1.0e-8, 2.5e-8, 9.0e-8, 3.5e-7, 9.5e-7, 1.6e-6, 1.8e-6, 5.5e-7, 9.0e-8, 1.5e-8 };
-    const double wr[10] = { 0.020181, 0.038361, -0.053305, -0.168314, -0.148329, 0.170405, 0.606253, 0.458763, 0.073457, 0.002528 };
-    const double wg[10] = { -0.022681, -0.054238, 0.037033, 0.234411, 0.426296, 0.338223, 0.090659, -0.039849, -0.009513, -0.000341 };
-    const double wb[10] = { 0.174862, 0.556901, 0.342244, 0.050127, -0.040782, -0.047968, -0.027760, -0.006905, -0.000697, -0.000022 };
     const double roH = 4.0;
     double roy = R + roH;
     double b = roy * (double)dir.y;
@@ -1739,12 +1737,32 @@ static void sunTransmittanceCpu(const V3& dir, double haze, float out[3]){
     }
     double fade = (double)dir.y <= -0.012 ? 0.0 : (double)dir.y >= 0.01 ? 1.0 : ((double)dir.y + 0.012) / 0.022;
     fade = fade*fade*(3.0-2.0*fade);
-    double rgb[3] = {0,0,0};
-    for(int k=0;k<10;k++){
-        double tk = std::exp(-(sr[k]*tauR + sm[k]*haze*1.06*tauM + so[k]*tauO)) * fade;
-        rgb[0] += wr[k]*tk; rgb[1] += wg[k]*tk; rgb[2] += wb[k]*tk;
+    std::array<double,10> tr{};
+    for(int k=0;k<10;k++) tr[k]=std::exp(-(sr[k]*tauR + sm[k]*haze*1.06*tauM + so[k]*tauO))*fade;
+    return light.transmit(tr);
+}
+
+void Renderer::refreshOptics(){
+    auto& p=Params::I();
+    const double kelvin=p.get("sun.temperatureK",5772);
+    const bool newEmitter=kelvin!=spectrumK;
+    if(newEmitter){
+        spectrum=radiometry::Sunlight(kelvin);
+        spectrumK=kelvin;
     }
-    for(int k=0;k<3;k++) out[k] = (float)std::max(0.0, rgb[k]);
+    const std::array<double,4> sun{p.get("sun.elevation",4),p.get("sun.azimuth",-9),
+                                   p.get("sun.intensity",6),p.get("sky.haze",1)};
+    if(newEmitter || sun!=lastSun){
+        lastSun=sun;
+        incident=sunTransmittanceCpu(World::sunDirection(sun[0],sun[1]),sun[3],spectrum);
+        skyDirty=true;
+    }
+    const std::array<double,4> optical{p.get("ocean.temperatureC",18),p.get("ocean.salinity",35),
+                                      p.get("ocean.absorption550",0.018),p.get("ocean.backscatter550",0.0044)};
+    if(optical!=lastOptics){
+        lastOptics=optical;
+        waterLight=radiometry::Water(optical[0],optical[1],optical[2],optical[3]);
+    }
 }
 
 // ---- shared wave field CPU mirror (must match shaders/common.slang waveDispersionShoal / eval
@@ -1985,13 +2003,18 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     }
     set4(d, U_P6, 0.15f, 30000.0f, (float)P.get("debug.view", 0.0), camUnderFlag);
     set4(d, U_P7, P.getf("shadow.bias", 0.000004f), 1.0f/SH, shadows.pitch/SunClipmaps::depth, (float)P.get("swash.foam.population", 1.0));
-    {
-        float tr[3];
-        double el2 = P.get("sun.elevation", 2.35), az2 = P.get("sun.azimuth", -9.0);
-        V3 sd = World::sunDirection(el2, az2);
-        sunTransmittanceCpu(sd, P.get("sky.haze", 1.0), tr);
-        set4(d, U_P8, (float)particleCount, tr[0], tr[1], tr[2]);
+    refreshOptics();
+    set4(d,U_P8,float(particleCount),incident[0],incident[1],incident[2]);
+    for(int i=0;i<radiometry::Sunlight::count;++i){
+        const auto& w=spectrum.bands[i];
+        set4(d,U_SPECTRUM+i,w[0],w[1],w[2],0);
     }
+    auto waterBand=[&](int slot,const radiometry::RGB& rgb,double index){
+        set4(d,slot,rgb[0],rgb[1],rgb[2],index);
+    };
+    waterBand(U_WATER_BEAM,waterLight.beam,waterLight.index[0]);
+    waterBand(U_WATER_DIFFUSE,waterLight.diffuse,waterLight.index[1]);
+    waterBand(U_WATER_RETURN,waterLight.reflectance,waterLight.index[2]);
     // Scene p9.w carries spray salinity. Post and compute overwrite p9 in their own copies.
     set4(d, U_P9, strike.x, strike.z, seaLevel, P.getf("ocean.salinity", 35.0f));
     float wa = (float)P.get("wind.angle", 0.0);
@@ -3179,10 +3202,10 @@ void Renderer::advanceCatchment(double dt) {
     b.skyC=f.tempC-(1-0.85*cloud)*(20-12*b.humidity);
     // Use the same atmospheric bands as surface lighting. The reference
     // scene's radiance scale of six corresponds to one solar irradiance.
-    if(f.thermodynamic && catchment.elapsed+dt>=phys::Hydrology::interval-1e-9){
-        float tr[3]{};
+    if(f.thermodynamic && !weatherCoupled() && catchment.elapsed+dt>=phys::Hydrology::interval-1e-9){
+        refreshOptics();
+        const auto& tr=incident;
         V3 sun=World::sunDirection(params.get("sun.elevation",4),params.get("sun.azimuth",-9));
-        sunTransmittanceCpu(sun,params.get("sky.haze",1),tr);
         const double direct=std::clamp(0.2126*tr[0]+0.7152*tr[1]+0.0722*tr[2],0.0,1.0);
         const double diffuse=0.25*(1-direct);
         b.solarWm2=1361*std::max(0.0f,sun.y)*(direct+diffuse)*(1-0.72*cloud)*

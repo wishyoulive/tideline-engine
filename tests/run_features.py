@@ -49,6 +49,8 @@ CASES = {
     "contact_sleep": ["tests/contact_sleep.cpp", *MOTION],
     "droplets": ["tests/droplets.cpp", "src/physics/engine/weather3d.cpp"],
     "atmosphere": ["tests/atmosphere.cpp", "src/sim/atmosphere.cpp", "src/physics/engine/weather3d.cpp"],
+    "radiometry": ["tests/radiometry.cpp", "src/render/radiometry.cpp", "src/physics/engine/optics.cpp",
+                   "src/physics/engine/spectral_rt.cpp"],
     "carbonate": ["tests/carbonate.cpp", "src/physics/engine/carbonate.cpp"],
     "fragments": ["tests/fragment_motion.cpp", *MOTION],
     "settings": ["tests/settings_input.cpp", "src/ui/settings.cpp", "src/ui/ui.cpp", "src/core/params.cpp"],

@@ -1,6 +1,7 @@
 #pragma once
 #include "gpu/vk.h"
 #include "render/target_budget.h"
+#include "render/radiometry.h"
 #include "render/shadow_clipmaps.h"
 #include "audio/rock_mesh.h"
 #include "world/world.h"
@@ -23,11 +24,12 @@
 
 namespace tl {
 
-// UBO layout: 65 float4 slots, must match shaders/common.slang FrameUB exactly.
+// UBO layout: 78 float4 slots, must match shaders/common.slang FrameUB exactly.
 // 0..26 = legacy slots, 27..31 = W5 p13..p17 (quality/clouds/flare), 32..35 = reflection VP rows,
 // 36..58 = shared WaveUB (hdr[3], compA[10], compB[10], 368 B), 59..60 = p18..19 (water optics, precipitation, wind).
 // 61..63 = outer shadow projection offsets, scale and texel pitch.
-struct UboData { float f[65][4]; };
+// 64 = atmosphere, 65..74 = CIE band weights, 75..77 = water transport and refraction.
+struct UboData { float f[78][4]; };
 struct WaveUboData { float f[23][4]; };
 
 struct CameraState {
@@ -353,6 +355,13 @@ private:
     // sun/shadow state computed per frame
     float clipMain[4][4]{}, clipRefl[4][4]{};
     V4 sunDirIntensity{}, sunColor{};
+    radiometry::Sunlight spectrum{5772};
+    double spectrumK=5772;
+    std::array<double,4> lastOptics{-1,-1,-1,-1};
+    radiometry::Water waterLight{18,35,0.018,0.0044};
+    std::array<double,4> lastSun{0,0,0,-1};
+    radiometry::RGB incident{};
+    void refreshOptics();
     V3 lightDir{};
     SunClipmaps shadows;
     int shadowCasters=-1;

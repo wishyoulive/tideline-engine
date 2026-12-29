@@ -17,7 +17,7 @@ static const float H_ATMO = 100000.0;
 static const float SKY_SCALE = 1.0;
 
 // 10 spectral bands (400..760 nm) integrated from CIE 1931 2-deg CMFs into linear sRGB,
-// energy-normalised per channel (constant spectrum -> white). Wavelengths [nm] at band centres.
+// with the same source and CIE integration as the direct beam. Wavelengths [nm] at band centres.
 static const float LAM_NM[10] = { 415.0, 445.0, 475.0, 505.0, 535.0, 565.0, 597.5, 635.0, 680.0, 732.5 };
 // Rayleigh beta_R = beta550*(550/lambda)^4, beta550 = 1.355e-5 1/m
 static const float SR_B[10] = { 4.180206e-5, 3.161914e-5, 2.435654e-5, 1.906446e-5, 1.513474e-5,
@@ -27,11 +27,6 @@ static const float SM_B[10] = { 3.057348e-5, 2.792154e-5, 2.565108e-5, 2.368801e
                                 2.047125e-5, 1.903567e-5, 1.758739e-5, 1.608962e-5, 1.460688e-5 };
 // Ozone Chappuis absorption (tent profile 10..36 km, peak 23 km)
 static const float SO3_B[10] = { 1.0e-8, 2.5e-8, 9.0e-8, 3.5e-7, 9.5e-7, 1.6e-6, 1.8e-6, 5.5e-7, 9.0e-8, 1.5e-8 };
-// sRGB colour-matching weights (CIE-1931 CMF integrated per band, channel sums = 1)
-static const float WR_B[10] = { 0.020181, 0.038361, -0.053305, -0.168314, -0.148329, 0.170405, 0.606253, 0.458763, 0.073457, 0.002528 };
-static const float WG_B[10] = { -0.022681, -0.054238, 0.037033, 0.234411, 0.426296, 0.338223, 0.090659, -0.039849, -0.009513, -0.000341 };
-static const float WB_B[10] = { 0.174862, 0.556901, 0.342244, 0.050127, -0.040782, -0.047968, -0.027760, -0.006905, -0.000697, -0.000022 };
-
 // (i/16)^2.4 height-quadrature fractions for the 16-step view ray (constant table avoids pow).
 static const float SKY_S24[17] = { 0.0000000, 0.0012886, 0.0068012, 0.0179971, 0.0358968,
     0.0613254, 0.0949894, 0.1375141, 0.1894646, 0.2513588, 0.3236772, 0.4068689,
@@ -84,9 +79,7 @@ float4 lightColumns(float3 pos, float3 sd) {
 float3 spectralToRgb10(float l[10]) {
     float3 rgb = float3(0.0, 0.0, 0.0);
     for (int b = 0; b < 10; b++) {
-        rgb.x += l[b] * WR_B[b];
-        rgb.y += l[b] * WG_B[b];
-        rgb.z += l[b] * WB_B[b];
+        rgb += l[b]*u.skyWeight[b].xyz;
     }
     return rgb;
 }

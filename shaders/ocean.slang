@@ -232,7 +232,7 @@ float focusedSunlight(float2 bottom, float t, float depth, float pixCaust) {
     float2 d2 = normalize(float2(-0.85,0.52));
     float2 d3 = normalize(float2(0.10,1.00));
     float strength = u.wave.hdr[1].w * min(u.p2.y*1.33,1.0) * sqrt(saturate(u.p1.w/3.0));
-    float bend = path * (beam.y-saturate(u.sunDir.y)/1.333) * strength;
+    float bend = path * (beam.y-saturate(u.sunDir.y)/WATER_IOR) * strength;
     float f1 = windPacket(q,fp,t,1.45,d1,3.6,0.45).z * (TAU/1.45);
     float f2 = windPacket(q,fp,t,0.86,d2,0.3,0.39).z * (TAU/0.86);
     float f3 = windPacket(q,fp,t,0.56,d3,2.9,0.40).z * (TAU/0.56);
@@ -336,14 +336,19 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     if (camUnder) {
         float3 I = -V;
         float cosI = saturate(dot(I, N));
-        float F = fresnelDielectric(cosI, 1.333, 1.0);
+        // Each band has its own critical angle. All three must be reflected
+        // independently at the edge of the submerged observer's sky window.
+        float3 index = float3(u.waterBeam.w,WATER_IOR,u.waterReturn.w);
+        float3 F = float3(fresnelDielectric(cosI,index.r,1.0),
+                          fresnelDielectric(cosI,index.g,1.0),
+                          fresnelDielectric(cosI,index.b,1.0));
         float3 R = reflect(I, N);
         float3 underCol = waterBodyRadiance(R, sunRadFull, skyAmb);
 
         // Approximate a single internal reflection on the local seabed plane.
         // Grazing rays return the same column limit as the underwater sky.
         float rDist = max(depthEff, 0.0) / max(-R.y, 0.002);
-        if (R.y < 0.0 && rDist < 36.0 && F > 0.05) {
+        if (R.y < 0.0 && rDist < 36.0 && F.b > 0.05) {
             float2 bedP = p + R.xz * rDist;
             float3 beam = waterSunDir(L);
             // A reflected ray fans out twice as fast as the surface normal.
@@ -359,18 +364,21 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
                      * (1.0-smoothstep(24.0, 36.0, rDist)) * smoothstep(0.0, 0.10, -R.y);
             underCol = lerp(underCol, bottom, w);
         }
-        if (F < 1.0) {
+        if (F.r < 1.0) {
             // Air-side radiance enters only inside Snell's window. The direct
             // beam is shadowed by clouds and geometry at its entry point.
-            float3 T = refract(I, -N, 1.333);
-            float3 skyT = sampleSky(skyTex, sampSky, T);
-            float angle = length(T - L);
-            float halfWidth = min(0.012, 1.333 * u.camRight.w * u.p0.w / max(dot(T,N), 0.1));
-            float disc = 1.0 - smoothstep(0.00465047 - halfWidth, 0.00465047 + halfWidth, angle);
-            float halo = 0.18 * exp(-angle * angle * 450.0) + 0.025 * exp(-angle * angle * 55.0);
             float cloud = saturate(u.p18.z) * smoothstep(0.32, 0.95, u.p3.w);
             float visibility = sh * exp(-cloud * (1.8 + 1.3 * saturate(L.y)));
-            skyT += sunRad * ((disc * 1.8 + halo) * visibility);
+            float3 skyT = 0;
+            [unroll] for (int band=0;band<3;++band) {
+                if (F[band] >= 1.0) continue;
+                float3 T = refract(I,-N,index[band]);
+                float angle = length(T-L);
+                float halfWidth = min(0.012, index[band]*u.camRight.w*u.p0.w/max(dot(T,N),0.1));
+                float disc = 1.0 - smoothstep(0.00465047 - halfWidth,0.00465047 + halfWidth,angle);
+                float halo = 0.18*exp(-angle*angle*450.0) + 0.025*exp(-angle*angle*55.0);
+                skyT[band] = sampleSky(skyTex,sampSky,T)[band] + sunRad[band]*((disc*1.8+halo)*visibility);
+            }
             underCol = lerp(skyT, underCol, F);
         }
         if (foam > 0.001) {
@@ -385,7 +393,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 sandAlb = float3(0.382,0.336,0.270);
     float focus = 1.0;
     if (depthEff < 18.0 && pixFoot < 2.0) {
-        float3 T = refract(-V,N,1.0/1.333);
+        float3 T = refract(-V,N,1.0/WATER_IOR);
         float2 bottom = p + T.xz * (depthEff / max(-T.y,0.20));
         float bedFoot = max(pixFoot,depthEff*0.054);
         float bedAA = noiseAA(bedFoot,0.64)*(1.0-smoothstep(9.0,18.0,depthEff));
@@ -416,6 +424,28 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float aerial = smoothstep(25.0,250.0,altitude);
     float side = smoothstep(185.0,505.0,abs(p.x));
     float span = clamp(0.56*altitude,140.0,5400.0);
+    if (altitude>25.0) {
+        // Looking down, light travels through only the air below the eye.
+        // A horizon sample would include the full slant path to space,
+        // including the circumsolar aureole even for a steep downward ray.
+        // Integrate the same exponential density profiles as sky_gen along
+        // a straight path from zero altitude to the observer.
+        float4 scale = float4(8000.0,1200.0,810.8108,5000.0);
+        float4 column = (1.0-exp(-altitude/scale))*scale*(dist/altitude);
+        float3 ray = column.x*float3(6.93e-6,1.355e-5,3.024e-5);
+        float3 mie = (column.y + 0.65*column.z + 0.22*column.w)
+                     *float3(1.706e-5,2.12e-5,2.75e-5)*u.p3.z;
+        float3 tau = ray+1.06*mie;
+        float mu = dot(vdir,L);
+        float pR = (3.0/(16.0*PI))*(1.0+mu*mu);
+        float2 g = float2(0.76,0.28);
+        float2 h = rsqrt(1.0+g*g-2.0*g*mu);
+        float pM = dot(float2(0.68,0.32), (1.0-g*g)*h*h*h)/(4.0*PI);
+        float3 source = (sunRad*(ray*pR+mie*pM)+skyAmb*0.5*(ray+mie))/max(tau,1e-5);
+        float3 lit = lerp(source,col,exp(-tau));
+        col = lerp(col,lit,aerial);
+        fog = lerp(fog,smoothstep(13500.0,20000.0,dist),aerial);
+    }
     fog = max(fog, aerial*side*smoothstep(-span,-10.0,p.y));
     col = lerp(col,horizon,fog);
 

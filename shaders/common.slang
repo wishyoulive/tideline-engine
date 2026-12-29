@@ -60,6 +60,10 @@ struct FrameUB {
     float4 p19;          // wind response, near texel (m), depth range (m), tan(solar radius)
     float4 shadowTile[3]; // offset xy, relative scale, texel pitch (m)
     float4 weather;       // grid blend, model time, mean extinction, fractional model time
+    float4 skyWeight[10]; // Planck radiance integrated against 5 nm colour matching functions
+    float4 waterBeam;     // beam loss per metre, red index
+    float4 waterDiffuse;  // diffuse loss per metre, green index
+    float4 waterReturn;   // asymptotic reflectance per sr, blue index
 };
 
 struct Particle {
@@ -271,18 +275,13 @@ static const float SWASH_DRY_EPS = 1e-4;
 // the simulated surface (h <= SWASH_SIM_D0) to the analytic swell (h >= SWASH_SIM_D1).
 static const float SWASH_SIM_D0 = 0.8;
 static const float SWASH_SIM_D1 = 2.0;
-// Water optics (Morel & Prieur two-stream coastal water, clarity ~0.35):
-//   absorption a = a_w + a_p*(550/lam), backscatter bb = bb_w + b_p*(550/lam)^0.5
-//   RGB effective wavelengths 650/550/450 nm. Kd = a + 3.5*bb, beam c = a + bb.
-//   asymptotic reflectance L_inf/Ed = (f/Q)*bb/(a+bb), f/Q = 0.11.
-// Shared by terrain/rock fog and the ocean/swash surface so the sim->ocean handoff matches.
-static const float3 WATER_ABS = float3(0.3772306, 0.1040000, 0.0682777);
-static const float3 WATER_BB  = float3(0.0045474, 0.0058000, 0.0076644);
-static const float3 WATER_OPT_C = float3(0.3817780, 0.1098000, 0.0759421);
-static const float3 WATER_KD  = float3(0.3931466, 0.1243000, 0.0951030);
-static const float3 WATER_RRS = float3(0.0013102, 0.0058106, 0.0111016);
-static const float WATER_FQ = 0.11;
-static const float3 WATER_SIGMA = float3(0.3817780, 0.1098000, 0.0759421);
+// The CPU integrates the source spectrum, complex water absorption,
+// scattering and seawater indices once per medium change.
+#define WATER_SIGMA (u.waterBeam.rgb)
+#define WATER_OPT_C (u.waterBeam.rgb)
+#define WATER_KD (u.waterDiffuse.rgb)
+#define WATER_RRS (u.waterReturn.rgb)
+#define WATER_IOR (u.waterDiffuse.w)
 // Foam concentration F (state.a, 0..1) -> visual coverage. Bubbles/lace modulate brightness only;
 // placement and amount come from the simulated concentration.
 float simFoamOpacity(float F) {
@@ -728,7 +727,7 @@ float waterSurfaceElevation(float2 xz, float t, float sea, float swell,
 // Snell's law for the downwelling solar beam at a locally flat interface.
 // Returns the direction *towards* the apparent sun in the water.
 float3 waterSunDir(float3 L) {
-    float2 horizontal = L.xz / 1.333;
+    float2 horizontal = L.xz / WATER_IOR;
     return float3(horizontal.x, sqrt(saturate(1.0 - dot(horizontal,horizontal))), horizontal.y);
 }
 
@@ -824,11 +823,11 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
                         smoothstep(0.015,0.85,pixFoot)),0.021,0.60);
     float nv = saturate(dot(N,V));
     float cosT = sqrt(nv*nv + alpha*alpha*0.35*(1.0-nv*nv));
-    float F = fresnelDielectric(cosT,1.0,1.333);
+    float F = fresnelDielectric(cosT,1.0,WATER_IOR);
 
     // Spectral round trip to the substrate. Turbid mineral suspension
     // preferentially scatters warmer light and reduces bed visibility.
-    float3 Vw = refract(-V,N,1.0/1.333);
+    float3 Vw = refract(-V,N,1.0/WATER_IOR);
     float pathLen = dep/max(-Vw.y,0.2);
     float3 mineral = saturate(sedTint)*float3(0.38,0.49,0.61);
     float3 trans = exp(-(WATER_KD*dep + WATER_OPT_C*pathLen
@@ -892,7 +891,7 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     float cos2 = max(cosH*cosH,1e-4);
     float a2 = alpha*alpha;
     float D = exp((cos2-1.0)/(a2*cos2)) / (PI*a2*cos2*cos2);
-    float facetF = fresnelDielectric(saturate(dot(H,V)),1.0,1.333);
+    float facetF = fresnelDielectric(saturate(dot(H,V)),1.0,WATER_IOR);
     float mask = 2.0*ndl/max(ndl+sqrt(a2+(1.0-a2)*ndl*ndl),1e-6);
     float visibility = mask/(2.0*max(nv+sqrt(a2+(1.0-a2)*nv*nv),1e-6));
     col += sunRad*(D*facetF*visibility*sh*smoothstep(0.0,0.025,nv));

@@ -26,6 +26,7 @@ static void defineParams(){
     P.define("sun.elevation", 4.0, "deg", "Sun elevation above the horizon (0 = horizon)", -10.0, 90.0);
     P.define("sun.azimuth", -9.0, "deg", "Sun azimuth (0 = toward -Z ocean, positive toward +X)", -180.0, 180.0);
     P.define("sun.intensity", 6.0, "1", "Top-of-atmosphere solar radiance scale; atmosphere extinction reddens it physically", 0.0, 100.0);
+    P.define("sun.temperatureK", 5772, "K", "Emitter colour temperature at fixed photopic intensity", 1800, 20000);
     P.define("sun.color.r", 1.0, "1", "Solar spectrum tint red (top of atmosphere; default white)", 0.0, 4.0);
     P.define("sun.color.g", 1.0, "1", "Solar spectrum tint green (top of atmosphere; default white)", 0.0, 4.0);
     P.define("sun.color.b", 1.0, "1", "Solar spectrum tint blue (top of atmosphere; default white)", 0.0, 4.0);
@@ -33,6 +34,8 @@ static void defineParams(){
     P.define("sky.clouds", 0.16, "1", "Cloud cover 0..1 (cumulus deck + high cirrus, physically lit)", 0.0, 1.0);
     P.define("rock.pores", 1, "1", "Exchange air, brine and heat through boulders and fractures", 0, 1);
     P.define("weather.pressure", 101325, "Pa", "Local surface pressure for pore ventilation and bubble expansion", 20000, 180000);
+    P.define("ocean.absorption550", 0.018, "1/m", "Particle absorption at 550 nm in addition to pure water", 0, 1);
+    P.define("ocean.backscatter550", 0.0044, "1/m", "Particle backscattering at 550 nm in addition to pure water", 0, 0.12);
     P.define("ocean.salinity", 35.0, "g/kg", "Dissolved salt in sea spray for rock efflorescence (0 fresh water)", 0.0, 250.0);
     P.define("ocean.tide", 0.0, "m", "Sea level relative to the heightfield datum", -5.0, 5.0);
     P.define("ocean.swell", 1.0, "1", "Primary swell amplitude multiplier", 0.0, 4.0);
