@@ -248,7 +248,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(28, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(29, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(30, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(30, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(31, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     simLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -324,6 +325,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     tilePipeLayout = g.createPipeLayout({tileLayout});
 
     // UBO buffers (host visible, mapped)
+    poreUbo=g.createBuffer(sizeof(F4)*64,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
     uboMain = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
     uboReflect = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
     for(auto& u:uboShadow) u = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
@@ -441,7 +443,7 @@ void Renderer::shutdown(){
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
     for(auto s:{sampClamp,sampSky,sampNoise,sampShadow}) if(s) vkDestroySampler(gpu->device,s,nullptr);
     for(auto& u:uboShadow) gpu->destroyBuffer(u);
-    for(auto* b:{&shelterVB,&shelterIB,&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&impulseBuf,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
+    for(auto* b:{&poreUbo,&shelterVB,&shelterIB,&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&impulseBuf,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
         gpu->destroyBuffer(*b);
     destroyImages();
     gpu = nullptr;
@@ -1452,6 +1454,7 @@ void Renderer::writeDescriptors(){
         writeImg(g, ds, 19, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 20, surfaceTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 30, sampShadow);
+        writeUbo(g,ds,31,poreUbo,sizeof(F4)*64);
         writeImg(g, ds, 25, foamTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 26, foamAuxTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 27, dummy16.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -2762,6 +2765,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     consumeProbes();
     prepareDetail(cam);
     uploadShelters();
+    publishPores();
     stepFoliage(time, dt);
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
@@ -3031,6 +3035,7 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
     swAudio = {}; swTileAccum = 0;
     if(!gpu || !world) return;
     catchment.reset();
+    initPores();
     const auto p=scenePrecipitation(foliageWeather);
     const double waterC=Params::I().get("ocean.temperatureC",18);
     using Grid = phys::Hydrology;
@@ -3221,6 +3226,7 @@ void Renderer::advanceCatchment(double dt) {
                    std::max(0.0,params.get("sun.intensity",6)/6);
     }
     catchmentDirty |= catchment.advance(dt,f);
+    advancePores(dt,f);
 }
 
 void Renderer::uploadCatchment(VkCommandBuffer cmd) {
@@ -3281,7 +3287,7 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
         if(s==0 && !reactions.empty()){
             if(impulseTiles.build(reactions)){
                 g.writeBuffer(impulseBuf,impulseTiles.words.data(),impulseTiles.words.size()*sizeof(float));
-                ub.u[11][3] = 1;
+                ub.u[11][3] = impulseTiles.air ? 2 : 1;
             }
             reactions.clear();
         }
@@ -3817,6 +3823,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     consumeProbes();
     prepareDetail(cam);
     uploadShelters();
+    publishPores();
     stepFoliage(time, dt);
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);

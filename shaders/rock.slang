@@ -17,6 +17,8 @@
 [[vk::binding(14, 0)]] Texture2D<float4> matTex;
 [[vk::binding(15, 0)]] Texture2D<float4> shoreTex;
 [[vk::binding(12, 0)]] Texture2D<float> swashElevTex;
+struct GasRecords { float4 pore[64]; }; // saturation, Celsius, Pa, released air kg
+[[vk::binding(31, 0)]] ConstantBuffer<GasRecords> gasRecords;
 [[vk::binding(16, 0)]] StructuredBuffer<WorldData> worldData;
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
@@ -117,6 +119,10 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float pitch = rockClusterPitch(R);
     float aaCluster = 1.0 - smoothstep(0.24, 1.05, pix / pitch);
     float aaGrain = 1.0 - smoothstep(0.28, 1.15, pix / max(R.clast.x, 1e-6));
+    float4 pore=gasRecords.pore[rid];
+    if (dbg>27.5 && dbg<28.5) {
+        return float4(saturate(float3((pore.y+15)/65,pore.x,(pore.z-75000)/75000)),1);
+    }
     float wetDark = M.p[2].w + 0.12;
     float porosity = R.mass.w;
     float cement = R.clast.w;
@@ -263,6 +269,9 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     alb = lerp(alb, float3(0.58, 0.56, 0.50), fleck * 0.55);
     // wet darkening (porosity + material wet darkening), sand contact darkening
     float rain = saturate(u.p18.z * (1.0 - u.p18.w));
+    // Capillary drainage darkens exposed pore mouths even after the
+    // moving water has left. Detached grains have left this reservoir.
+    if(!loose) wet=max(wet,pore.x*saturate(0.23+0.48*bedding.seam+0.28*fresh));
     wet = saturate(max(wet, rain * (0.55 + 0.45 * upFacing)));
     alb *= lerp(1.0, 1.0 - wetDark, wet);
     float contact = 1.0 - smoothstep(0.0, 0.20, wp.y - bed);

@@ -113,6 +113,8 @@ const Item kSim[] = {
     {"foliage.windResponse", "Foliage wind response"},
     {"foliage.density", "Foliage density (world start)"},
     {"fabric.substeps", "Cloth solver substeps"},
+    {"rock.pores", "Rock pore flow"},
+    {"weather.pressure", "Surface pressure (Pa)"},
     {"surface.energy", "Ground heat and brine"},
     {"surface.current", "Ground current (nA/m2)"},
     {"surface.heat", "Extra heat (W/m2)"},
@@ -191,7 +193,7 @@ bool isToggle(const Param* p){
     // Several continuous physical parameters also happen to span [0, 1].
     if(!p) return false;
     const auto& key = p->path;
-    return key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
+    return key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
            key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy";
 }

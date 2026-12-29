@@ -62,6 +62,9 @@ void Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     s.walking=Params::I().get("camera.walkMode",0)>0.5;
     s.items=foliage.detached;
     s.fragments=clasts;
+    s.pores.clear();
+    for(auto& site:pores) s.pores.push_back({site.gas.snapshot(),site.flux});
+    s.poreTime=poreTime;
     s.wildlife=Params::I().get("ecology.enabled",1)>0.5;
     s.crabs=foliage.crabs;
     s.footprints.clear();
@@ -83,6 +86,7 @@ void Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
 
 void Renderer::restoreSession(Checkpoint& s) {
     if(!s.strikes.empty()) restoreRockStrikes(s);
+    initPores(&s);
     for(auto [i,px]:s.footprints) std::memcpy(footprintCpu.data()+4*i,&px,4);
     if(!s.footprints.empty()){
         footprintDirty={0,0,FOOTPRINT_RES-1,FOOTPRINT_RES-1};

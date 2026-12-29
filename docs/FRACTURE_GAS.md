@@ -7,6 +7,26 @@ the cavities intersect, node 1 stores the volume of their union. A chip
 can expose a pocket, compress its gas as seawater enters, and leave a pool
 of brine after the tide falls.
 
+The scene runs this exchange every 100 ms with `rock.pores=1`.
+View 28 maps the rock temperature, saturation and pressure to red, green
+and blue. A checkpoint stores pore state, elapsed time and cumulative
+transfers. Changing the tide or chipping a boulder changes the boundary
+conditions on the next exchange.
+
+The [scene coupling](../src/render/rock_pores.cpp) samples eight points
+around each boulder. On dry land the wettest adjacent catchment cell
+supplies a finite amount of brine. Salt, water and sensible heat leave
+that cell as they enter the stone. The sea and air act as open reservoirs.
+The GPU uses the local tide where water probe data is unavailable.
+An immersed vent injects gas and bubble count into wet coast cells,
+using the receiving pressure and a 0.16 mm effective pore throat.
+`emittedM3` measures the injected volume before dissolution, entrainment
+limits or clipping at a dry cell. Air released outside the population
+solver is counted separately in `unresolvedKg`.
+
+After a Linux build, `python3 tests/run_water_contact.py` runs the same
+breach in both coast backends with other aeration sources disabled.
+
 ## Coupling a rock
 
 1. Call `reset(rock, material, temperatureC, pressurePa)` with the current

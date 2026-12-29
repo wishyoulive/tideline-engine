@@ -14,6 +14,7 @@ PLANTS = ["src/physics/engine/foliage.cpp", "src/physics/engine/ecology.cpp", *M
 CASES = {
     "checkpoint": ["tests/checkpoint.cpp", "src/sim/checkpoint.cpp", "src/core/params.cpp",
                    "src/physics/engine/mechanics.cpp", "src/physics/engine/fabric.cpp", *MOTION,
+                   "src/physics/engine/fracture_gas.cpp",
                    "-ffunction-sections", "-Wl,--gc-sections"],
     "targets": ["tests/target_budget.cpp"],
     "detail": ["tests/detail.cpp"],

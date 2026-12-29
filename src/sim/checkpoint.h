@@ -1,5 +1,6 @@
 #pragma once
 #include "physics/engine/fieldwork.h"
+#include "sim/pore_state.h"
 #include "physics/engine/hydrology.h"
 #include "core/math.h"
 #include "physics/engine/ecology.h"
@@ -13,6 +14,8 @@ struct Region {
     struct Removed { uint32_t plant, leaf; uint8_t shape; };
     std::vector<Removed> removed;
     std::vector<RockStrike> strikes;
+    std::vector<PoreCheckpoint> pores;
+    double poreTime=0;
     std::vector<phys::RoundBody> fragments;
     phys::Fieldwork work;
     std::vector<phys::fol::DetachedPart> items;

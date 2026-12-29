@@ -1153,6 +1153,19 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     // ---- foam: population closure (default) or legacy scalar closure (A/B) ----
     float strandNew = strandC;
     if (usePop) {
+        // A vent adds actual gas volume and number, once, before rise
+        // and dissolution. Dry cells cannot hold a submerged population.
+        if (ub.u[11].w>1.5 && h>minDepth) {
+            uint start=uint(bodyImpulses[(id.y >> 3)*uint(NX >> 3)+(id.x >> 3)]);
+            if (start!=0) {
+                uint offset=start+128+2*((id.y & 7)*8+(id.x & 7));
+                float gas=bodyImpulses[offset];
+                if (gas>0) {
+                    float retained=saturate((fub.f[5].z-fState.q.z)/gas);
+                    fState.q.zw+=float2(gas,bodyImpulses[offset+1])*retained;
+                }
+            }
+        }
         float legacyF = 0.0;
         evolveFoam(fState, h, speed, foamBrk, breakInt, kNew, dt, foamGen, windSpeed, foamStrand, foamMinDepth,
                    foamMax, strandNew, legacyF);

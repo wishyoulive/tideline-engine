@@ -92,6 +92,17 @@ void region(Archive& a, Region& s, uint32_t version){
         a.good &= hit.energy>0 && hit.energy<=1e6 && std::abs(hit.point.x)<=2048 &&
                   std::abs(hit.point.z)<=2048 && std::abs(hit.point.y)<=2048;
     });
+    if(version>=6){
+        a(s.poreTime);
+        a.good &= s.poreTime>=0 && s.poreTime<phys::Hydrology::interval;
+        a.list(s.pores,64,[&](auto& site){
+            auto& b=site.flux;
+            a.array(site.cells);
+            a(b.waterKg,b.saltKg,b.energyJ,b.dryAirKg,b.bubbleKg,b.pendingKg,b.emittedM3,b.unresolvedKg);
+            a.good &= phys::FractureGas::validSnapshot(site.cells) && b.pendingKg>=0 &&
+                      b.bubbleKg>=b.pendingKg && b.emittedM3>=0 && b.unresolvedKg>=0;
+        });
+    }
     if(version>=3){
         // Geometry, radius and mass are reconstructed from the fracture
         // history. Store only independent dynamic degrees of freedom.
@@ -161,9 +172,9 @@ void region(Archive& a, Region& s, uint32_t version){
 }
 
 bool encode(Archive& a, Checkpoint& s) {
-    uint32_t tag=0x45444954, version=5;
+    uint32_t tag=0x45444954, version=6;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>5) return false;
+    if(tag!=0x45444954 || version<1 || version>6) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||

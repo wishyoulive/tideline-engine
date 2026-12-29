@@ -103,6 +103,8 @@ int main(int argc,char** argv) {
     assert(resume.load(path));
     assert(resume.items[0].stowed && resume.items[0].massKg==carried && resume.strikes.size()==1);
     assert(resume.fragments.size()==5 && resume.fragments[0].vel[1]==previousBody.vel[1]);
+    assert(resume.pores.size()==renderer.rockPores().size() && !resume.pores.empty());
+    assert(resume.pores[0].cells==renderer.rockPores()[0].gas.snapshot());
     assert(resume.columns.size()==phys::Hydrology::count);
     assert(resume.groundwater.cells.size()==phys::Hydrology::count);
     assert(resume.groundwater.cells[81].heat==session.groundwater.cells[81].heat);

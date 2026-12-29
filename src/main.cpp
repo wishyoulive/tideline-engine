@@ -31,6 +31,8 @@ static void defineParams(){
     P.define("sun.color.b", 1.0, "1", "Solar spectrum tint blue (top of atmosphere; default white)", 0.0, 4.0);
     P.define("sky.haze", 0.55, "1", "Aerosol/haze multiplier for sky scattering and horizon glow", 0.0, 5.0);
     P.define("sky.clouds", 0.16, "1", "Cloud cover 0..1 (cumulus deck + high cirrus, physically lit)", 0.0, 1.0);
+    P.define("rock.pores", 1, "1", "Exchange air, brine and heat through boulders and fractures", 0, 1);
+    P.define("weather.pressure", 101325, "Pa", "Local surface pressure for pore ventilation and bubble expansion", 20000, 180000);
     P.define("ocean.salinity", 35.0, "g/kg", "Dissolved salt in sea spray for rock efflorescence (0 fresh water)", 0.0, 250.0);
     P.define("ocean.tide", 0.0, "m", "Sea level relative to the heightfield datum", -5.0, 5.0);
     P.define("ocean.swell", 1.0, "1", "Primary swell amplitude multiplier", 0.0, 4.0);
@@ -105,7 +107,7 @@ static void defineParams(){
     P.define("weather.timeScale", 60.0, "1", "Weather model time acceleration relative to wall clock (0 = real time, 60 = 1 min/s)", 0.0, 3600.0);
     P.define("weather.variability", 1.0, "1", "Synoptic maritime front amplitude (wind gusts, cloud cover, rain, cooling)", 0.0, 2.0);
     P.define("weather.frontPeriod", 60.0, "s", "Front passage cycle period (wall-clock seconds; front peaks at 1/4 period)", 10.0, 3600.0);
-    P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation, 20 canonical shore state (wet,dz,comp,armour), 21 material map, 22 rock cavity/AO, 23 rock strata/lithology, 24 underwater absorption/caustics, 25 foam population (Ft,Fr,Gb,age scaled), 26 bubble radii/column optics, 27 material coords + coverage", 0.0, 27.0);
+    P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation, 20 canonical shore state (wet,dz,comp,armour), 21 material map, 22 rock cavity/AO, 23 rock strata/lithology, 24 underwater absorption/caustics, 25 foam population (Ft,Fr,Gb,age scaled), 26 bubble radii/column optics, 27 material coords + coverage, 28 rock temperature, saturation and pressure", 0.0, 28.0);
     // General simulation parameters (exposed for the console/mod experiments; consumed by kernels as they land)
     P.define("player.muscle.punchForce", 850.0, "N", "Peak actuator force of a punch (body mechanics + tissue limits still apply)", 0.0, 1e30);
     P.define("player.tissue.bone.tensileStrength", 130e6, "Pa", "Cortical bone ultimate tensile stress", 0.0, 1e30);

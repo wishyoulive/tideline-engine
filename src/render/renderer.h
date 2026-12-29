@@ -7,6 +7,7 @@
 #include "core/math.h"
 #include "core/detail.h"
 #include "sim/coast_contract.h"
+#include "sim/pore_state.h"
 #include "sim/impulse_tiles.h"
 #include "sim/wave_timestep.h"
 #include "sim/surf_water.h"
@@ -122,6 +123,7 @@ public:
     void captureSession(Checkpoint&, const CameraState&, double time) const;
     void restoreSession(Checkpoint&);
     const char* strikeRock(Checkpoint&, const CameraState&);
+    std::span<const PoreSite> rockPores() const {return pores;}
     void restoreRockStrikes(const Checkpoint&);
     std::span<const phys::RoundBody> movingClasts() const { return clasts; }
     const char* useTool(Checkpoint&, const CameraState&, char action);
@@ -171,6 +173,14 @@ private:
     std::vector<uint32_t> shelterIndices;
     bool shelterUpload=false;
     Buf shelterVB,shelterIB;
+    Buf poreUbo;
+    std::vector<PoreSite> pores;
+    double poreTime=0;
+    void initPores(const Checkpoint* saved=nullptr);
+    void publishPores();
+    void advancePores(double dt,const phys::Hydrology::Forcing&);
+    phys::GasBoundary poreBoundary(size_t,int&,const phys::Hydrology::Forcing&);
+    void transferPoreLiquid(int i,const phys::GasFlux&,double);
     void stageShelters(Checkpoint&,double);
     void uploadShelters();
     void drawShelters(VkCommandBuffer,bool depthOnly);

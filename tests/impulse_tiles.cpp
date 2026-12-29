@@ -47,4 +47,18 @@ int main() {
     assert(batch.words[COAST_SIGNAL_TILES+1]==0);
     assert(!batch.build({}));
     for(float word:batch.words) assert(word==0);
+    events={{-0.05,0.02,0,0,0,1e-5,1700},{0.03,-0.11,0,0,0,1e-6,240}};
+    assert(batch.build(events) && batch.air);
+    double air=0,count=0;
+    for(int tile=0;tile<COAST_SIGNAL_TILES;++tile){
+        size_t base=size_t(batch.words[tile]);
+        if(!base) continue;
+        for(int i=0;i<64;++i){
+            size_t ix=base+128+2*i;
+            assert(ix+1<batch.words.size());
+            air+=batch.words[ix]*swashCellArea();
+            count+=batch.words[ix+1]*swashCellArea();
+        }
+    }
+    assert(std::abs(air-1.1e-5)<1e-11 && std::abs(count-1940)<0.001);
 }

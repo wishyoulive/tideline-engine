@@ -1060,9 +1060,14 @@ void CoastalSim::step(double frameDt, double time) {
     // Scatter drag to the four neighbouring cell centres. Truncate at
     // dry cells and domain boundaries, preserving the existing speed limit.
     for (const auto& r : params.reactions) {
-        scatterImpulse(r,x0,z0,cell,nx,ny,[&](int i,int j,double dx,double dz){
+        scatterImpulse(r,x0,z0,cell,nx,ny,[&](int i,int j,double dx,double dz,double gas,double bubbles){
             const int k = j*nx+i;
             if(grid->h[k]<=params.minDepth) return;
+            if(gas>0 && params.foamPopulation){
+                const double retained=std::clamp((params.foamGBMax-grid->Gb[k])/gas,0.,1.);
+                grid->Gb[k]+=gas*retained;
+                grid->Nb[k]+=bubbles*retained;
+            }
             auto& qx = grid->qx[k];
             auto& qz = grid->qy[k];
             qx += dx;

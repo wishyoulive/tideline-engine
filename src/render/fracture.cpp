@@ -65,6 +65,20 @@ const char* Renderer::strikeRock(Checkpoint& s,const CameraState& cam) {
     s.strikes.push_back({uint32_t(hit.rock),p,energy});
     if(s.survival) s.work.edge=std::max(0.,s.work.edge-0.038);
     const auto& r=world->rocks[hit.rock];
+    if(size_t(hit.rock)<pores.size()){
+        auto& site=pores[hit.rock];
+        int land;
+        phys::Hydrology::Forcing forcing;
+        forcing.tempC=foliageWeather.airTempC;
+        forcing.boundary.seaC=Params::I().get("ocean.temperatureC",18);
+        forcing.salinity=Params::I().get("ocean.salinity",35);
+        auto boundary=poreBoundary(hit.rock,land,forcing);
+        auto flow=site.gas.recut(r,world->materialRec(int(r.ident.y)),boundary);
+        if(flow.accepted){
+            site.flux.record(flow);
+            transferPoreLiquid(land,flow,boundary.waterC);
+        }
+    }
     buildMaterialTexture(*world,world->matTex,&r);
     refreshRocks();
     addClastBodies(first);
@@ -86,6 +100,6 @@ const char* Renderer::strikeRock(Checkpoint& s,const CameraState& cam) {
     // The contact synthesizer consumes this frame's strongest impulse.
     constexpr double toolMass=2.5;
     foliage.motion.strongest={{p.x,p.y,p.z},std::sqrt(2*energy/toolMass),toolMass,0.025,hit.material,false};
-    return result.ventedAirKg>0 ? "Cavity breached. Trapped air released" : "Rock fractured into five clasts";
+    return result.ventedAirKg>0 ? "Cavity breached. Vent opened" : "Rock fractured into five clasts";
 }
 } // namespace tl
