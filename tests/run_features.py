@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """Compile and run the lightweight CPU regression tests on Linux without a GPU."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import sys
+import time
 import os
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from build import up_to_date, write_command
+
 OUT = ROOT / "build" / "features"
 AUDIO = ["src/audio/audio.cpp", "src/audio/acoustics.cpp", "src/core/params.cpp"]
 MOTION = ["src/physics/engine/scene_motion.cpp", "src/physics/engine/rigid_dem.cpp"]
@@ -79,16 +86,62 @@ CASES = {
 
 
 def main():
-    OUT.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suites", nargs="*", help="suite names, default all")
+    parser.add_argument("--list", action="store_true", help="list suites and exit")
+    parser.add_argument("--clean", action="store_true", help="recompile all selected objects")
+    parser.add_argument("--jobs", type=int, default=int(os.getenv("TIDELINE_JOBS", min(3, os.cpu_count() or 1))))
+    args = parser.parse_args()
+    if args.list:
+        print(*CASES, sep="\n")
+        return
+    names = list(dict.fromkeys(args.suites)) or list(CASES)
+    if missing := [name for name in names if name not in CASES]:
+        parser.error("unknown suites " + ", ".join(missing))
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    obj = OUT / "obj"
+    obj.mkdir(parents=True, exist_ok=True)
     compiler = os.environ.get("CXX", "c++")
-    for name, sources in CASES.items():
-        print(f"Building {name}", flush=True)
-        binary = OUT / name
-        subprocess.run([compiler, "-std=c++20", "-O2", "-I", "src", "-isystem", "third_party",
-                        *sources, "-pthread", "-o", binary], cwd=ROOT, check=True)
-        args = ["--out", OUT / "wav"] if name == "audio" else []
-        subprocess.run([binary, *args], cwd=OUT, check=True)
-    print(f"All {len(CASES)} CPU suites passed")
+
+    def compile_one(source, flags):
+        # Different section options affect symbol retention. Never share an
+        # object across those variants even if the source file is identical.
+        variant = "".join("_" + x.lstrip("-") for x in flags)
+        target = str(obj / (source.replace("/", "_") + variant + ".o"))
+        cmd = [compiler, "-std=c++20", "-O2", "-pthread", "-I", str(ROOT / "src"),
+               "-isystem", str(ROOT / "third_party"), *flags, "-MD", "-MF", target+".d",
+               "-c", str(ROOT / source), "-o", target]
+        if args.clean or not up_to_date(target, cmd):
+            Path(target+".cmd").unlink(missing_ok=True)
+            start = time.time_ns()
+            subprocess.run(cmd, cwd=ROOT, check=True)
+            write_command(target, cmd, start)
+        return target
+
+    # Build each distinct translation unit once. Tests still run serially in
+    # declaration order so their fixtures and generated files cannot race.
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        tasks, links = {}, {}
+        for name in names:
+            flags = tuple(x for x in CASES[name] if x.startswith("-f"))
+            sources = [x for x in CASES[name] if not x.startswith("-")]
+            for source in sources:
+                key = source, flags
+                if key not in tasks:
+                    tasks[key] = pool.submit(compile_one, *key)
+            links[name] = ([tasks[source, flags] for source in sources],
+                           [x for x in CASES[name] if x.startswith("-Wl,")])
+        print(f"Checking {len(tasks)} translation units for {len(names)} suites", flush=True)
+        for name in names:
+            print(f"Building {name}", flush=True)
+            objects, linker = links[name]
+            binary = OUT / name
+            subprocess.run([compiler, *(job.result() for job in objects), *linker, "-pthread",
+                            "-o", binary], cwd=ROOT, check=True)
+            params = ["--out", OUT / "wav"] if name == "audio" else []
+            subprocess.run([binary, *params], cwd=OUT, check=True)
+    print(f"All {len(names)} CPU suites passed")
 
 
 if __name__ == "__main__":
