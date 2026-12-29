@@ -2572,13 +2572,8 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         };
         for(auto& dr : foliageRanges){
             V3 center{dr.cx,dr.cy,dr.cz};
-            if(cull && !volumes[pass].sphere(center,dr.radius)) continue;
-            for(int k = 0; k < 2; ++k){
-                if(!dr.tubeCount[k]) continue;
-                if(instanceFirst[k] + instanceCount[k] != dr.tubeFirst[k]) drawTubes(k);
-                if(!instanceCount[k]) instanceFirst[k] = dr.tubeFirst[k];
-                instanceCount[k] += dr.tubeCount[k];
-            }
+            dr.visible=!cull || volumes[pass].sphere(center,dr.radius);
+            if(!dr.visible) continue;
             bool coarse=shadowPass && detailView.enabled && tiles[pass-2].texel>0.075f;
             if(!shadowPass){
                 if(pass) center.y=2*seaLevel-center.y;
@@ -2597,8 +2592,18 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             count += coarse ? dr.coarseCount : dr.count;
         }
         if(count) vkCmdDrawIndexed(c, count, 1, first, 0, 0);
-        drawTubes(0);
-        drawTubes(1);
+        // Preserve a stable primitive order at stem/leaf junctions. If a
+        // culled cell flushes the pending tubes before the leaf draw, ties
+        // on the same depth sample can change the visible surface.
+        for(int k=0;k<2;++k){
+            for(const auto& dr:foliageRanges){
+                if(!dr.visible || !dr.tubeCount[k]) continue;
+                if(instanceFirst[k]+instanceCount[k]!=dr.tubeFirst[k]) drawTubes(k);
+                if(!instanceCount[k]) instanceFirst[k]=dr.tubeFirst[k];
+                instanceCount[k]+=dr.tubeCount[k];
+            }
+            drawTubes(k);
+        }
     };
     // Cached tiles retain depth outside the dirty rectangles. Explicitly clear
     // each refreshed tile, including when casters are removed or the sun sets.

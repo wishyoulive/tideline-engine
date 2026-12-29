@@ -262,6 +262,7 @@ private:
     struct FoliageDrawRange {
         float cx=0, cy=0, cz=0, radius=0, plantRadius=0;
         int level[2]{};
+        bool visible=false;
         uint32_t first=0, count=0, coarseFirst=0, coarseCount=0;
         uint32_t tubeFirst[2]{}, tubeCount[2]{}; // stems, branches
     };
