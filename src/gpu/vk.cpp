@@ -549,7 +549,7 @@ VkPipeline Gpu::makeGraphics(VkRenderPass rp, VkPipelineLayout layout,
                              const std::vector<VkVertexInputBindingDescription>& bindings,
                              const std::vector<VkVertexInputAttributeDescription>& attrs,
                              VkPrimitiveTopology topo, int blendMode, bool depthTest, bool depthWrite,
-                             VkCompareOp depthOp, VkCullModeFlags cull, int colorCount, bool hasDepth){
+                             VkCompareOp depthOp, VkCullModeFlags cull, int colorCount, bool hasDepth, bool writeColor){
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT; stages[0].module = vs; stages[0].pName = vsEntry;
@@ -578,7 +578,7 @@ VkPipeline Gpu::makeGraphics(VkRenderPass rp, VkPipelineLayout layout,
     ds.depthCompareOp = depthOp;
     ds.depthBoundsTestEnable = VK_FALSE; ds.stencilTestEnable = VK_FALSE;
     VkPipelineColorBlendAttachmentState cba{};
-    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+    if(writeColor) cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
     cba.blendEnable = (blendMode != 0) ? VK_TRUE : VK_FALSE;
     if (blendMode == 2) { // additive
         cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;

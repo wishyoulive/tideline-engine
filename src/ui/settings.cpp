@@ -45,6 +45,7 @@ const Item kGraphics[] = {
     {"lod.near", "Full detail radius (m)"},
     {"lod.maxLevel", "Slow state level limit"},
     {"lod.waveCfl", "Wave speed stepping"},
+    {"render.waterPrepass", "Water depth prepass"},
     {"refl.scale", "Reflection scale"},
     {"post.bloomScale", "Bloom scale"},
     {"sky.clouds", "Cloud cover"},

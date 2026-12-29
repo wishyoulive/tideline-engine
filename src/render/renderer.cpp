@@ -424,7 +424,7 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeOcean,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
@@ -1558,6 +1558,7 @@ void Renderer::createPipelines(){
     VkShaderModule sSkyVS = mod(SPV_sky_vs, SPV_sky_vs_size), sSkyFS = mod(SPV_sky_fs, SPV_sky_fs_size);
     VkShaderModule sTerrVS = mod(SPV_terrain_vs, SPV_terrain_vs_size), sTerrFS = mod(SPV_terrain_fs, SPV_terrain_fs_size);
     VkShaderModule sOceanVS = mod(SPV_ocean_vs, SPV_ocean_vs_size), sOceanFS = mod(SPV_ocean_fs, SPV_ocean_fs_size);
+    VkShaderModule sCoverFS = mod(SPV_ocean_cover_fs, SPV_ocean_cover_fs_size);
     VkShaderModule sRockVS = mod(SPV_rock_vs, SPV_rock_vs_size), sRockFS = mod(SPV_rock_fs, SPV_rock_fs_size);
     VkShaderModule sDepthVS = mod(SPV_depth_vs, SPV_depth_vs_size), sDepthFS = mod(SPV_depth_fs, SPV_depth_fs_size);
     VkShaderModule sPartSim = mod(SPV_particles_sim, SPV_particles_sim_size);
@@ -1596,8 +1597,10 @@ void Renderer::createPipelines(){
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
     pipeDepth = g.makeGraphics(shadowRP, scenePipeLayout, sDepthVS, "depth_vs_main", sDepthFS, "depth_fs_main", b3, a3,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 0, true);
+    pipeOceanCover = g.makeGraphics(mainRP, scenePipeLayout, sOceanVS, "ocean_vs_main", sCoverFS, "ocean_cover_fs_main", b2, a2,
+                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true, false);
     pipeOcean = g.makeGraphics(mainRP, scenePipeLayout, sOceanVS, "ocean_vs_main", sOceanFS, "ocean_fs_main", b2, a2,
-                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
+                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, true, true, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, 1, true);
     pipeParticles = g.makeGraphics(mainRP, scenePipeLayout, sPartVS, "particles_vs_main", sPartFS, "particles_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 1, true, false, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
     pipePost = g.makeGraphics(ldrRP, postPipeLayout, sPostVS, "post_vs_main", sPostFS, "post_fs_main", b0, a0,
@@ -1618,7 +1621,7 @@ void Renderer::createPipelines(){
                                           VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 0, true);
     }
 
-    for(auto m:{sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
+    for(auto m:{sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
         if(m) vkDestroyShaderModule(g.device, m, nullptr);
 }
 
@@ -2496,7 +2499,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
     const auto& params=Params::I();
     const float waveScale=std::max(1.0f,params.getf("ocean.swell",1))*
                           std::max(1.0f,params.getf("wind.speed",4.5f)/10);
-    auto drawVisible = [&](std::vector<Batch>& batches, int pass=0){
+    auto drawVisible = [&](std::vector<Batch>& batches, int pass=0, bool prepass=false){
         bool grid=&batches!=&rockBatches, ocean=&batches==&oceanBatches;
         float sensitivity=grid ? params.getf(ocean?"ocean.lod":"terrain.detail",1) : 1;
         if(ocean) sensitivity*=waveScale;
@@ -2522,7 +2525,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                     next=b.reduced[level-1];
                     n=b.reducedSize[level-1];
                 }
-                if(!pass){
+                if(!pass && !prepass){
                     detailStats.gridTriangles+=n/3;
                     detailStats.fullTriangles+=b.count/3;
                     ++detailStats.lod[level];
@@ -2663,6 +2666,16 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetMain, 0, nullptr);
         if(!skyOnly){
             VkDeviceSize off=0;
+            const auto drawWater=[&](bool cover){
+                vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,cover?pipeOceanCover:pipeOcean);
+                vkCmdBindVertexBuffers(cmd,0,1,&oceanVB.handle,&off);
+                vkCmdBindIndexBuffer(cmd,oceanIB.handle,0,VK_INDEX_TYPE_UINT32);
+                drawVisible(oceanBatches,0,cover);
+            };
+            // Early depth rejection below opaque water. Use identical
+            // projection, indexing and displacement in the colour pass.
+            if(pipeOceanCover && params.get("render.waterPrepass",1)>0.5 && params.get("debug.view",0)==0)
+                drawWater(true);
             // terrain
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTerrain);
             vkCmdBindVertexBuffers(cmd, 0, 1, &terrainVB.handle, &off);
@@ -2676,11 +2689,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             drawClasts(cmd);
             // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
             if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, false, pipeFoliage, dsetMain);
-            // ocean
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeOcean);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &oceanVB.handle, &off);
-            vkCmdBindIndexBuffer(cmd, oceanIB.handle, 0, VK_INDEX_TYPE_UINT32);
-            drawVisible(oceanBatches);
+            drawWater(false);
         }
         // Transparent particles need the background in the colour buffer.
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSky);
