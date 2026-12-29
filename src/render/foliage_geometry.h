@@ -109,19 +109,25 @@ struct OrganMesh {
     }
 
     void broadLeaf() {
-        // The petiole and blade have a continuous midrib. Stagger the folded
-        // edges, position of maximum width, and the natural taper per leaf.
-        std::array<Knot,8> rows;
-        float curl=0.09f+random()*0.26f, skew=(random()-0.5f)*0.16f;
-        float torsion=(random()-0.5f)*0.94f;
-        float shoulder=0.53f+0.22f*random();
-        for(int k=0;k<8;++k) {
-            float t=k/7.0f;
-            float w=k==0?0.055f:(k==7?0:std::pow(std::sin(PI*((t-0.085f)/0.915f)),shoulder));
-            float half=0.49f*widthM*w*(0.88f+0.22f*t);
-            V3 axis{skew*std::sin(PI*t),t,0.05f*std::sin(PI*t)-curl*t*t};
-            V3 right{std::cos(t*torsion),0,std::sin(t*torsion)};
-            rows[k]={axis*lengthM,right*half,t};
+        // Concentrate knots at the petiole, shoulder and tip. Vary twist
+        // and centre offset along the blade to break up mirrored margins.
+        constexpr std::array<float,9> steps{0,0.076f,0.17f,0.31f,0.48f,0.66f,0.81f,0.92f,1};
+        std::array<Knot,steps.size()> rows;
+        float curl=0.10f+random()*0.23f, skew=(random()-0.5f)*0.13f;
+        float twist=(random()-0.5f)*1.13f, shoulder=0.53f+0.19f*random();
+        float phase=TAU*random(), bias=(random()-0.5f)*0.11f;
+        for(size_t k=0;k<steps.size();++k) {
+            float t=steps[k], s=std::sin(PI*t);
+            float shape=k<2 ? 0.036f : (k+1==steps.size() ? 0 :
+                std::pow(std::sin(PI*(t-0.076f)/0.924f),shoulder));
+            float half=0.493f*widthM*shape*(1.08f-0.15f*t);
+            float wave=phase+11.2f*t;
+            V3 axis{skew*s,t,0.038f*s-curl*t*t+0.010f*s*std::sin(wave)};
+            float angle=twist*t+0.12f*std::sin(wave)*s;
+            V3 right{std::cos(angle),0,std::sin(angle)};
+            float offset=s*(bias+0.035f*std::cos(wave));
+            float span=1+0.043f*(random()-0.5f)*s;
+            rows[k]={axis*lengthM+right*(offset*half),right*(half*span),t};
         }
         strip(rows,1,0.37f,0.43f,0.96f);
     }
@@ -254,11 +260,13 @@ struct OrganMesh {
                 V3 ray=a*std::cos(phi)+b*std::sin(phi);
                 V3 side=cross(ray,tilt);
                 V3 tip=centre+ray*radius+tilt*((0.22f+0.10f*random())*radius);
-                strip(std::array<Knot,3>{{
-                    {centre+ray*(radius*0.12f),side*(0.10f*radius),0},
-                    {centre+ray*(radius*0.70f)+tilt*(0.08f*radius),side*(0.38f*radius),0.65f},
-                    {tip,side*(0.21f*radius),1}
-                }},5,0.42f,0.76f);
+                float span=radius*(0.37f+0.066f*random());
+                strip(std::array<Knot,4>{{
+                    {centre+ray*(radius*0.10f),side*(0.34f*span),0},
+                    {centre+ray*(radius*0.59f)+tilt*(0.06f*radius),side*span,0.54f},
+                    {mix(tip,centre,0.12f),side*(0.79f*span),0.87f},
+                    {tip,{},1}
+                }},5,0.54f,0.76f);
             }
         }
     }

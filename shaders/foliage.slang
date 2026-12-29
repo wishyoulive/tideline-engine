@@ -49,6 +49,7 @@ float3 qrotF(float4 q, float3 v) {
 VSOut foliage_vs_main(VSIn i) {
     VSOut o;
     uint link = 0;
+    float radius = 0;
     int ni = (int)(i.extra.z < 0.0 ? i.ids.x : i.extra.x);
     FoliageNode nd = fNodes[ni];
     if (i.extra.z < 0.0) {
@@ -56,7 +57,7 @@ VSOut foliage_vs_main(VSIn i) {
         // flag only on stems, not on articulated joints or loose timber.
         float collar = (i.tube.x < 0.0 && nd.posScale.w>0.0) ? 1.0 - i.pos.y : 0.0;
         float base = abs(i.tube.x);
-        float radius = lerp(base, i.tube.y, i.pos.y) * (1.0 + 0.35*collar);
+        radius = lerp(base, i.tube.y, i.pos.y) * (1.0 + 0.35*collar);
         i.pos *= float3(radius, i.tube.z, radius);
         i.pos.y -= collar * max(0.11, 0.80*base);
         i.uv.y = i.pos.y;
@@ -120,9 +121,9 @@ VSOut foliage_vs_main(VSIn i) {
     if (u.p6.z > 0.5 && u.p5.x < 0.5) o.pos.z = -1.0;
     o.wp = wp;
     o.nrm = normal;
-    // The signed half-width and its absolute value are interpolated
-    // separately so a broad leaf's midrib stays centred through each taper.
-    o.uv = float3(i.uv,abs(i.uv.x));
+    // Interpolate the half-width separately to keep the midrib centred
+    // through a taper. Shared tubes carry their own physical radius.
+    o.uv = float3(i.uv, tissue == 1.0 ? abs(i.uv.x) : radius);
     o.extra = i.extra.xyz;
     o.ao = i.extra.w;
     return o;
@@ -175,7 +176,7 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
             m.through = 0;
         } else {
             wet = saturate(ps.a.z);
-            m = makeBark(uv,footprint,ps.b.w,node,wet);
+            m = makeBark(uv,footprint,ps.b.w,node,wet,i.uv.z);
         }
         if (ps.b.x < 0.0) {
             float pulse = 0.76 + 0.17*sin(13.0*u.p1.x+wp.x*19.0)+0.07*sin(23.0*u.p1.x+wp.z*14.0);
@@ -227,7 +228,15 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
         float specular = FresnelSchlick(saturate(dot(H,V)),f0)*ggxSpec(nf,L,V,m.roughness);
         col += sun*ndl*specular;
     }
-    col += front*fresnel*(0.20+0.26*wet) + emitted;
+    if (tissue==1.0) {
+        // Approximate the broad specular lobe by the fraction of sky
+        // around the reflected direction. The waxy top scatters less.
+        float reflectedY = reflect(-V,nf).y;
+        float lobe = smoothstep(-m.roughness,m.roughness,reflectedY);
+        float3 reflected = lerp(bounce,diffuse,lobe);
+        col += reflected*fresnel*(lower ? 0.41 : 0.62)*(0.33+0.67*ao);
+    } else col += front*fresnel*(0.20+0.26*wet);
+    col += emitted;
     if (u.camFwd.w < 0.5 && u.p6.w > 0.5) {
         col = applyUnderwaterFog(col, u.camPosTime.xyz, wp, sunRad, sky);
     } else {
