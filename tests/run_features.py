@@ -17,6 +17,7 @@ CASES = {
     "targets": ["tests/target_budget.cpp"],
     "detail": ["tests/detail.cpp"],
     "plant_detail": ["tests/plant_detail.cpp", *PLANTS],
+    "canopy_topology": ["tests/canopy_topology.cpp", *PLANTS],
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],
     "column": ["tests/material_column.cpp"],
     "fracture": ["tests/fracture.cpp", *WORLD],

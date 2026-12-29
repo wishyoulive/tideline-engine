@@ -126,7 +126,10 @@ void tagNodeCells(Plant& p, uint32_t node, uint32_t first, uint32_t count){
     if(node < p.nodes.size()){ p.nodes[node].firstCell = first; p.nodes[node].cellCount = count; }
 }
 void tagLeafCells(Plant& p, uint32_t leaf, uint32_t first, uint32_t count){
-    if(leaf < p.leaves.size()){ p.leaves[leaf].firstCell = first; p.leaves[leaf].cellCount = count; }
+    auto& blade=p.leaves[leaf];
+    blade.firstCell=first;
+    blade.cellCount=count;
+    tagNodeCells(p,blade.node,first,count);
 }
 
 void addStemTissueCells(Plant& p, uint32_t node, double length, double r0, double r1, double woodFrac){
@@ -269,8 +272,8 @@ int countShape(const Plant& p, LeafShape shape){
 struct GrowthState {
     int stage = 0;
     int stemCursor = 0;
+    int baseStem = -1;
     std::vector<int> branchTips;
-    std::vector<int> branchParents;
 };
 
 double cellCarbonCost(Species sp, NodeKind kind, double length, double radius){
@@ -331,10 +334,6 @@ void buildPalmStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int fro
         }
         return;
     }
-    if(gs.stage == 2){
-        // handled above: fronds count check moves to stage 3 when full; note stage 2 branch
-        // falls through to here only when fronds >= frondTarget (sets stage = 3 and returns).
-    }
     if(gs.stage == 3){
         int nuts = countShape(p, LeafShape::CoconutCluster);
         if(nuts < 2){
@@ -381,7 +380,6 @@ void buildPineStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int bra
                                      qFromYTo(dir), 0.04);
                     addStemTissueCells(p, (uint32_t)bn, bl, br, br * 0.45, 0.80);
                     gs.branchTips.push_back(bn);
-                    gs.branchParents.push_back(n);
                     // needle clusters along outer half
                     int clusters = 3 + (int)(rng.unit() * 3.0);
                     for(int c = 0; c < clusters; ++c){
@@ -413,7 +411,7 @@ void buildPineStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int bra
     if(gs.stage == 3){
         int cones = countShape(p, LeafShape::PineCone);
         if(cones < 3){
-            int node = gs.stemCursor;
+            int node = gs.branchTips.empty() ? gs.stemCursor : gs.branchTips.back();
             for(int tries = 0; tries < 24; ++tries){
                 int cand = (int)(rng.unit() * (double)p.nodes.size()) % (int)p.nodes.size();
                 if(p.nodes[cand].kind == NodeKind::Branch){ node = cand; break; }
@@ -432,14 +430,12 @@ void buildShrubStep(Plant& p, GrowthState& gs, Rng& rng, int stemCount, int leaf
         addRootBase(p, rng, 3 + (int)(rng.unit() * 2.0), 0.28, 0.55, 0.022);
         int n0 = addNode(p, -1, NodeKind::Stem, 0.30, 0.060, 0.050, V3d{0,0,0}, qFromYTo(V3d{rng.range(-0.2,0.2), 1.0, rng.range(-0.2,0.2)}), 0.03);
         addStemTissueCells(p, (uint32_t)n0, 0.30, 0.060, 0.050, 0.58);
-        gs.stage = 1; gs.stemCursor = n0;
+        gs.stage = 1; gs.baseStem = gs.stemCursor = n0;
         return;
     }
     if(gs.stage == 1){
         if((int)gs.branchTips.size() < stemCount){
-            int baseNode = 0;
-            // find first stem
-            for(size_t i=0;i<p.nodes.size();++i) if(p.nodes[i].kind==NodeKind::Stem){ baseNode=(int)i; break; }
+            const int baseNode = gs.baseStem;
             int bi = (int)gs.branchTips.size();
             double az = 6.2831853 * bi / (double)std::max(1, stemCount - 1) + rng.range(-0.3, 0.3);
             double tilt = rng.range(0.35, 0.80);
@@ -489,14 +485,12 @@ void buildShrubStep(Plant& p, GrowthState& gs, Rng& rng, int stemCount, int leaf
     }
     if(gs.stage == 3){
         int leaves = (int)p.leaves.size();
-        bool canExtendTip = false;
-        for(size_t i=0;i<p.nodes.size();++i) if(p.nodes[i].kind==NodeKind::Branch) canExtendTip = true;
-        if(leaves < leafTarget && canExtendTip){
-            // find branch tip with most leaves/fewest leaves; add outer twigs with leaves
+        if(leaves < leafTarget && !gs.branchTips.empty()){
+            // Keep the seeded draws, with a real tip as fallback in a dense crown.
             int idx = (int)(rng.unit() * (double)p.nodes.size()) % (int)p.nodes.size();
             for(int tries = 0; tries < 8 && p.nodes[idx].kind != NodeKind::Branch; ++tries)
                 idx = (int)(rng.unit() * (double)p.nodes.size()) % (int)p.nodes.size();
-            int n = idx;
+            int n = p.nodes[idx].kind==NodeKind::Branch ? idx : gs.branchTips[idx%gs.branchTips.size()];
             // small twig
             double az = rng.range(0, 6.2831853);
             double tilt = rng.range(0.55, 1.2);
@@ -517,10 +511,13 @@ void buildShrubStep(Plant& p, GrowthState& gs, Rng& rng, int stemCount, int leaf
         int flowers = countShape(p, LeafShape::FlowerCluster);
         int flowerTarget = 12 + (int)(rng.unit() * 8.0);
         if(flowers < flowerTarget){
-            int node = 0;
+            int node = gs.baseStem;
             for(int tries = 0; tries < 40; ++tries){
                 int cand = (int)(rng.unit() * (double)p.nodes.size()) % (int)p.nodes.size();
-                if(p.nodes[cand].kind == NodeKind::Branch || p.nodes[cand].kind == NodeKind::Stem){ node = cand; break; }
+                if(p.nodes[cand].kind == NodeKind::Branch || p.nodes[cand].kind == NodeKind::Stem){
+                    if(cand>=2) node=cand;
+                    break;
+                }
             }
             int idx = addLeaf(p, node, LeafShape::FlowerCluster, rng.range(0.075, 0.13), rng.range(0.07, 0.12), 0.0015,
                               rng.range(0.45, 1.25), rng.range(0.0, 6.2831853), rng.range(0.45, 0.98), rng,
@@ -541,12 +538,15 @@ void buildGrassStep(Plant& p, GrowthState& gs, Rng& rng, int bladeTarget){
         return;
     }
     int blades = countShape(p, LeafShape::GrassBlade);
+    // Choose tillers independently of leaf generation. Changing the number
+    // of culms must preserve the organ sequence used by saved harvests.
+    Rng shoot(p.seed*0x85ebca6bU+uint32_t(p.leaves.size())*0x9e3779b9U);
     if(gs.stage >= 2){
         int heads = countShape(p, LeafShape::SeedHead);
         int headTarget = 3 + (int)(rng.unit() * 3.0);
         if(heads < headTarget){
             int baseNode = gs.stemCursor;
-            if(!gs.branchTips.empty()) baseNode = gs.branchTips[(int)(rng.unit() * gs.branchTips.size()) % (int)gs.branchTips.size()];
+            if(!gs.branchTips.empty()) baseNode = gs.branchTips[heads%gs.branchTips.size()];
             int idx = addLeaf(p, baseNode, LeafShape::SeedHead, rng.range(0.42, 0.68), 0.030, 0.0012,
                               rng.range(0.12, 0.42), rng.range(0.0, 6.2831853), 0.55, rng, 0.010);
             p.leaves[(size_t)idx].chlorophyll = 0.20;
@@ -557,19 +557,20 @@ void buildGrassStep(Plant& p, GrowthState& gs, Rng& rng, int bladeTarget){
     }
     if(blades < bladeTarget){
         int baseNode = gs.stemCursor;
-        // occasional tiller shoot
-        if(blades > 0 && blades % 6 == 0 && p.nodes.size() < 8){
-            double az = rng.range(0, 6.2831853);
-            double tilt = rng.range(0.18, 0.42);
+        // Limit tillers, not total nodes (the first six blades and their
+        // roots already occupy more than eight nodes).
+        if(blades > 0 && blades % 6 == 0 && gs.branchTips.size() < 7){
+            double az = gs.branchTips.size()*2.39996323+shoot.range(-0.3,0.3);
+            double tilt = shoot.range(0.40, 0.92);
             V3d dir{std::sin(tilt)*std::cos(az), std::cos(tilt), std::sin(tilt)*std::sin(az)};
-            int tn = addNode(p, baseNode, NodeKind::Stem, rng.range(0.03, 0.06), 0.009, 0.007,
-                             V3d{0, p.nodes[baseNode].length, 0}, qFromYTo(dir), 0.002);
-            addStemTissueCells(p, (uint32_t)tn, 0.05, 0.009, 0.007, 0.32);
+            const double length=shoot.range(0.045,0.095);
+            int tn = addNode(p, baseNode, NodeKind::Stem, length, 0.009, 0.007,
+                             V3d{0,0.012,0}, qFromYTo(dir), 0.002);
+            addStemTissueCells(p, (uint32_t)tn, length, 0.009, 0.007, 0.32);
             gs.branchTips.push_back(tn);
         }
         int attachNode = baseNode;
-        if(!gs.branchTips.empty() && (rng.unit() < 0.45))
-            attachNode = gs.branchTips[(int)(rng.unit() * gs.branchTips.size()) % (int)gs.branchTips.size()];
+        if(!gs.branchTips.empty()) attachNode=gs.branchTips.back();
         double yaw = blades * 2.39996323 + rng.range(-0.4, 0.4);
         double pitch = rng.range(0.18, 0.85);
         double len = rng.range(0.46, 1.12) * (0.86 + 0.22 * rng.unit());
@@ -736,12 +737,31 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
             c.targetVolume = std::max(c.targetVolume, c.volume);
         }
     }
-    // Drop the two temporary seed nodes created in ensureInitialCells; architecture nodes are
-    // already complete (cells from seed are re-hosted on the first architectural node).
+    // Transfer embryonic tissue to the first permanent shoot and root.
+    // Each cell belongs to exactly one contiguous range after the seed
+    // nodes are removed. In particular, the shoot meristem stays on a stem.
     if(p.nodes.size() > 4){
+        const uint32_t count=p.nodes[2].firstCell;
+        for(uint32_t embryonic=0;embryonic<2;++embryonic){
+            auto parent=std::find_if(p.nodes.begin()+2,p.nodes.end(),[&](const auto& n){
+                return n.kind==p.nodes[embryonic].kind;
+            });
+            if(parent==p.nodes.end()) return false;
+            const auto& seed=p.nodes[embryonic];
+            for(uint32_t i=0;i<seed.cellCount;++i){
+                const auto& from=p.cells[seed.firstCell+i];
+                auto& into=p.cells[parent->firstCell+i];
+                into.volume+=from.volume;
+                into.targetVolume+=from.targetVolume;
+                into.divisions+=from.divisions;
+            }
+        }
+        p.cells.erase(p.cells.begin(),p.cells.begin()+count);
+        for(auto& n:p.nodes) if(n.firstCell>=count) n.firstCell-=count;
+        for(auto& leaf:p.leaves) leaf.firstCell-=count;
         for(auto& n : p.nodes){ if(n.parent >= 2) n.parent -= 2; else if(n.parent >= 0) n.parent = -1; }
-        for(auto& lf : p.leaves){ lf.node = lf.node >= 2 ? lf.node - 2 : 0; }
-        for(auto& c : p.cells){ c.node = c.node >= 2 ? c.node - 2 : 0; }
+        for(auto& lf : p.leaves) lf.node-=2;
+        for(auto& c : p.cells) c.node-=2;
         p.nodes.erase(p.nodes.begin(), p.nodes.begin() + 2);
     }
     // final leaf expansion to requested geometric area / thickness; initialize tissue water & chlorophyll
