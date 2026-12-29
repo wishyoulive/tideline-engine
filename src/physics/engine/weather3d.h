@@ -21,7 +21,9 @@
 //   * Moist thermodynamics: Buck/Alduchov-Eskridge saturation vapour pressure
 //     over water & ice, Newton saturation adjustment conserving moist enthalpy
 //     and total water (liquid and ice branches).
-//   * Bulk cloud microphysics: Kessler (1969) autoconversion/accretion, rain
+//   * Bulk cloud microphysics: Kessler (1969) autoconversion/accretion or
+//     advected liquid drop number with Khairoutdinov-Kogan autoconversion,
+//     gamma spectra for cloud optics and mass-weighted droplet fallout, rain
 //     evaporation from a Marshall-Palmer (1948) drop-size distribution with
 //     Maxwell diffusion + Pruppacher-Klett ventilation and Atlas-Ulbrich
 //     (1977) terminal velocity, monodisperse snow sublimation, freezing/melting
@@ -48,6 +50,7 @@
 // ============================================================================
 #include <cmath>
 #include <vector>
+#include <span>
 #include <cstddef>
 
 namespace tl::phys::w3d {
@@ -204,6 +207,12 @@ struct WeatherConfig {
     std::vector<double> externalLwNet;      // nx*ny W/m^2 (down - up)
     double time = 0.0;
 
+    // Concentration of newly activated cloud drops and representative ice
+    // crystal population [m^-3]. The liquid number evolves if spectrumRain
+    // is enabled. The default retains user-configured Kessler rates.
+    double cloudNumberM3 = 1.0e8, iceNumberM3 = 1.0e5;
+    bool spectrumRain = false;
+
     // WeatherModel3D normalizes invalid entries in its constructor (nx,ny >= 1,
     // nz >= 2, non-positive/non-finite dx,dy,dz replaced by defaults) and stores
     // the effective values in config() so sizes and strides always agree.
@@ -212,6 +221,19 @@ struct WeatherConfig {
 };
 
 // ------------------------------------------------------------- diagnostics
+struct CloudOptics {
+    double liquidPathKgM2=0, icePathKgM2=0, rainPathKgM2=0, snowPathKgM2=0;
+    // M3/M2 across the whole column. Absent phases have radius zero.
+    double liquidRadiusM=0, iceRadiusM=0, rainRadiusM=0;
+    double opticalDepth=0, precipOpticalDepth=0; // visible, vertical
+    double cloudBaseM=0, cloudTopM=0, cloudFraction=0; // altitude and area fraction
+};
+
+struct SurfaceExchange {
+    // Integrated into the air. enthalpyJ already includes Lv0*vapourKg.
+    double vapourKg=0, sensibleJ=0, enthalpyJ=0;
+};
+
 struct SurfaceFluxDiagnostic {
     double dragCd = 0.0, heatCh = 0.0, moistCe = 0.0;
     double moninObukhovZeta = 0.0;
@@ -289,6 +311,15 @@ public:
     double velocityWAtCell(int i, int j, int k) const;
     double columnWaterKgM2(int i, int j) const;       // vapour+condensate+precip integrated
     double cloudOpticalDepthSW(int i, int j, int band) const;
+    CloudOptics cloudOptics(int i, int j) const;
+    CloudOptics meanCloudOptics() const;
+    // Apply a signed, integrated external exchange to the first fluid cell.
+    // The caller debits only the returned amounts from its surface stores.
+    SurfaceExchange addSurfaceExchange(int i, int j, double vapourKg, double sensibleJ);
+    // Restart on an equivalent grid and physical configuration. Failure
+    // leaves the current solution, diagnostics and boundary state unchanged.
+    std::vector<double> snapshot() const;
+    bool restore(std::span<const double> state);
 
     // ------------------------------------------------ initialization
     // Fills theta/thetaRef & moisture with reference state at given RH [0..1]
@@ -341,6 +372,7 @@ public:
     // -------------------------------------------------------------- state
     std::vector<double> u, v, w;
     std::vector<double> theta, qv, qc, qi, qr, qs, tke;
+    std::vector<double> cloudDrops; // drops / kg dry air, empty without spectrumRain
     std::vector<double> phi;          // pressure potential [m^2/s^2] (p'/rho0)
     std::vector<double> km, kh, ke;   // eddy viscosity / diffusivity [m^2/s]
 
@@ -428,9 +460,18 @@ private:
     double sampleW(const std::vector<double>& ww, int i, int j, int k) const;
     double sampleCell(const std::vector<double>& s, int i, int j, int k) const;
 
+    // Moments of cloudy and precipitating layers. Projected areas are
+    // stored as twice geometric area per horizontal area (Qext=2).
+    struct LayerOptics {
+        double liquid, ice, rain, snow;
+    };
+    LayerOptics layerOptics(int c) const;
+    CloudOptics summarizeOptics(int first, int end) const;
+    std::vector<double> stateHeader() const;
+
     // radiation helpers
-    void swTwoStreamColumn(int i, int j);
-    void lwTwoStreamColumn(int i, int j);
+    void swTwoStreamColumn(int i, int j, std::span<const LayerOptics> optical);
+    void lwTwoStreamColumn(int i, int j, std::span<const LayerOptics> optical);
     void planckBandFractions(double T, double frac[3]) const;
 };
 

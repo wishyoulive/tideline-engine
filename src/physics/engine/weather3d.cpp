@@ -4,6 +4,40 @@
 
 namespace tl::phys::w3d {
 
+namespace {
+constexpr double cloudShape = 10.0, iceShape = 5.0; // gamma shape, not the exponent
+constexpr double nucleusMass = 4.0*kPi*WaterDensity/3.0*1e-18; // 1 um volume radius
+constexpr double rainN0 = 8e6; // Marshall-Palmer intercept [m^-4]
+constexpr double swCloudScale[5] = {1.05,1.0,0.97,0.94,0.90};
+
+// The zeroth moment is carried per kg dry air, just like the cloud mass.
+// A newly cloudy cell activates the specified aerosol population up to the
+// number supportable by its mass. Evaporation shrinks the drops down to
+// the nucleus scale before returning the last particles to the reservoir.
+inline double activeDrops(double liquid, double count, double rho, double target) {
+    if (!(liquid>0)) return 0;
+    return std::min(liquid/nucleusMass,count>0 ? count : target/rho);
+}
+
+// Gamma radius distribution n(r) proportional to r^(nu-1) exp(-r/b).
+// M3/M2 = b*(nu+2), M3/M0 = b^3*nu*(nu+1)*(nu+2).
+inline double radiusM(double mass, double number, double density, double nu) {
+    if (!(mass>0) || !(number>0)) return 0;
+    return std::cbrt((3*mass/(4*kPi*density*number))*
+                     ((nu+2)*(nu+2)/(nu*(nu+1))));
+}
+inline double inverseRainSlope(double rainKgM3) {
+    return std::sqrt(std::sqrt(rainKgM3/(kPi*WaterDensity*rainN0)));
+}
+inline double depthOf(double path, double density, double re) {
+    return re>0 ? 1.5*path/(density*re) : 0;
+}
+inline double radiusOf(double path, double density, double depth) {
+    return depth>0 ? 1.5*path/(density*depth) : 0;
+}
+} // namespace
+
+
 // ============================================================================
 // 1. Moist thermodynamics
 // ============================================================================
@@ -101,6 +135,9 @@ double saturationAdjust(double& T, double& qv, double& qcond, double qtotal, dou
         qcond_new = qtotal - qv;
         if (qcond_new < 0.0) { qv = qtotal; qcond_new = 0.0; }
     }
+    // Close the discrete enthalpy budget even in the presence of a
+    // residual from the finite saturation solve.
+    T=(H-L0c*qv)/Cpd;
     double dcond = qcond_new - qcond;
     qcond = qcond_new;
     return dcond;
@@ -169,6 +206,8 @@ WeatherModel3D::WeatherModel3D(const WeatherConfig& cfg)
     if (!(cfg_.dy > 0.0) || !std::isfinite(cfg_.dy)) cfg_.dy = 1000.0;
     if (!(cfg_.dz > 0.0) || !std::isfinite(cfg_.dz)) cfg_.dz = 350.0;
     if (!std::isfinite(cfg_.zBottom)) cfg_.zBottom = 0.0;
+    if (!(cfg_.cloudNumberM3>=1e6 && cfg_.cloudNumberM3<=1e10)) cfg_.cloudNumberM3=1e8;
+    if (!(cfg_.iceNumberM3>=1 && cfg_.iceNumberM3<=1e10)) cfg_.iceNumberM3=1e5;
     nx_ = cfg_.nx; ny_ = cfg_.ny; nz_ = cfg_.nz;
     dx_ = cfg_.dx; dy_ = cfg_.dy; dz_ = cfg_.dz; z0_ = cfg_.zBottom;
     x0_ = 0.0;
@@ -185,6 +224,7 @@ WeatherModel3D::WeatherModel3D(const WeatherConfig& cfg)
     u.assign(nu, 0.0); v.assign(nv, 0.0); w.assign(nw, 0.0);
     theta.assign(ncell, 0.0); qv.assign(ncell, 0.0); qc.assign(ncell, 0.0);
     qi.assign(ncell, 0.0); qr.assign(ncell, 0.0); qs.assign(ncell, 0.0);
+    if(cfg_.spectrumRain) cloudDrops.assign(ncell,0.0);
     tke.assign(ncell, cfg_.tkeBackground);
     phi.assign(ncell, 0.0);
     km.assign(ncell, 0.0); kh.assign(ncell, 0.0); ke.assign(ncell, 0.0);
@@ -414,6 +454,123 @@ void WeatherModel3D::setTerrainHeight(const std::vector<double>& h) {
         enforceMasks();
     }
 }
+SurfaceExchange WeatherModel3D::addSurfaceExchange(int i,int j,double vapourKg,double sensibleJ) {
+    if(!inDomainX(i) || !inDomainY(j) || !std::isfinite(vapourKg) ||
+       !std::isfinite(sensibleJ) || (vapourKg==0 && sensibleJ==0)) return {};
+    i=(i%nx_+nx_)%nx_;
+    j=(j%ny_+ny_)%ny_;
+    int k=kbot[colidx(i,j)];
+    if(k>=nz_) return {};
+    int c=cidx(i,j,k);
+    double mass=rho0Cell[c]*dx_*dy_*dz_;
+    if(!(mass>0) || !std::isfinite(mass)) return {};
+    vapourKg=std::max(vapourKg,-qv[c]*mass);
+    double vapour=std::max(0.,qv[c]+vapourKg/mass);
+    double T=tempAt(i,j,k)+sensibleJ/(Cpd*mass);
+    if(vapour>0.25 || !(T>=150 && T<=380)) return {};
+    bool frozen=cfg_.microphysics==MicrophysicsScheme::Full && T<T0C && qc[c]<=1e-12;
+    double& field=frozen?qi[c]:qc[c];
+    double condensate=field;
+    if(cfg_.microphysics!=MicrophysicsScheme::None && vapour>satMixingRatio(T,presRef[k],frozen))
+        saturationAdjust(T,vapour,condensate,vapour+field,presRef[k],frozen);
+    if(!(T>=150 && T<=380) || !std::isfinite(vapour+condensate) ||
+       !std::isfinite(sensibleJ+Lv0*vapourKg)) return {};
+    theta[c]=thetaFromTemp(T,presRef[k]);
+    qv[c]=vapour;
+    field=condensate;
+    if(cfg_.spectrumRain)
+        cloudDrops[c]=activeDrops(qc[c],cloudDrops[c],rho0Cell[c],cfg_.cloudNumberM3);
+    buoy[c]=computeBuoyancy(i,j,k);
+    return {vapourKg,sensibleJ,sensibleJ+Lv0*vapourKg};
+}
+
+std::vector<double> WeatherModel3D::stateHeader() const {
+    const auto& c=cfg_;
+    return {1.,double(nx_),double(ny_),double(nz_),dx_,dy_,dz_,z0_,
+            double(c.pressureMode),double(c.periodicX),double(c.periodicY),
+            c.coriolisF,c.coriolisBeta,c.gravity,c.theta0,c.stratificationN,c.rho0,
+            c.ref.surfacePressure,c.ref.surfaceTemp,double(c.turbulence),c.smagorinskyCs,
+            c.tkeBackground,double(c.microphysics),double(c.enableSedimentation),
+            c.autoThreshold,c.autoRate,c.accretionRate,c.iceAutoThreshold,c.iceAutoRate,
+            c.cloudNumberM3,c.iceNumberM3,double(c.spectrumRain),
+            double(c.radiation),c.solarConstant,c.cosSolarZenith,c.co2ppm,
+            double(c.surfaceFluxes),double(c.prognosticSkinTemp),c.skinHeatCapacity,
+            c.z0mLand,c.z0hLand,c.z0mOcean,c.z0hOcean};
+}
+
+namespace {
+// Fixed order and lengths from an already-constructed model. Data in the
+// snapshot never determines an allocation size. Keep the projection warm
+// start and lagged tendencies so the next step reproduces uninterrupted runs.
+template<class Model,class Visitor>
+void visitWeatherFields(Model& m,Visitor visit) {
+    auto field=[&](auto& v,double lo,double hi) { for(auto& x:v) visit(x,lo,hi); };
+    for(auto* v:{&m.u,&m.v,&m.w}) field(*v,-5000,5000);
+    field(m.theta,1,1e5);
+    for(auto* v:{&m.qv,&m.qc,&m.qi,&m.qr,&m.qs}) field(*v,0,1);
+    field(m.cloudDrops,0,1e13);
+    field(m.tke,0,1e8);
+    field(m.phi,-1e12,1e12);
+    for(auto* v:{&m.km,&m.kh,&m.ke}) field(*v,0,1e10);
+    field(m.buoy,-1e6,1e6);
+    field(m.terrain,-1e6,1e6);
+    field(m.surfaceT,100,1000);
+    field(m.surfaceAlbedo,0,1);
+    field(m.surfaceType,0,1);
+    for(auto* v:{&m.surfacePrecip,&m.surfacePrecipIce}) field(*v,0,1e10);
+    for(auto* v:{&m.surfaceSWAbs,&m.surfaceLWNet,&m.swHeating,&m.lwHeating,&m.radHeating,
+                 &m.swDownSurfCol,&m.lwDownSurfCol,&m.swUpToaCol,&m.olrCol,
+                 &m.sensHeatCol,&m.latHeatCol}) field(*v,-1e12,1e12);
+    for(auto* d:{&m.radiationIncomingSw,&m.radiationOutgoingSw,&m.radiationOlr,
+                 &m.radiationLwDownSurfMean,&m.radiationSwDownSurfMean,
+                 &m.lastMaxCfl,&m.lastSteps,&m.lastProjectionIters,
+                 &m.lastProjectionResidual}) visit(*d,0,1e13);
+    visit(m.simTime,-1e13,1e13);
+}
+} // namespace
+
+std::vector<double> WeatherModel3D::snapshot() const {
+    auto state=stateHeader();
+    state.reserve(state.size()+21*cfg_.cells()+17*cfg_.cols()+12);
+    visitWeatherFields(*this,[&](double x,double,double){ state.push_back(x); });
+    return state;
+}
+
+bool WeatherModel3D::restore(std::span<const double> state) {
+    auto header=stateHeader();
+    if(state.size()<header.size() || !std::equal(header.begin(),header.end(),state.begin()))
+        return false;
+    WeatherModel3D next=*this;
+    size_t cursor=header.size();
+    bool good=true;
+    visitWeatherFields(next,[&](auto& x,double lo,double hi){
+        if(!good || cursor>=state.size()){ good=false; return; }
+        double v=state[cursor++];
+        if(!(v>=lo && v<=hi)){ good=false; return; }
+        x=v;
+        if(double(x)!=v) good=false;
+    });
+    if(!good || cursor!=state.size() || std::trunc(next.lastSteps)!=next.lastSteps ||
+       std::trunc(next.lastProjectionIters)!=next.lastProjectionIters) return false;
+    next.recomputeKbot();
+    for(size_t col=0;col<cfg_.cols();++col)
+        if(next.surfacePrecipIce[col]>next.surfacePrecip[col]) return false;
+    for(int k=0;k<nz_;++k){
+        double pi=exnerFunction(presRef[k]);
+        for(int j=0;j<ny_;++j) for(int i=0;i<nx_;++i) {
+            int c=cidx(i,j,k);
+            double T=next.theta[c]*pi;
+            if(T<100 || T>420) return false;
+        }
+    }
+    // Reject velocity outside a solid boundary or inconsistent periodic faces.
+    auto uu=next.u, vv=next.v, ww=next.w;
+    next.enforceMasks();
+    if(uu!=next.u || vv!=next.v || ww!=next.w) return false;
+    *this=std::move(next);
+    return true;
+}
+
 void WeatherModel3D::setSurfaceTemperature(double T) {
     std::fill(surfaceT.begin(), surfaceT.end(), T);
 }
@@ -508,6 +665,7 @@ void WeatherModel3D::initializeReferenceState(double relativeHumidity, bool setM
     std::fill(phi.begin(), phi.end(), 0.0);
     std::fill(surfacePrecip.begin(), surfacePrecip.end(), 0.0);
     std::fill(surfacePrecipIce.begin(), surfacePrecipIce.end(), 0.0);
+    std::fill(cloudDrops.begin(),cloudDrops.end(),0.0);
     enforceMasks();
     updateBuoyancy();
 }
@@ -1189,6 +1347,11 @@ void WeatherModel3D::computeScalarTendency(const std::vector<double>& uu, const 
                                            const std::vector<double>& khField, bool conserveMass,
                                            std::vector<double>& ds) const {
     (void)conserveMass;
+    // An absent phase has exactly zero face flux and zero diffusion.
+    if (std::all_of(s.begin(),s.end(),[](double q){return q==0;})) {
+        ds.assign(s.size(),0.0);
+        return;
+    }
     computeAdvectionOnly(uu, vv, ww, s, ds);
     applyDiffusionTendencyScalar(s, khField, ds);
 }
@@ -1371,19 +1534,31 @@ static int mgSolveFlat(const std::vector<double>& cx, const std::vector<double>&
     }
     const size_t n = (size_t)nx * ny * nz;
     std::vector<double> b(n, 0.0);
-    double sumb = 0.0;
-    for (size_t c = 0; c < n; ++c) { b[c] = -rhs[c]; sumb += b[c]; }
-    double mean = sumb / (double)n;
-    for (size_t c = 0; c < n; ++c) { b[c] -= mean; x[c] -= mean; }
+    double sumb = 0.0, sumx=0.0;
+    for (size_t c = 0; c < n; ++c) { b[c] = -rhs[c]; sumb += b[c]; sumx+=x[c]; }
+    double mean = sumb / (double)n, gauge=sumx/double(n);
+    for (size_t c = 0; c < n; ++c) { b[c] -= mean; x[c] -= gauge; }
     auto dot = [&](const std::vector<double>& a, const std::vector<double>& bb) {
         double s = 0; for (size_t c = 0; c < n; ++c) s += a[c] * bb[c]; return s;
     };
     double bnorm = std::sqrt(dot(b, b));
-    if (bnorm < 1e-24) { relResidual = 0.0; return 0; }
+    if (bnorm < 1e-24) {
+        std::fill(x.begin(),x.end(),0.0);
+        relResidual = 0.0;
+        return 0;
+    }
     std::vector<double> Ax, r(n), z(n), p(n), Ap(n);
     mgApply(levels[0], x, Ax, periodicX, periodicY);
     for (size_t c = 0; c < n; ++c) r[c] = b[c] - Ax[c];
     { double s = 0; for (double v : r) s += v; s /= (double)n; for (double& v : r) v -= s; }
+    // After applying surface fluxes the new divergence can be orders
+    // of magnitude smaller than the pre-transport pressure correction.
+    // Starting with that correction destroys the tiny RHS by cancellation.
+    // Choose the better residual without relaxing the solver tolerance.
+    if(dot(r,r)>bnorm*bnorm) {
+        std::fill(x.begin(),x.end(),0.0);
+        r=b;
+    }
     auto precondition = [&](const std::vector<double>& rr, std::vector<double>& zz) {
         zz.assign(n, 0.0);
         mgVcycle(levels, 0, zz, rr, periodicX, periodicY);
@@ -1557,6 +1732,10 @@ void WeatherModel3D::solvePoisson(std::vector<double>& x, const std::vector<doub
     applyB(x, Ax);
     for (size_t c = 0; c < ncell; ++c) r[c] = b[c] - Ax[c];
     subtractMean(r);
+    if(dot(r,r)>bnorm*bnorm) {
+        std::fill(x.begin(),x.end(),0.0);
+        r=b;
+    }
     auto precond = [&](const std::vector<double>& rr, std::vector<double>& zz) {
         for (size_t c = 0; c < ncell; ++c) zz[c] = (diag[c] > 1e-30) ? rr[c] / diag[c] : 0.0;
         subtractMean(zz);
@@ -1619,6 +1798,7 @@ void WeatherModel3D::project(std::vector<double>& uu, std::vector<double>& vv, s
                 if (!wFaceFluid(i, j, k)) ww[widx(i, j, k)] = 0.0;
 
     std::vector<double> rhs(ncell, 0.0);
+    bool columnFlow=std::all_of(kbot.begin(),kbot.end(),[&](int kb){ return kb==kbot[0]; });
     for (int k = 0; k < nz_; ++k) {
         for (int j = 0; j < ny_; ++j) {
             for (int i = 0; i < nx_; ++i) {
@@ -1637,10 +1817,25 @@ void WeatherModel3D::project(std::vector<double>& uu, std::vector<double>& vv, s
                 double wb = (k - 1 >= 0 && isFluid(i, j, k - 1)) ? ww[widx(i, j, k)] : 0.0;
                 double rhoT = (k + 1 < nz_) ? 0.5 * (rho0Ref[k] + rho0Ref[k + 1]) : 0.0;
                 double rhoB = (k - 1 >= 0) ? 0.5 * (rho0Ref[k] + rho0Ref[k - 1]) : 0.0;
+                columnFlow = columnFlow && ue==uw && vn==vs && wb==ww[widx(0,0,k)];
                 double div = rhoH * ((ue - uw) / dx_ + (vn - vs) / dy_) + (rhoT * wt - rhoB * wb) / dz_;
                 rhs[c] = div / dt;
             }
         }
+    }
+    // A uniform marine layer often has only a vertical pressure
+    // correction. With impermeable top and bottom and no horizontal
+    // divergence, rho*w must vanish on every face. Integrate the exact
+    // gradient directly. Any horizontal variation takes the full solver.
+    if(columnFlow){
+        double pressure=0;
+        for(int k=0;k<nz_;++k) {
+            pressure+=ww[widx(0,0,k)]*dz_/dt;
+            std::fill_n(phi.begin()+cidx(0,0,k),nx_*ny_,pressure);
+        }
+        std::fill(ww.begin(),ww.end(),0.);
+        lastProjectionIters=lastProjectionResidual=0;
+        return;
     }
     // enforce compatibility (zero mean over fluid cells)
     {
@@ -1718,7 +1913,7 @@ void WeatherModel3D::project(std::vector<double>& uu, std::vector<double>& vv, s
 // 11. Time integration (Heun RK2 + projection, operator-split physics)
 // ============================================================================
 void WeatherModel3D::step(double dt) {
-    if (dt <= 0.0) return;
+    if (!(dt>0) || !std::isfinite(dt)) return;
     const size_t ncell = cfg_.cells();
     // Ensure the initial velocity field is solenoidal (handles user-supplied initial
     // data and the small divergence introduced by terrain surface drag).
@@ -1734,6 +1929,12 @@ void WeatherModel3D::step(double dt) {
     computeMomentumTendency(u, v, w, theta, qv, qc, qi, qr, qs, km, kh, tke, du, dv, dw, dtke);
     std::vector<double> dtke1 = dtke;
     std::vector<double> dsTh, dsQv, dsQc, dsQi, dsQr, dsQs, dsTke;
+    std::vector<double> dsDrop, drop1;
+    if(cfg_.spectrumRain) {
+        for(size_t c=0;c<ncell;++c)
+            cloudDrops[c]=activeDrops(qc[c],cloudDrops[c],rho0Cell[c],cfg_.cloudNumberM3);
+        computeScalarTendency(u,v,w,cloudDrops,kh,true,dsDrop);
+    }
     computeScalarTendency(u, v, w, theta, kh, true, dsTh);
     computeScalarTendency(u, v, w, qv, kh, true, dsQv);
     computeScalarTendency(u, v, w, qc, kh, true, dsQc);
@@ -1760,6 +1961,7 @@ void WeatherModel3D::step(double dt) {
                 }
         return out;
     };
+    if(cfg_.spectrumRain) drop1=advanceScalar(cloudDrops,dsDrop,dt,true);
     std::vector<double> th1 = advanceScalar(th0, dsTh, dt, false);
     std::vector<double> qv1 = advanceScalar(qv0, dsQv, dt, true);
     std::vector<double> qc1 = advanceScalar(qc0, dsQc, dt, true);
@@ -1779,6 +1981,7 @@ void WeatherModel3D::step(double dt) {
     // ---- stage 2 tendencies from state 1 (K fields lagged, standard explicit LES splitting) ----
     computeMomentumTendency(u1, v1, w1, th1, qv1, qc1, qi1, qr1, qs1, km, kh, tke1, du, dv, dw, dtke, false);
     dtke = dtke1;
+    if(cfg_.spectrumRain) computeScalarTendency(u1,v1,w1,drop1,kh,true,dsDrop);
     computeScalarTendency(u1, v1, w1, th1, kh, true, dsTh);
     computeScalarTendency(u1, v1, w1, qv1, kh, true, dsQv);
     computeScalarTendency(u1, v1, w1, qc1, kh, true, dsQc);
@@ -1817,6 +2020,8 @@ void WeatherModel3D::step(double dt) {
                 int c = cidx(i, j, k);
                 if (!isFluid(i, j, k)) continue;
                 theta[c] = 0.5 * (th0[c] + th2[c]);
+                if(cfg_.spectrumRain)
+                    cloudDrops[c]=0.5*(cloudDrops[c]+std::max(0.,drop1[c]+dt*dsDrop[c]));
                 qv[c] = std::max(0.0, 0.5 * (qv0[c] + qv2[c]));
                 qc[c] = std::max(0.0, 0.5 * (qc0[c] + qc2[c]));
                 qi[c] = std::max(0.0, 0.5 * (qi0[c] + qi2[c]));
@@ -1851,7 +2056,6 @@ void WeatherModel3D::step(double dt) {
     updateBuoyancy();
     lastMaxCfl = maxCfl() * dt;
     lastSteps += 1.0;
-    (void)ncell;
 }
 
 // ============================================================================
@@ -2072,25 +2276,26 @@ double WeatherModel3D::totalMassKg() const { return dryMassKg() + totalWaterKgIn
 // 14. Bulk cloud microphysics (Kessler warm rain + simple bulk ice)
 // ============================================================================
 double WeatherModel3D::rainFallSpeedMps(double rhoAir, double qr) const {
-    if (qr <= 1e-12 || rhoAir <= 0.0) return 0.0;
-    // Marshall-Palmer (1948): N(D) = N0 exp(-lambda D), N0 = 8e6 m^-4
-    // lambda = (pi rho_w N0 / (rho qr))^(1/4)
-    double lam = std::pow(kPi * WaterDensity * 8.0e6 / (rhoAir * qr), 0.25);
-    // mass-weighted fall speed: int v(D) m(D) N(D) dD / int m(D) N(D) dD
-    // with x = lambda D -> sum_i w_i (x_i^3 / 6) v_t(x_i/lambda)
-    // Atlas & Ulbrich (1977) raindrop terminal velocity fit.
-    double vsum = 0.0;
-    for (int i = 0; i < kLagN; ++i) {
-        double D = lagX_[i] / lam;
-        double Dmm = std::clamp(D * 1000.0, 0.05, 8.0);
-        double vt = std::max(0.1, 9.65 - 10.3 * std::exp(-0.6 * Dmm));
-        vsum += lagW_[i] * (lagX_[i] * lagX_[i] * lagX_[i] / 6.0) * vt;
-    }
-    return std::max(vsum, 0.0);
+    if (!(qr>1e-12 && rhoAir>0)) return 0.0;
+    // Mass weighting N0 exp(-lambda D) gives a gamma density of shape 4.
+    // Integrate the exponential velocity fit analytically, including its
+    // lower speed floor (0.1 m/s) and 8 mm upper fit limit.
+    const double slopeLength=inverseRainSlope(rhoAir*qr);
+    if(!(slopeLength>0) || !std::isfinite(slopeLength)) return 0.0;
+    const double lam=1.0/slopeLength;
+    auto tail=[](double x){
+        return x>100 ? 0.0 : std::exp(-x)*(1+x*(1+x*(0.5+x/6)));
+    };
+    const double lo=std::log(10.3/9.55)/600;
+    constexpr double hi=0.008;
+    const double ratio=lam/(lam+600);
+    const double v=0.1+9.55*tail(lo*lam)-10.3*std::exp(-600*hi)*tail(hi*lam)
+             -10.3*(ratio*ratio)*(ratio*ratio)*(tail(lo*(lam+600))-tail(hi*(lam+600)));
+    return std::clamp(v,0.1,9.65);
 }
 
 void WeatherModel3D::stepMicrophysics(double dt) {
-    if (cfg_.microphysics == MicrophysicsScheme::None || dt <= 0.0) return;
+    if (cfg_.microphysics == MicrophysicsScheme::None || !(dt>0.0) || !std::isfinite(dt)) return;
     const bool warm = (cfg_.microphysics == MicrophysicsScheme::WarmRain ||
                        cfg_.microphysics == MicrophysicsScheme::Full);
     const bool ice = (cfg_.microphysics == MicrophysicsScheme::Full);
@@ -2100,21 +2305,21 @@ void WeatherModel3D::stepMicrophysics(double dt) {
     //   dm/dt = 2 pi D Dv rho (qv - qs) f_v,  f_v = 0.78 + 0.308 Sc^(1/3) Re^(1/2)
     auto rainRate = [&](double rho, double T, double p, double qrNow, double qvNow) -> double {
         if (qrNow < 1e-12) return 0.0;
-        double lam = std::pow(kPi * WaterDensity * 8.0e6 / (rho * qrNow), 0.25);
+        double scale = inverseRainSlope(rho*qrNow);
         double Dv = 2.26e-5 * std::pow(T / 273.15, 1.81) * (101325.0 / std::max(p, 1000.0));
         double nu = 1.5e-5 * std::pow(T / 293.15, 1.7);
         double Sc = nu / Dv;
         double dq = qvNow - satMixingRatio(T, p, false);
         double sum = 0.0;
         for (int ii = 0; ii < kLagN; ++ii) {
-            double D = lagX_[ii] / lam;
+            double D = lagX_[ii] * scale;
             double Dmm = std::clamp(D * 1000.0, 0.05, 8.0);
             double vt = std::max(0.1, 9.65 - 10.3 * std::exp(-0.6 * Dmm));
             double Re = D * vt / nu;
             double fv = 0.78 + 0.308 * std::cbrt(Sc) * std::sqrt(std::max(Re, 0.0));
             sum += lagW_[ii] * lagX_[ii] * fv;
         }
-        return (2.0 * kPi * 8.0e6 * Dv * dq / (lam * lam)) * sum;
+        return (2.0*kPi*rainN0*Dv*dq*scale*scale)*sum;
     };
     // Monodisperse snow sublimation/deposition rate dq_s/dt [1/s] * q_s
     // (r_s = 0.5 mm, rho_i = 917 kg/m^3, v_t = 1.2 m/s).
@@ -2141,32 +2346,64 @@ void WeatherModel3D::stepMicrophysics(double dt) {
                 double T = theta[c] * Pi;
                 double qv_ = qv[c], qc_ = qc[c], qi_ = qi[c], qr_ = qr[c], qs_ = qs[c];
 
-                // ---- phase thresholds (simple bulk ice scheme) ----
+                // Phase changes stop when the available sensible energy
+                // has been spent. A large snow load can survive a warm layer.
                 if (T > T0C) {
-                    if (qi_ > 0.0) { double m = qi_; qi_ = 0.0; qc_ += m; T -= Lf0 * m / Cpd; }
-                    if (qs_ > 0.0) { double m = qs_; qs_ = 0.0; qr_ += m; T -= Lf0 * m / Cpd; }
-                } else {
-                    // homogeneous freezing of cloud liquid at -40 C; rain freezes to snow at -5 C
-                    if (T < 233.15 && qc_ > 0.0) { double m = qc_; qc_ = 0.0; qi_ += m; T += Lf0 * m / Cpd; }
-                    if (T < 268.15 && qr_ > 0.0) { double m = qr_; qr_ = 0.0; qs_ += m; T += Lf0 * m / Cpd; }
+                    double melt = std::min((T-T0C)*Cpd/Lf0,qi_+qs_);
+                    double cloud=std::min(qi_,melt);
+                    qi_-=cloud; qc_+=cloud;
+                    qs_-=melt-cloud; qr_+=melt-cloud;
+                    T-=Lf0*melt/Cpd;
+                } else if (ice) {
+                    if (T<233.15 && qc_>0) {
+                        double freeze=std::min(qc_,(T0C-T)*Cpd/Lf0);
+                        qc_-=freeze; qi_+=freeze; T+=Lf0*freeze/Cpd;
+                    }
+                    if (T<268.15 && qr_>0) {
+                        double freeze=std::min(qr_,(T0C-T)*Cpd/Lf0);
+                        qr_-=freeze; qs_+=freeze; T+=Lf0*freeze/Cpd;
+                    }
                 }
 
-                // ---- saturation adjustment (conserves total water and moist enthalpy) ----
-                bool liquidBranch = (T >= T0C) || (qc_ > 1e-12);
-                if (liquidBranch) {
-                    saturationAdjust(T, qv_, qc_, qv_ + qc_, p, false);
-                } else {
-                    saturationAdjust(T, qv_, qi_, qv_ + qi_, p, true);
-                }
+                // WarmRain contains no ice or snow reservoirs to receive
+                // newly condensed water. Full permits supercooled liquid.
+                if (cfg_.microphysics==MicrophysicsScheme::WarmRain || T>=T0C || qc_>1e-12)
+                    saturationAdjust(T,qv_,qc_,qv_+qc_,p,false);
+                else
+                    saturationAdjust(T,qv_,qi_,qv_+qi_,p,true);
 
+                double drops=0;
+                if(cfg_.spectrumRain) {
+                    drops=activeDrops(qc_,cloudDrops[c],rho,cfg_.cloudNumberM3);
+                    double newLiquid=std::max(0.0,qc_-qc[c]);
+                    if(newLiquid>0 && drops<cfg_.cloudNumberM3/rho)
+                        drops=std::min(cfg_.cloudNumberM3/rho,drops+newLiquid/nucleusMass);
+                    cloudDrops[c]=drops;
+                }
                 if (warm) {
-                    // ---- Kessler (1969) autoconversion and accretion ----
-                    double autoq = cfg_.autoRate * std::max(0.0, qc_ - cfg_.autoThreshold) * dt;
-                    autoq = std::min(autoq, qc_);
-                    qc_ -= autoq; qr_ += autoq;
-                    double acc = cfg_.accretionRate * qc_ * qr_ * dt;
-                    acc = std::min(acc, qc_);
-                    qc_ -= acc; qr_ += acc;
+                    if(qc_>0) {
+                        const double before=qc_;
+                        if (cfg_.spectrumRain) {
+                            // Khairoutdinov-Kogan (2000) autoconversion.
+                            // Integrate dq/dt=-A q^2.47 with N fixed over
+                            // this reaction. q in kg/kg, N in cm^-3.
+                            double n=std::clamp(rho*drops*1e-6,1.,1e4);
+                            double loss=1350*std::pow(before,1.47)*std::pow(n,-1.79);
+                            qc_*=std::pow(1+1.47*dt*loss,-1/1.47);
+                        } else {
+                            double f=-std::expm1(-std::max(0.,cfg_.autoRate)*dt);
+                            qc_-=std::min(before,f*std::max(0.,before-cfg_.autoThreshold));
+                        }
+                        // Exact Kessler accretion for fixed qc+qr. This
+                        // cannot transfer more than the available liquid.
+                        double total=before+qr_, seed=qr_+(before-qc_);
+                        if(seed>0 && qc_>0) {
+                            double b=std::exp(-std::max(0.,cfg_.accretionRate)*total*dt);
+                            qc_=std::min(qc_,total*(qc_*b)/(seed+qc_*b));
+                        }
+                        qr_+=before-qc_;
+                        if(cfg_.spectrumRain) cloudDrops[c]=drops*(qc_/before);
+                    }
                     // ---- rain evaporation limited by saturation deficit & energy feedback ----
                     if (qr_ > 1e-10) {
                         double qsw = satMixingRatio(T, p, false);
@@ -2181,7 +2418,8 @@ void WeatherModel3D::stepMicrophysics(double dt) {
                 }
                 if (ice) {
                     // ice -> snow autoconversion
-                    double autoi = cfg_.iceAutoRate * std::max(0.0, qi_ - cfg_.iceAutoThreshold) * dt;
+                    double autoi = -std::expm1(-std::max(0.0,cfg_.iceAutoRate)*dt) *
+                                    std::max(0.0,qi_-cfg_.iceAutoThreshold);
                     autoi = std::min(autoi, qi_);
                     qi_ -= autoi; qs_ += autoi;
                     // snow sublimation / deposition
@@ -2209,82 +2447,61 @@ void WeatherModel3D::stepMicrophysics(double dt) {
 }
 
 void WeatherModel3D::stepSedimentation(double dt) {
-    if (dt <= 0.0) return;
-    const bool ice = (cfg_.microphysics == MicrophysicsScheme::Full);
-    // Accumulate precipitation flux into surfacePrecip (kg/m^2); flux-form upwind
-    // with subcycling for CFL stability.
-    std::vector<double> vfallR(cfg_.cells(), 0.0);
-    double maxV = 0.0;
-    for (int k = 0; k < nz_; ++k)
-        for (int j = 0; j < ny_; ++j)
-            for (int i = 0; i < nx_; ++i) {
-                if (!isFluid(i, j, k)) continue;
-                int c = cidx(i, j, k);
-                double v = rainFallSpeedMps(rho0Cell[c], qr[c]);
-                vfallR[c] = v;
-                maxV = std::max(maxV, v);
-            }
-    if (ice) maxV = std::max(maxV, 1.2);
-    int nsub = 1;
-    if (maxV > 0.0) nsub = std::max(1, (int)std::ceil(dt * maxV / dz_ / 0.8));
-    nsub = std::min(nsub, 200);
-    double dts = dt / (double)nsub;
-
-    auto advectSpecies = [&](std::vector<double>& qfield, int species) {
-        // species: 0 = rain (vfallR), 1 = snow (1.2 m/s), 2 = cloud ice (0.2 m/s)
-        std::vector<double> qtmp = qfield;
-        for (int sub = 0; sub < nsub; ++sub) {
-            for (int j = 0; j < ny_; ++j) {
-                for (int i = 0; i < nx_; ++i) {
-                    int kb = kbot[colidx(i, j)];
-                    if (kb >= nz_) continue;
-                    // downward fluxes at interfaces: F(k) = flux from cell k into cell k-1
-                    double Fbelow = 0.0;
-                    // loop from bottom upward: compute outflux of lowest cell to surface
-                    {
-                        int c = cidx(i, j, kb);
-                        double vt = species == 0 ? vfallR[c] : (species == 1 ? 1.2 : 0.2);
-                        double qv0 = std::max(qtmp[c], 0.0);
-                        double Flux = vt * rho0Cell[c] * qv0;
-                        // flux out to surface
-                        surfacePrecip[colidx(i, j)] += Flux * dts;
-                        if (species != 0) surfacePrecipIce[colidx(i, j)] += Flux * dts;
-                        // influx from cell above (computed next)
-                        double Ftop = 0.0;
-                        if (kb + 1 < nz_ && isFluid(i, j, kb + 1)) {
-                            int ca = cidx(i, j, kb + 1);
-                            double vta = species == 0 ? vfallR[ca] : (species == 1 ? 1.2 : 0.2);
-                            Ftop = vta * rho0Cell[ca] * std::max(qtmp[ca], 0.0);
-                        }
-                        qtmp[c] = std::max(0.0, qtmp[c] + dts * (Ftop - Flux) / (rho0Cell[c] * dz_));
-                        Fbelow = Flux;
-                    }
-                    for (int k = kb + 1; k < nz_; ++k) {
-                        int c = cidx(i, j, k);
-                        double vt = species == 0 ? vfallR[c] : (species == 1 ? 1.2 : 0.2);
-                        double Flux = vt * rho0Cell[c] * std::max(qtmp[c], 0.0);
-                        double Ftop = 0.0;
-                        if (k + 1 < nz_ && isFluid(i, j, k + 1)) {
-                            int ca = cidx(i, j, k + 1);
-                            double vta = species == 0 ? vfallR[ca] : (species == 1 ? 1.2 : 0.2);
-                            Ftop = vta * rho0Cell[ca] * std::max(qtmp[ca], 0.0);
-                        }
-                        qtmp[c] = std::max(0.0, qtmp[c] + dts * (Ftop - Flux) / (rho0Cell[c] * dz_));
-                        (void)Fbelow;
-                    }
-                }
+    if (!(dt>0) || !std::isfinite(dt)) return;
+    const bool ice = cfg_.microphysics==MicrophysicsScheme::Full;
+    const bool cloud = cfg_.spectrumRain;
+    // Work on each column independently. New precipitation in a formerly
+    // clear level must get a fall speed on the next subcycle. Use the
+    // analytic upper bound, then limit transfers to the donor inventory
+    // even for requested intervals far beyond the 200-substep safety cap.
+    for (int j=0;j<ny_;++j) for(int i=0;i<nx_;++i) {
+        const int col=colidx(i,j), kb=kbot[col];
+        double vmax=0;
+        for(int k=kb;k<nz_;++k) {
+            const int c=cidx(i,j,k);
+            if(qr[c]>0) vmax=9.65;
+            if(ice && qs[c]>0) vmax=std::max(vmax,1.2);
+            if(ice && qi[c]>0) vmax=std::max(vmax,0.2);
+            if(cloud && qc[c]>0) {
+                vmax=std::max(vmax,0.25);
+                cloudDrops[c]=activeDrops(qc[c],cloudDrops[c],rho0Cell[c],cfg_.cloudNumberM3);
             }
         }
-        for (int k = 0; k < nz_; ++k)
-            for (int j = 0; j < ny_; ++j)
-                for (int i = 0; i < nx_; ++i)
-                    if (isFluid(i, j, k)) qfield[cidx(i, j, k)] = qtmp[cidx(i, j, k)];
-    };
-
-    advectSpecies(qr, 0);
-    if (ice) {
-        advectSpecies(qs, 1);
-        advectSpecies(qi, 2);
+        if(vmax==0) continue;
+        int steps=int(std::clamp(std::ceil(dt*vmax/(0.8*dz_)),1.,200.));
+        double ratio=(dt/steps)/dz_;
+        for(int sub=0;sub<steps;++sub) {
+            double rainIn=0,snowIn=0,iceIn=0,cloudIn=0,countIn=0;
+            for(int k=nz_-1;k>=kb;--k){
+                int c=cidx(i,j,k);
+                const double rho=rho0Cell[c];
+                // incoming and outgoing are per horizontal area.
+                auto transfer=[&](double& field,double& incoming,double speed){
+                    if(field==0 && incoming==0) return;
+                    double sent=field*std::min(1.,speed*ratio);
+                    field=(field-sent)+incoming/(rho*dz_);
+                    incoming=sent*(rho*dz_);
+                };
+                transfer(qr[c],rainIn,rainFallSpeedMps(rho,qr[c]));
+                if(ice){
+                    transfer(qs[c],snowIn,1.2);
+                    transfer(qi[c],iceIn,0.2);
+                }
+                if(cloud && (qc[c]>0 || cloudIn>0)) {
+                    // Stokes settling integrated over the two gamma moments.
+                    // M5/M3 weights by mass, M2/M0 weights by number.
+                    double re=radiusM(qc[c],cloudDrops[c],WaterDensity,cloudShape);
+                    double b=re/(cloudShape+2);
+                    double coeff=2*std::max(0.,cfg_.gravity)*std::max(0.,WaterDensity-rho)*b*b/(9*1.81e-5);
+                    double vMass=std::min(0.25,coeff*(cloudShape+3)*(cloudShape+4));
+                    double vNum=std::min(0.25,coeff*cloudShape*(cloudShape+1));
+                    transfer(qc[c],cloudIn,vMass);
+                    transfer(cloudDrops[c],countIn,vNum);
+                }
+            }
+            surfacePrecip[col]+=rainIn+cloudIn+snowIn+iceIn;
+            surfacePrecipIce[col]+=snowIn+iceIn;
+        }
     }
 }
 
@@ -2379,7 +2596,7 @@ SurfaceFluxDiagnostic WeatherModel3D::surfaceFluxColumn(int i, int j) const {
 }
 
 void WeatherModel3D::applySurfaceFluxes(double dt) {
-    if (dt <= 0.0) return;
+    if (!(dt>0) || !std::isfinite(dt)) return;
     // Finite-volume surface coupling.  The surface fluxes are sources for the
     // lowest fluid cell layer of thickness dz_ (not the Monin-Obukhov reference
     // height z1 = zc[kb] - terrain, which is only the similarity-level height).
@@ -2550,6 +2767,35 @@ static ScaledRT deltaScale(double tau, double omega, double g) {
     return s;
 }
 
+// Direct-beam sources must also pass through the cloud. Place the
+// scattering source at the centre of an optically thin sublayer. Sum all
+// diffuse reflections between its two halves, then double the sublayer
+// thickness, attenuating the incident beam on the second copy each time.
+struct SolarLayer { double R,T,up,down,direct; };
+static SolarLayer solarLayer(ScaledRT s,double mu) {
+    int halves=0;
+    while(s.tau>0.02*mu && halves<32) { s.tau*=0.5; ++halves; }
+    auto half=twoStreamLayerScaled(0.5*s.tau,s.omega,s.g);
+    double d=std::exp(-s.tau/mu);
+    double scatter=s.omega*(-std::expm1(-s.tau/mu));
+    double back=scatter*0.5*(1-s.g), front=scatter-back;
+    double t=half.T/std::max(1.e-14,1-half.R*half.R);
+    double T=t*half.T, R=half.R*(1+T);
+    double up=t*(back+half.R*front);
+    double down=t*(front+half.R*back);
+    for(int i=0;i<halves;++i) {
+        t=T/std::max(1.e-14,1-R*R);
+        const double su=up+t*(R*down+up*d);
+        const double sd=down*d+t*(down+R*up*d);
+        T*=t;
+        R*=1+T;
+        up=su;
+        down=sd;
+        d*=d;
+    }
+    return {R,T,up,down,d};
+}
+
 // Gauss-Legendre nodes/weights for Planck band integration (n=16)
 static void gaussLegendre16(double x[16], double w[16]) {
     const int n = 16;
@@ -2576,15 +2822,19 @@ static double planckCumulative(double x) {
     // F(x) = (15/pi^4) int_0^x t^3/(e^t - 1) dt
     if (x <= 1e-8) return (15.0 / std::pow(kPi, 4)) * (x * x * x * x / 3.0);
     if (x > 60.0) return 1.0;
-    double gx[16], gw[16];
-    gaussLegendre16(gx, gw);
+    // The nodes depend only on the quadrature order.
+    struct Quadrature {
+        double x[16],w[16];
+        Quadrature(){gaussLegendre16(x,w);}
+    };
+    static const Quadrature q;
     double half = 0.5 * x, mid = half;
     double sum = 0.0;
     for (int i = 0; i < 16; ++i) {
-        double t = mid + half * gx[i];
+        double t = mid + half * q.x[i];
         double et = std::exp(t);
         double f = (et > 1.0 + 1e-12) ? (t * t * t / (et - 1.0)) : (t * t);
-        sum += gw[i] * f;
+        sum += q.w[i] * f;
     }
     sum *= half;
     return std::clamp((15.0 / std::pow(kPi, 4)) * sum, 0.0, 1.0);
@@ -2621,23 +2871,92 @@ static const LwBandDef kLwBands[3] = {
     {12.0, 1e6,  1.10, 0.12, 0.0}, // >12 um: H2O rotational + CO2 15 um
 };
 
-double WeatherModel3D::cloudOpticalDepthSW(int i, int j, int band) const {
-    int ii = wrapI(i), jj = wrapJ(j);
-    int kb = kbot[colidx(ii, jj)];
-    double tau = 0.0;
-    for (int k = kb; k < nz_; ++k) {
-        int c = cidx(ii, jj, k);
-        double rho = rho0Cell[c];
-        double lwp = rho * qc[c] * dz_;
-        double iwp = rho * qi[c] * dz_;
-        tau += 3.0 * lwp / (2.0 * WaterDensity * 1e-5) + 3.0 * iwp / (2.0 * IceDensity * 2.5e-5);
+WeatherModel3D::LayerOptics WeatherModel3D::layerOptics(int c) const {
+    LayerOptics o{};
+    const double rho=rho0Cell[c];
+    if(qc[c]>0) {
+        const double count=activeDrops(qc[c],cfg_.spectrumRain?cloudDrops[c]:0,
+                                       rho,cfg_.cloudNumberM3);
+        const double re=radiusM(qc[c],count,WaterDensity,cloudShape);
+        o.liquid=depthOf(rho*qc[c]*dz_,WaterDensity,re);
     }
-    // grey extinction across SW bands with weak NIR wavelength dependence
-    static const double bandScale[5] = {1.05, 1.00, 0.97, 0.94, 0.90};
-    return tau * bandScale[std::clamp(band, 0, 4)];
+    if(qi[c]>0) {
+        const double re=radiusM(rho*qi[c],cfg_.iceNumberM3,IceDensity,iceShape);
+        o.ice=depthOf(rho*qi[c]*dz_,IceDensity,std::max(2e-6,re));
+    }
+    if(qr[c]>0) {
+        // M3(D)/(2 M2(D)) of the same Marshall-Palmer diameter distribution
+        // used for evaporation and terminal speed.
+        o.rain=depthOf(rho*qr[c]*dz_,WaterDensity,1.5*inverseRainSlope(rho*qr[c]));
+    }
+    if(qs[c]>0) o.snow=depthOf(rho*qs[c]*dz_,IceDensity,5e-4);
+    return o;
 }
 
-void WeatherModel3D::swTwoStreamColumn(int i, int j) {
+CloudOptics WeatherModel3D::summarizeOptics(int first,int end) const {
+    CloudOptics result{};
+    if(end<=first) return result;
+    double liquid=0, ice=0, rain=0, snow=0;
+    for(int col=first;col<end;++col) {
+        int lower=nz_, upper=-1;
+        for(int k=kbot[col];k<nz_;++k) {
+            const int c=k*(nx_*ny_)+col;
+            const double mass=rho0Cell[c]*dz_;
+            result.liquidPathKgM2+=qc[c]*mass;
+            result.icePathKgM2+=qi[c]*mass;
+            result.rainPathKgM2+=qr[c]*mass;
+            result.snowPathKgM2+=qs[c]*mass;
+            auto o=layerOptics(c);
+            liquid+=o.liquid;
+            ice+=o.ice;
+            rain+=o.rain;
+            snow+=o.snow;
+            if(o.liquid+o.ice>=0.01) {
+                lower=std::min(lower,k);
+                upper=k;
+            }
+        }
+        if(upper>=lower) {
+            result.cloudBaseM+=std::max(terrain[col],zf[lower]);
+            result.cloudTopM+=zf[upper+1];
+            result.cloudFraction+=1;
+        }
+    }
+    if(result.cloudFraction>0){
+        result.cloudBaseM/=result.cloudFraction;
+        result.cloudTopM/=result.cloudFraction;
+    }
+    result.liquidRadiusM=radiusOf(result.liquidPathKgM2,WaterDensity,liquid);
+    result.iceRadiusM=radiusOf(result.icePathKgM2,IceDensity,ice);
+    result.rainRadiusM=radiusOf(result.rainPathKgM2,WaterDensity,rain);
+    const double inv=1.0/(end-first);
+    result.cloudFraction*=inv;
+    result.opticalDepth=(liquid+ice)*inv;
+    result.precipOpticalDepth=(rain+snow)*inv;
+    result.liquidPathKgM2*=inv;
+    result.icePathKgM2*=inv;
+    result.rainPathKgM2*=inv;
+    result.snowPathKgM2*=inv;
+    return result;
+}
+
+CloudOptics WeatherModel3D::cloudOptics(int i,int j) const {
+    if(!inDomainX(i) || !inDomainY(j)) return {};
+    i=(i%nx_+nx_)%nx_;
+    j=(j%ny_+ny_)%ny_;
+    int col=colidx(i,j);
+    return summarizeOptics(col,col+1);
+}
+
+CloudOptics WeatherModel3D::meanCloudOptics() const {
+    return summarizeOptics(0,nx_*ny_);
+}
+
+double WeatherModel3D::cloudOpticalDepthSW(int i, int j, int band) const {
+    return cloudOptics(i,j).opticalDepth*swCloudScale[std::clamp(band,0,4)];
+}
+
+void WeatherModel3D::swTwoStreamColumn(int i, int j, std::span<const LayerOptics> optical) {
     int ii = wrapI(i), jj = wrapJ(j);
     int col = colidx(ii, jj);
     int kb = kbot[col];
@@ -2667,10 +2986,8 @@ void WeatherModel3D::swTwoStreamColumn(int i, int j) {
             double qo3 = ozoneMassMixingRatio(zc[k]);
             double tauAbsGas = (bd.kO3 * qo3 + bd.kH2O * qv[c] + bd.kCO2 * qco2) * rho * dz_;
             double tauRay = bd.tauRay * rho * cfg_.gravity * dz_ / pSurf;
-            double lwp = rho * qc[c] * dz_;
-            double iwp = rho * qi[c] * dz_;
-            double tauClL = 3.0 * lwp / (2.0 * WaterDensity * 1e-5);
-            double tauClI = 3.0 * iwp / (2.0 * IceDensity * 2.5e-5);
+            double tauClL=(optical[k].liquid+optical[k].rain)*swCloudScale[b];
+            double tauClI=(optical[k].ice+optical[k].snow)*swCloudScale[b];
             double tauCl = tauClL + tauClI;
             double wCl = (tauClL * 0.999 + tauClI * 0.995) / std::max(tauCl, 1e-30);
             double gCl = (tauClL * 0.85 + tauClI * 0.80) / std::max(tauCl, 1e-30);
@@ -2679,17 +2996,12 @@ void WeatherModel3D::swTwoStreamColumn(int i, int j) {
             double omega = (tauExt > 1e-30) ? std::clamp(tauSca / tauExt, 0.0, 0.999999) : 0.0;
             double gEff = (tauSca > 1e-30) ? (gCl * wCl * tauCl) / tauSca : 0.0;
             ScaledRT sc = deltaScale(tauExt, omega, gEff);
-            LayerRT rt = twoStreamLayerScaled(sc.tau, sc.omega, sc.g);
-            Rk[k] = rt.R; Tk[k] = rt.T;
-            double Tdir = std::exp(-sc.tau / mu0);
-            double removed = 1.0 - Tdir;
-            double scat = sc.omega * removed * Fd;
-            double fup = 0.5 * (1.0 - sc.g);
-            Su[k] = fup * scat;
-            Sd[k] = (1.0 - fup) * scat;
-            FdTop[k + 1] = Fd;
-            FdBot[k] = Fd * Tdir;
-            Fd *= Tdir;
+            SolarLayer rt=solarLayer(sc,mu0);
+            Rk[k]=rt.R; Tk[k]=rt.T;
+            Su[k]=rt.up*Fd; Sd[k]=rt.down*Fd;
+            FdTop[k+1]=Fd;
+            Fd*=rt.direct;
+            FdBot[k]=Fd;
         }
         // bottom BC at interface kb (surface reflection)
         A[kb] = As;
@@ -2725,7 +3037,7 @@ void WeatherModel3D::swTwoStreamColumn(int i, int j) {
     surfaceSWAbs[col] = surfAbs;
 }
 
-void WeatherModel3D::lwTwoStreamColumn(int i, int j) {
+void WeatherModel3D::lwTwoStreamColumn(int i, int j, std::span<const LayerOptics> optical) {
     int ii = wrapI(i), jj = wrapJ(j);
     int col = colidx(ii, jj);
     int kb = kbot[col];
@@ -2738,19 +3050,25 @@ void WeatherModel3D::lwTwoStreamColumn(int i, int j) {
     std::vector<double> Tk(nz_ + 1), Su(nz_ + 1), Sd(nz_ + 1);
     std::vector<double> Uarr(nz_ + 1), Darr(nz_ + 1);
 
+    // Reuse each Planck integration across the three bands.
+    struct Emission { double band[3]; };
+    std::vector<Emission> emission(nz_+1);
+    for(int k=kb;k<=nz_;++k) {
+        double T=k==nz_ ? surfaceT[col] : tempAt(ii,jj,k);
+        planckBandFractions(T,emission[k].band);
+        for(double& band:emission[k].band) band*=StefanBoltzmann*T*T*T*T;
+    }
     for (int b = 0; b < 3; ++b) {
         const LwBandDef& bd = kLwBands[b];
         for (int k = kb; k < nz_; ++k) {
             int c = cidx(ii, jj, k);
             double rho = rho0Cell[c];
-            double T = theta[c] * exnerFunction(presRef[k]);
-            double fr[3];
-            planckBandFractions(T, fr);
-            double Bband = fr[b] * StefanBoltzmann * T * T * T * T;
+            double Bband=emission[k].band[b];
             double qo3 = ozoneMassMixingRatio(zc[k]);
-            double lwp = rho * qc[c] * dz_;
-            double iwp = rho * qi[c] * dz_;
-            double tauCl = 3.0 * lwp / (2.0 * WaterDensity * 1e-5) + 3.0 * iwp / (2.0 * IceDensity * 2.5e-5);
+            // Opaque geometric absorption cross section in the thermal
+            // bands is half the extinction area including diffraction.
+            const auto& o=optical[k];
+            double tauCl=0.5*(o.liquid+o.ice+o.rain+o.snow);
             double tauGas = (bd.kH2O * qv[c] + bd.kCO2 * qco2 + bd.kO3 * qo3) * rho * dz_;
             double tau = std::max(tauGas + tauCl, 0.0);
             double Tr = std::exp(-tau);
@@ -2759,9 +3077,7 @@ void WeatherModel3D::lwTwoStreamColumn(int i, int j) {
             Su[k] = em; Sd[k] = em;
         }
         // surface BC: epsilon*B(Ts) + (1-epsilon)*D at interface kb
-        double frs[3];
-        planckBandFractions(surfaceT[col], frs);
-        double Bsurf = frs[b] * StefanBoltzmann * std::pow(surfaceT[col], 4);
+        double Bsurf=emission[nz_].band[b];
         A[kb] = 1.0 - epsSurf;
         B[kb] = epsSurf * Bsurf;
         for (int k = kb; k < nz_; ++k) {
@@ -2804,10 +3120,38 @@ void WeatherModel3D::computeRadiation() {
     std::fill(lwDownSurfCol.begin(), lwDownSurfCol.end(), 0.0);
     std::fill(swUpToaCol.begin(), swUpToaCol.end(), 0.0);
     std::fill(olrCol.begin(), olrCol.end(), 0.0);
+    // Compute the costly spectrum moments once per layer for all bands.
+    std::vector<LayerOptics> optical(nz_);
+    // Reuse only identical columns. Moisture, particle number, geometry
+    // and surface changes must invalidate the entire vertical solution.
+    auto sameColumn=[&](int a,int b) {
+        if(kbot[a]!=kbot[b] || surfaceT[a]!=surfaceT[b] ||
+           surfaceAlbedo[a]!=surfaceAlbedo[b]) return false;
+        for(int k=kbot[a];k<nz_;++k) {
+            int x=k*nx_*ny_+a, y=k*nx_*ny_+b;
+            if(theta[x]!=theta[y] || qv[x]!=qv[y] || qc[x]!=qc[y] ||
+               qi[x]!=qi[y] || qr[x]!=qr[y] || qs[x]!=qs[y] ||
+               rho0Cell[x]!=rho0Cell[y] || (cfg_.spectrumRain && cloudDrops[x]!=cloudDrops[y]))
+                return false;
+        }
+        return true;
+    };
     for (int j = 0; j < ny_; ++j) {
         for (int i = 0; i < nx_; ++i) {
-            swTwoStreamColumn(i, j);
-            lwTwoStreamColumn(i, j);
+            int col=colidx(i,j);
+            if(col && sameColumn(col,col-1)){
+                for(auto* field:{&surfaceSWAbs,&surfaceLWNet,&swDownSurfCol,&lwDownSurfCol,
+                                 &swUpToaCol,&olrCol}) (*field)[col]=(*field)[col-1];
+                for(int k=kbot[col];k<nz_;++k) {
+                    int c=cidx(i,j,k);
+                    swHeating[c]=swHeating[c-1];
+                    lwHeating[c]=lwHeating[c-1];
+                }
+                continue;
+            }
+            for(int k=kbot[col];k<nz_;++k) optical[k]=layerOptics(cidx(i,j,k));
+            swTwoStreamColumn(i,j,optical);
+            lwTwoStreamColumn(i,j,optical);
         }
     }
     double sumSwDown = 0.0, sumLwDown = 0.0, sumSwUp = 0.0, sumOlr = 0.0;

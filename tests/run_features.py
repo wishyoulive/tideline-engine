@@ -40,6 +40,7 @@ CASES = {
               "src/sim/mission.cpp", "src/core/params.cpp"],
     "motion": ["tests/scene_motion.cpp", *MOTION],
     "contact_sleep": ["tests/contact_sleep.cpp", *MOTION],
+    "droplets": ["tests/droplets.cpp", "src/physics/engine/weather3d.cpp"],
     "fragments": ["tests/fragment_motion.cpp", *MOTION],
     "settings": ["tests/settings_input.cpp", "src/ui/settings.cpp", "src/ui/ui.cpp", "src/core/params.cpp"],
     "hud": ["tests/hud_upload.cpp", "src/ui/ui.cpp"],
