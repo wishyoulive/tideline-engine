@@ -107,6 +107,29 @@ int main() {
         assert(p.vel[0]>1.0);
     }
     {
+        // A high-refresh viewer can submit several frames before the first
+        // fixed tick. Walking down a gentle slope must retain traction until
+        // a true ledge, where the walker should start falling freely.
+        auto slope=flat;
+        slope.surface=[](void*,double x,double){
+            Surface s;
+            s.bed=x<3 ? 2-0.25*x : 0;
+            s.normal=rd::normalized({0.25,1,0});
+            return s;
+        };
+        Walker walker;
+        walker.advance(1.0/240,slope,{3,0,0},false,1.7);
+        assert(walker.initialized && walker.feet.y==2 && walker.grounded);
+        for(int i=0;i<360 && walker.feet.x<3;++i){
+            walker.advance(1.0/240,slope,{3,0,0},false,1.7);
+            if(walker.feet.x<3){
+                assert(walker.grounded && !walker.landingSpeed);
+                assert(std::abs(walker.feet.y-(2-0.25*walker.feet.x))<1e-9);
+            }
+        }
+        assert(walker.feet.x>=3 && !walker.grounded && walker.feet.y>1);
+    }
+    {
         // Real BVH face, edge, vertex, outside and high-speed crossing.
         RockMesh wall;
         std::vector<float> vertices(4*12);

@@ -1,4 +1,4 @@
-// c++ -std=c++20 -O2 -Isrc tests/player.cpp src/physics/engine/{foliage,scene_motion,rigid_dem}.cpp -o build/test-player
+// c++ -std=c++20 -O2 -Isrc tests/player.cpp src/physics/engine/{foliage,ecology,scene_motion,rigid_dem}.cpp -o build/test-player
 #include "physics/engine/player.h"
 #include <cassert>
 #include <cstdio>

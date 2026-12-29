@@ -23,6 +23,8 @@ struct FoliagePlantState { float4 a; float4 b; };
 
 struct VSIn {
     [[vk::location(0)]] float3 pos : POSITION;
+    [[vk::location(4)]] float3 tube : TEXCOORD2;   // base radius, tip radius, length
+    [[vk::location(5)]] float2 ids : TEXCOORD3;    // node and plant IDs
     [[vk::location(1)]] float3 nrm : NORMAL;
     [[vk::location(2)]] float2 uv : TEXCOORD0;
     [[vk::location(3)]] float4 extra : TEXCOORD1; // x=nodeIndex, y=plantIndex, z=tissue, w=ao
@@ -46,6 +48,14 @@ float3 qrotF(float4 q, float3 v) {
 [shader("vertex")]
 VSOut foliage_vs_main(VSIn i) {
     VSOut o;
+    // Shared trunk and branch rings use a negative template tissue ID.
+    // Leaves use their own per-vertex data and ignore the dummy instance.
+    if (i.extra.z < 0.0) {
+        float radius = lerp(i.tube.x, i.tube.y, i.pos.y);
+        i.pos *= float3(radius, i.tube.z, radius);
+        i.uv.y *= i.tube.z;
+        i.extra.xyz = float3(i.ids, 0.0);
+    }
     // Mesh IDs index the dynamically sized simulation snapshot.
     int ni = (int)i.extra.x;
     FoliageNode nd = fNodes[ni];
@@ -171,7 +181,7 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
             noiseGrad2(nuv, 831u, ng);
             Nf = normalize(N + float3(ng.x * 0.13, ng.y * 0.10, 0.0) * detail);
         }
-    } else {
+    } else if (ps.b.w >= 0.0) {
         float2 bng = float2(0.0, 0.0);
         noiseGrad2(float2(wp.y * 8.0 + wp.x * 0.7, i.uv.x * 10.0 + plantIdx), 833u, bng);
         Nf = normalize(N + float3(bng.x * 0.42, bng.y * 0.30, bng.x * 0.22));
@@ -185,10 +195,26 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
     if (tissue < 0.5) {
         // bark / woody stem / root
         float wet = saturate(ps.a.z * 0.8 + 0.14);
-        float3 alb = foliageBarkColor(wp, Nf, i.uv, wet, ao, plantIdx);
+        float3 alb;
         float3 light = sunRad * ndl * sh / PI + amb * (0.65 + 0.45 * ao)
                     + sunRad * 0.035 * (0.5 + 0.5 * ao) + float3(0.34, 0.26, 0.17) * 0.16 * ao * (0.4 + 0.6 * saturate(i.nrm.y * 0.5 + 0.5));
+        if (ps.b.w < 0.0) {
+            // Local joint coordinates keep shell mottling attached during motion.
+            float joint = round(i.extra.x - ps.a.w);
+            float fleck = hash21(floor(i.uv*float2(42,190))+joint*7,871u);
+            bool eye = joint == 5 || joint == 7;
+            float3 shell = lerp(float3(0.40,0.145,0.045), float3(0.78,0.55,0.32),fleck);
+            alb = eye ? float3(0.009,0.006,0.004) : shell;
+            wet = eye ? 1.0 : 0.76;
+        } else {
+            alb = foliageBarkColor(wp, Nf, i.uv, wet, ao, plantIdx);
+        }
         col = alb * light;
+        if (ps.b.x < 0.0) {
+            float pulse = 0.76 + 0.17*sin(13.0*u.p1.x+wp.x*19.0)+0.07*sin(23.0*u.p1.x+wp.z*14.0);
+            float charred = saturate(0.32 + 0.42*sin(115.0*wp.y+wp.x*40.0) + 0.27*sin(wp.z*80.0+wp.y*30.0));
+            col = col*0.24 + float3(8.0,1.16,0.11)*(-ps.b.x)*pulse*charred*charred;
+        }
         float rough = lerp(0.82, 0.38, wet);
         float spec = ggxSpec(Nf, L, V, rough);
         col += sunRad * spec * ndl * sh * (0.06 + 0.22 * wet);

@@ -249,14 +249,12 @@ contact patch, d50, grain density, moisture, water depth, compaction, pan, rocki
   and underwater bubble extinction.
 - The game thread refreshes the acoustic scene at about 4 Hz. A tide crossing scan
   locates up to six shoreline emitters. In open water three offshore emitters take over.
-- Each shoreline emitter samples the existing 32×20 GPU shore tile readback using
-  bilinear interpolation. The combined foam and wetness signal, gated by the inundated
-  fraction of each tile, modulates source strength. Distance and occlusion determine
-  how much each source contributes to the stereo bearing of breakers, foam pops and
-  underwater bubbles. The strongest audible tile raises their event rates.
-- Footsteps sample the latest available tiles at the foot position on each landing.
-  Missing or invalid tiles, positions outside the grid and the CPU backend use the
-  sea-state and tide estimates. Audio issues no additional GPU transfers.
+- [Each surf emitter and the listener](SURF_SOUND.md) sample local bubble populations,
+  depth and turbulent kinetic energy. Three 32×20 planes occupy 30 KiB per readback.
+  The CPU path samples its own grid. Distance and occlusion shape the stereo mix.
+- Foot contacts and loose bodies use depth, current and wetness near the contact.
+  The GPU path also reads small 12×12 patches after the frame fence.
+  Outside the active region, tide and terrain provide a fallback.
 
 ---
 
@@ -313,9 +311,9 @@ verify:
 
 ## 9. Honest limitations
 
-- **Solver resolution.** Each tile covers 8×8 m. Foam and wetness estimate local
-  activity. The solver readback does not provide individual bubble populations,
-  turbulent kinetic energy or water depth under each foot.
+- **Solver resolution.** Surf emitters use 8×8 m averages. Individual bubble voices
+  are synthesized from population statistics. The readback does not track the position
+  of each physical bubble.
 - **Diffraction.** The segment tests use the rendered triangles. The single-edge
   model approximates paths around multiple rocks and overhangs. Material damping is
   an estimate from the substrate table. Optional analytic ellipsoids remain available

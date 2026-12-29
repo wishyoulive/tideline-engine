@@ -36,7 +36,7 @@ struct Player {
         Part* best = nullptr;
         double bestDistance = 1.45;
         for(auto& p : parts){
-            if(p.held) continue;
+            if(p.held || p.stowed) continue;
             double speed2 = p.vel[0]*p.vel[0] + p.vel[1]*p.vel[1] + p.vel[2]*p.vel[2];
             if(speed2 > 4.0) continue; // wait for a falling object to settle
             double dx = p.pos[0]-x, dy = p.pos[1]-y, dz = p.pos[2]-z;
@@ -59,9 +59,10 @@ struct Player {
         p.angVel[0] = 1.5;
     }
 
-    enum class Bite { Empty, Chewing, Full, Salty, Ate };
+    enum class Bite { Empty, Chewing, Full, Salty, Ate, Spoiled };
     Bite eat(Part& p){
         if(!p.held || p.servingKg() < 1e-8) return Bite::Empty;
+        if(p.spoilage >= 1) return Bite::Spoiled;
         if(biteCooldown > 0) return Bite::Chewing;
         double room = 0.70 - stomachFoodKg - stomachWaterKg;
         if(room < 0.01) return Bite::Full;

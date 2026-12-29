@@ -1,5 +1,6 @@
 #include "gpu/vk.h"
 #include "platform/window.h"
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -253,6 +254,8 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter,
     }
 
     std::vector<const char*> dexts;
+    hasMemoryBudget = hasExt(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    if(hasMemoryBudget) dexts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if(hasSurface) dexts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
     // Enable the optional features we use only when the selected device actually supports them
@@ -315,6 +318,7 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter,
     vmaFns.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
     vmaFns.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
     VmaAllocatorCreateInfo aci{};
+    if(hasMemoryBudget) aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     aci.instance = instance;
     aci.physicalDevice = phys;
     aci.device = device;
@@ -337,6 +341,26 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter,
                 presentFamily == queueFamily ? " (shared)" : " (separate)");
     }
     return true;
+}
+
+// Estimate space for textures, crediting existing images. Keep headroom for
+// geometry, swapchain images, transient uploads and driver overhead.
+VkDeviceSize Gpu::localTextureBudget(VkDeviceSize resident) const {
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(allocator, budgets);
+    VkDeviceSize available = 0;
+    for(uint32_t i=0; i<memProps.memoryHeapCount; ++i){
+        if(!(memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+        const auto& b = budgets[i];
+        // VMA can reuse unused space in committed blocks. Do not charge old
+        // targets twice when re-evaluating the ceiling on a running device.
+        const auto& stats = b.statistics;
+        VkDeviceSize reusable = stats.blockBytes - stats.allocationBytes +
+                                std::min(stats.allocationBytes, resident);
+        VkDeviceSize other = b.usage - std::min(reusable, b.usage);
+        if(b.budget > other) available = std::max(available, b.budget - other);
+    }
+    return available / 4 * 3;
 }
 
 void Gpu::shutdown(){

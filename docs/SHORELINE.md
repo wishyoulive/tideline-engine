@@ -1,5 +1,7 @@
 # Shoreline rendering and simulation
 
+These results describe the earlier shoreline branch. See [physics rebuild timings](RENDER_BUDGET.md#measured-frame-times) for the newer build.
+
 ## Reproducing a scene
 
 Keep the seed, preset, warmup count, dimensions and console settings together. The seed determines

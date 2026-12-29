@@ -1,9 +1,9 @@
 # Tideline Engine
 
 Tideline is a native C++20 and Vulkan coastal sandbox. A procedural heightfield, plant tissues,
-waves, sand, sky and synthesized audio respond to shared environmental conditions. The current
-playable area is one beach. A seed regenerates its starting layout. Player and simulation progress
-last for the session.
+waves, sand, sky and synthesized audio respond to shared environmental conditions. Explore the original
+beach or follow a seed-generated coast. Dig, plant, harvest, throw objects into the surf and
+build a camp. [Checkpoints](docs/PHYSICS_REBUILD.md) store the player and local changes.
 
 ## A look at what's there
 
@@ -31,8 +31,8 @@ and root cells, with leaves/fronds shaped by turgor, light, wind and salt.*
 - **Live coastal simulation** (`coastal.h/cpp`): well-balanced HLLC shallow water + Manning friction +
   Smagorinsky/TKE + sediment/Exner morphodynamics + canonical shore state + foam population; GPU
   compute backend with validated asynchronous tile readback and automatic CPU fallback.
-- **Live physics runtime**: every module is stepped in the interactive loop and coupled into sky,
-  wind, waves, rain audio, water optics and foliage.
+- **Live physics runtime** feeds the sky, wind, waves, rain audio, water optics and foliage.
+  Several research modules still run as small independent experiments.
 - **Foliage generator with real plant physiology**: grass, shrubs, palms and pines built from cells;
   water/turgor, photosynthesis/respiration, carbon allocation, phototropism, geotropism, wind
   biomechanics with breakage, salt spray/rain wash-off, frost/heat stress, sand burial/erosion,
@@ -79,14 +79,38 @@ beach layout. New seeds vary the bay, dunes, substrate, boulder clusters, pebble
 plant placement. `--resolution` accepts 540p, 720p, 1080p, 1440p and 2160p. Custom dimensions
 are available with `--width` and `--height`. For build parallelism set `TIDELINE_JOBS`.
 
+### Start a persistent game
+
+On Windows, use the executable in `releases/` or your local build.
+
+```powershell
+tideline.exe --planet 19.5 -154.9 --seed 1337 --mode survival --save camp.sav
+tideline.exe --load camp.sav --save camp.sav
+tideline.exe --exec "set wind.speed 9" --export-pack breezy.pack
+tideline.exe --mode sandbox --pack breezy.pack
+```
+
+Sandbox is the default. Survival starts on foot and uses carried materials for earthworks,
+planting, fire and shelter. It hides the numeric HUD and keeps the console available.
+Use the same pack on reload. The seed restores the base world, while the save records edits
+and inventory. Water waves and live weather restart. See [save contents and limits](docs/PHYSICS_REBUILD.md).
+
+For an independent headless [orbital survey](docs/MISSION.md), use
+`build/tideline --seed 1337 --mission survey.csv --mission-seconds 6000`.
+
 ### Controls
 
 - **Mouse / click** — capture mouse and look around
-- **WASD + Space/Ctrl** — fly (or walk with **F**), **Shift** boost
+- **WASD** moves, **F** switches walk/fly in Sandbox, **Shift** runs, **Space** jumps on land. Deep water triggers swimming. Fly up/down with **Space/Ctrl**.
 - **1–4** — camera presets (Golden shore, Wet sand, Swash close, Dune overlook)
 - **E** — harvest nearby reproductive parts. Strong gusts can also detach them.
 - **G** in walk mode — pick up or drop a nearby detached part. Flying releases it.
 - **X** in walk mode — eat a portion of a held edible part. Rest to recover from exertion.
+- **T** throws the held item. **U** stows it or retrieves the last stowed item.
+- **Q / B** dig or deposit sand in front of you. **M** strikes a boulder under the crosshair.
+- **H** chops nearby woody plants. **V** repairs a worn tool with timber.
+- **N** plants a shrub. **K** lights or refuels a fire. **J** builds a shelter.
+- **F5** saves to the `--save` path or `tideline.sav`. **F6** exports `tideline.pack`.
 - **F1** — settings panel · **`~`** — developer console · **F12** — screenshot
 - **Esc** — release mouse (double-tap to quit)
 
@@ -100,7 +124,8 @@ are available with `--width` and `--height`. For build parallelism set `TIDELINE
 - `set ocean.salinity 0` switches off salt deposits. `set ocean.salinity 35` restores marine spray.
 - Try `set render.scale 0.5` at a large output size, then tune `render.sharpness`.
   The 3D scene changes resolution while the interface stays at the output size. F1 also
-  offers discrete shadow sizes, an estimated texture footprint and automatic fallback.
+  offers discrete shadow sizes, a [texture budget](docs/RENDER_BUDGET.md) and automatic fallback.
+  Set `render.targetFps` to 60 to let the viewer adjust scene resolution to GPU frame time.
 - Use `list` to inspect parameters, `set debug.view 25` to inspect foam, and `set debug.view 0`
   to return to the normal camera.
 
@@ -140,34 +165,29 @@ version.
   and hardware limits. Added Linux headless builds and a synchronized benchmark.
 - [x] Revisited the T3–T12 physics and rendering checks and refreshed the image baselines.
 
-### Still to do (engineering)
+### Physics rebuild and playable systems
 
-- **Audio and weather.** Direct bubble counts and turbulence per emitter, fuller atmospheric
-  multiple scattering, runoff, snow accumulation, and transport of dissolved salts.
-- **Planet / streaming world:** replace the fixed ~400 m beach heightfield with streamed procedural
-  planet terrain — plate tectonics, orogeny/erosion, rivers/coastlines, climate/soil/biome maps,
-  curvature/LOD hierarchy and tiny deterministic saves.
-- **Physics perfection:** one canonical universal state shared by renderer/solver/collision/audio/
-  save; rigid/soft/granular contact and fracture breadth (wood, rock breakage → clasts/cavities/gas,
-  tools), coupled seepage/heat/chemistry fields; extreme-state checkerboard/seam fuzzing.
-- **Graphics and performance.** Sustained 4K60, GPU instancing for large forests, tiled 32K
-  shadow maps, a hardware ray-tracing path and a general texture budget selector.
-- **Verification.** More GPUs, native Windows performance measurements, broader interaction
-  coverage and tests for extreme-state seams and checkerboard artifacts.
+- [x] [Fixed-step contacts](docs/PHYSICS_REBUILD.md), rock triangle collision, player jumping,
+  wading and swimming, two-way object and water impulses, and [rock fracture](docs/ROCK_FRACTURE.md).
+- [x] [Surf sound and cloud lighting](docs/SURF_SOUND.md), [runoff, snow and salt](docs/HYDROLOGY.md)
+  and [underwater refraction and lighting](docs/COAST_OPTICS.md).
+- [x] [Seeded coastal streaming](docs/PLANET_STREAM.md), local saves, parameter packs,
+  excavation, felling, planting, inventory, shelter, fire and [shore crabs](docs/ECOLOGY.md).
+- [x] [GPU instancing and render budgets](docs/RENDER_BUDGET.md), [seam fuzzing](docs/SEAM_TESTS.md)
+  and a separate [two-stage orbital survey](docs/MISSION.md).
 
-### Later — gameplay / content
+### Still to do
 
-- **Harvest & survival loop:** tools, digging sand/terrain
-  deformation with material excavation, chopping/felling with structural fracture, plucking plants,
-  persistent inventory, fire, shelter, food safety and long-term exposure.
-- **Life & ecology:** plants/animals grown from the cellular biology layer, growth cycles, ecology
-  coupled to chemistry and weather (biology was explicitly deferred by the user until core physics
-  lands).
-- **Modes:** Sandbox/Creator (free-fly, live definitions, spawn/sculpt, export packs) vs Survival
-  (Real built-ins only or Custom packs, `~` console, diegetic physical feedback only — no numeric
-  HUD), persistent world state and fast math-derived saves.
-- **World fidelity:** tree/vegetation ecosystems, roots, rock close-ups, shoreline detail, sun/flare,
-  underwater polish, quality tiers.
+- [ ] Extend the shared contact and coastal state to deformable bodies, moving rock fragments,
+  fracture gas flow, fully coupled chemistry, radiative transfer and cloud microphysics.
+- [ ] Stream arbitrary planetary routes and retain exact evolving water, vegetation and atmosphere
+  state across windows. Add global rivers, drainage and more biomes.
+- [ ] Broaden nutrition, crafting, structural damage, ecosystem succession and animal interactions.
+  Improve root detail, close-up materials, foam and lighting across quality settings.
+- [ ] Measure sustained 4K60 across devices and native Windows. Add tiled 32K shadows,
+  hardware ray tracing and larger forest workloads.
+
+See [scope and open work](docs/PHYSICS_REBUILD.md) for limits by subsystem.
 
 ### Potential ideas — the whole-universe engine
 

@@ -13,13 +13,15 @@ struct ShoreUB {
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<ShoreUB> ub;
-[[vk::binding(1, 0)]] RWTexture2D<float4> stateRW;   // swash state after solver substep (read-only use)
+[[vk::binding(1, 0)]] RWTexture2D<float4> stateRW;   // swash state after solver substep
 [[vk::binding(2, 0)]] RWTexture2D<float4> bedRW;     // bed after solver substep; .g updated in place
 [[vk::binding(3, 0)]] Texture2D<float> elevTex;      // base terrain + rock obstacle top (R32F)
 [[vk::binding(4, 0)]] Texture2D<float4> matTex;      // static material map (RGBA8)
 [[vk::binding(5, 0)]] Texture2D<float4> footprintTex;// player deformation (2048^2 RGBA8, world -80..80 / -24..136)
 [[vk::binding(6, 0)]] Texture2D<float4> shoreIn;     // previous canonical shoreTex parity
 [[vk::binding(7, 0)]] RWTexture2D<float4> shoreOut;  // next canonical shoreTex parity
+
+[[vk::binding(8, 0)]] Texture2D<float4> catchmentTex; // snow, surface film, salt crust, delivered runoff
 
 static const float SH_SPEC_GRAV_MINUS1 = 1.65;
 static const float SH_SED_CAP = 0.20;
@@ -206,6 +208,15 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
     wet = max(wet, clamp(fp.b, 0.0, 1.0) * 0.85);
     wet = clamp(wet, 0.0, 1.0);
 
+    // Only the last substep can consume a 10 Hz catchment delivery.
+    // Fresh water adds depth and zero horizontal momentum.
+    if (ub.u[7].w > 0.5) {
+        float depth = catchmentTex.Load(int3(ip/8,0)).w;
+        if (depth>0.0) {
+            st.x += depth;
+            stateRW[ip] = st;
+        }
+    }
     shoreOut[ip] = float4(wet, dzNew, compNew, armourNew);
     bedRW[ip] = float4(bd.r, sedNew, bd.b, bd.a);
 }

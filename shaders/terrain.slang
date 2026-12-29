@@ -18,6 +18,7 @@
 [[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 foam population: Ft,Fr,Gb,Nb
 [[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // w3 aux: dx,dz,Ns,age
 [[vk::binding(27, 0)]] Texture2D<float4> oceanFoamTex; // w3 reserved placeholder
+[[vk::binding(19, 0)]] Texture2D<float4> catchmentTex; // snow, film, salt crust, runoff
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
 [[vk::binding(18, 0)]] SamplerState sampNoise;
@@ -185,6 +186,10 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // Liquid droplets leave a thin, immediate film over the slower substrate.
     float rainFilm = saturate(u.p18.z * (1.0 - u.p18.w));
     wet = max(wet, saturate(rainFilm * wetParam * (0.68 + 0.24 * patchN)));
+    // The catchment and swash grids cover the same footprint at different resolutions.
+    float2 catchUV = (p-float2(SWASH_X0,SWASH_Z0))/float2(SWASH_X1-SWASH_X0,SWASH_Z1-SWASH_Z0);
+    float3 stores = catchmentTex.SampleLevel(sampClamp,catchUV,0).xyz * domBlend;
+    wet = max(wet,saturate(stores.y*3.0)*saturate(wetParam));
     float sedTint = saturate(sed * 20.0);          // bed.g [kg/m^2], cap 0.2
     float sheetCover = smoothstep(SWASH_DRY_EPS, 0.004, h);
 
@@ -334,15 +339,16 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     if (camUnder) {
         float wpSurf = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
         float wDepth = max(wpSurf - wp.y, 0.0);
-        // downwelling daylight filtered through the water column above the bed (red absorbed first)
-        float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wDepth));
-        if (wp.y < wpSurf - 0.005) sunRad *= uwCausticLight(p, t) * depthT * 1.15;
-        // scattered water-column light arriving at the seabed (diffuse, turquoise)
-        float3 wamb = waterBodyRadiance(float3(0.0, 1.0, 0.0), sunRadFull, skyAmbientUp(skyTex, sampSky));
-        amb = skyAmbientUp(skyTex, sampSky) * 0.75 + wamb * 0.85;
+        // Account for the air-to-water cosine change in the beam. A low
+        // sun has much less energy per square metre, even after refraction.
+        float3 beam = waterSunDir(L);
+        float gain = causticGain(p, t, wDepth, pix);
+        sunRad *= exp(-WATER_SIGMA * (wDepth / beam.y)) * (gain * saturate(L.y) / beam.y);
+        L = beam;
+        amb = skyAmb * exp(-WATER_KD * wDepth) * 0.92;
     }
     float ndl = saturate(dot(Ns, L));
-    float sh = shadowFactor(wp, dot(normalize(float3(-g.x, 1.0, -g.y)), L), shadowTex) * cloudShadowTrans(wp, L);
+    float sh = shadowFactor(wp, dot(normalize(float3(-g.x, 1.0, -g.y)), u.sunDir.xyz), shadowTex) * cloudShadowTrans(wp, u.sunDir.xyz);
     // Physical 1/pi Lambert with the same sun + 5-tap sky irradiance as the ocean/shore, so the
     // dry beach and wet sand bed share one radiometric scale (no ad-hoc sun multipliers).
     float3 litSand = sand * (sunRad * ndl * sh / PI + amb);
@@ -419,6 +425,11 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float conc = saturate((g.x * g.x + g.y * g.y) * 1.5) * 0.18;
     litSand *= 1.0 - conc;
 
+    // Immersed grains have no air/water film to mirror the sky or the
+    // solar disc. Skip the planar texture, gloss and film shading entirely.
+    if (camUnder && dbg < 0.5)
+        return float4(applyUnderwaterFog(litSand, cam, wp, sunRadFull, skyAmb), 1.0);
+
     // ---------------- wet sand sheen (Fresnel + planar/sky reflection + GGX + sparkle)
     float hazeFade = 1.0 - exp(-dist * 0.004);
     float cosT = saturate(dot(Ns, V));
@@ -485,6 +496,17 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
                                 Ns, L, sh, sunRad, skyAmb, pix, sedTint, sheetCover);
     }
 
+    // Snow cover follows accumulated water equivalent and retreats as it
+    // thaws. Foot compression and grain-scale variation break up thin cover.
+    if (stores.x>0.0 || stores.z>0.0) {
+        float exposed = 1.0-sheetCover;
+        float snow = smoothstep(0.01,0.28,stores.x*(0.5+patchN)) * exposed;
+        float crust = smoothstep(0.08,1.4,stores.z)*(1.0-wet)*exposed;
+        float3 irradiance = sunRad*sh*saturate(dot(Ns,L))/PI + amb;
+        col = lerp(col, irradiance*float3(0.77,0.76,0.71),0.58*crust);
+        col = lerp(col,irradiance*float3(0.81,0.86,0.92)*(1.0-0.32*fpComp),snow);
+    }
+
     // ---------------- aerial haze / distance fog toward horizon sky (shared with ocean)
     float3 vdir = normalize(wp - cam);
     if (camUnder) {
@@ -502,8 +524,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         if (dbg > 22.5 && dbg < 24.5) {
             float wsurf = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
             float wdepth = max(wsurf - wp.y, 0.0);
-            float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wdepth));
-            float3 caustic = (wp.y < wsurf - 0.005) ? uwCausticLight(p, t) : float3(1.0, 1.0, 1.0);
+            float3 depthT = exp(-WATER_SIGMA * (wdepth / waterSunDir(u.sunDir.xyz).y));
+            float caustic = causticGain(p, t, wdepth, pix);
             return float4(saturate(depthT * caustic), 1.0);
         }
     }

@@ -4,7 +4,7 @@
 namespace tl {
 
 // Immutable after mesh upload. Preorder BVH with escape indices lets a ray skip
-// rejected subtrees without a stack. Only positions and material indices survive.
+// rejected subtrees without a stack. Only positions and material/target IDs survive.
 class RockMesh {
 public:
     struct Hit {
@@ -12,6 +12,7 @@ public:
         V3 normal;
         int material = 0;
         float porosity = 0, resistivity = 0;
+        int rock = -1; // negative for detached clasts and beach gravel
     };
 
     void build(const std::vector<float>& vertices, const std::vector<uint32_t>& indices,
@@ -32,7 +33,8 @@ public:
             if (rock >= rocks.size()) continue;
             int material = int(rocks[rock].ident.y);
             if (material < 0 || size_t(material) >= media.size()) continue;
-            triangles.push_back({point(a), point(b), point(c), material});
+            const int target = vertices[12*a+11] < 0 ? -1 : int(rock);
+            triangles.push_back({point(a), point(b), point(c), material, target});
         }
         if (!triangles.empty()) buildNode(0, uint32_t(triangles.size()));
     }
@@ -66,7 +68,7 @@ public:
                 if (d <= 0.001f || d >= limit) continue;
                 limit = d;
                 const MaterialRec& m = media[t.material];
-                hit = {d, normalize(det > 0 ? cross(e,f) : cross(f,e)), t.material, m.p[0].w, m.p[5].w};
+                hit = {d, normalize(det > 0 ? cross(e,f) : cross(f,e)), t.material, m.p[0].w, m.p[5].w, t.rock};
                 found = true;
             }
         }
@@ -103,7 +105,7 @@ public:
                 float distance2 = dot(d,d);
                 if (distance2>=best) continue;
                 best = distance2;
-                hit = {radius-std::sqrt(best),normalize(best>1e-16f ? d : n),t.material};
+                hit = {radius-std::sqrt(best),normalize(best>1e-16f ? d : n),t.material,0,0,t.rock};
                 found = true;
             }
         }
@@ -113,7 +115,7 @@ public:
     float top() const { return nodes.empty() ? 0.0f : nodes.front().hi.y; }
 
 private:
-    struct Triangle { V3 a, b, c; int material; };
+    struct Triangle { V3 a, b, c; int material, rock; };
     struct Node { V3 lo, hi; uint32_t first, end, escape; };
     std::vector<Triangle> triangles;
     std::vector<Node> nodes;

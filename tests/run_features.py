@@ -8,13 +8,26 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build" / "features"
 AUDIO = ["src/audio/audio.cpp", "src/audio/acoustics.cpp", "src/core/params.cpp"]
 MOTION = ["src/physics/engine/scene_motion.cpp", "src/physics/engine/rigid_dem.cpp"]
+WORLD = ["src/world/world.cpp", "src/world/rock_gen.cpp", "src/world/planet_stream.cpp",
+         "src/physics/engine/planet.cpp"]
+PLANTS = ["src/physics/engine/foliage.cpp", "src/physics/engine/ecology.cpp", *MOTION]
 CASES = {
+    "checkpoint": ["tests/checkpoint.cpp", "src/sim/checkpoint.cpp", "src/core/params.cpp",
+                   "src/physics/engine/mechanics.cpp", "-ffunction-sections", "-Wl,--gc-sections"],
+    "targets": ["tests/target_budget.cpp"],
+    "fracture": ["tests/fracture.cpp", *WORLD],
+    "hydrology": ["tests/hydrology.cpp"],
+    "planet": ["tests/planet_stream.cpp", *WORLD],
+    "surf": ["tests/surf_sound.cpp", *AUDIO],
+    "ecology": ["tests/ecology.cpp", *PLANTS],
+    "orbit": ["tests/orbit.cpp", "src/physics/engine/orbit.cpp", "src/physics/engine/planet.cpp",
+              "src/sim/mission.cpp", "src/core/params.cpp"],
     "motion": ["tests/scene_motion.cpp", *MOTION],
     "settings": ["tests/settings_input.cpp", "src/ui/settings.cpp", "src/ui/ui.cpp", "src/core/params.cpp"],
     "hud": ["tests/hud_upload.cpp", "src/ui/ui.cpp"],
-    "scenes": ["tests/scene_seed.cpp", "src/world/world.cpp", "src/world/rock_gen.cpp"],
-    "player": ["tests/player.cpp", "src/physics/engine/foliage.cpp", *MOTION],
-    "foliage": ["tools/physics/foliage_test.cpp", "src/physics/engine/foliage.cpp", *MOTION],
+    "scenes": ["tests/scene_seed.cpp", *WORLD],
+    "player": ["tests/player.cpp", *PLANTS],
+    "foliage": ["tools/physics/foliage_test.cpp", *PLANTS],
     "salt": ["tools/physics/rock_salt_test.cpp"],
     "weather": ["tools/audio/weather_test.cpp", *AUDIO],
     "audio": ["tools/audio/audio_test.cpp", *AUDIO],

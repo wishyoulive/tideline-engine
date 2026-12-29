@@ -77,7 +77,7 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
             b.id = int(Count+i);
             b.restitution = 0.42;
         }
-        b.externalShape = b.isStatic = p.held;
+        b.externalShape = b.isStatic = p.held || p.stowed;
         b.pos = load(p.pos);
         b.linVel = load(p.vel);
         b.orient = Quat(p.quat[3],p.quat[0],p.quat[1],p.quat[2]).normalized();
@@ -100,7 +100,7 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
     for (size_t i=0; i<objects.size(); ++i) {
         RoundBody& p = *objects[i];
         p.ageS += steps*interval;
-        if (p.held) { p.stillTime = 0; p.inWater = false; continue; }
+        if (p.held || p.stowed) { p.stillTime = 0; p.inWater = false; continue; }
         const auto& b = world.bodies[Count+i];
         store(p.pos,b.pos);
         store(p.vel,b.linVel);
@@ -195,6 +195,14 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
 }
 
 void Walker::advance(double dt, const SceneQuery& scene, Vec3 desired, bool jump, double height) {
+    // Initialize once even when a high-refresh frame is shorter than a tick.
+    // Camera code uses initialized to decide whether to reset after teleport.
+    if (!initialized) {
+        const Surface before = scene.sample(feet.x,feet.z);
+        feet.y = std::max(before.bed, before.elevation()-height*0.77);
+        grounded = feet.y <= before.bed;
+        initialized = true;
+    }
     landingSpeed = 0;
     if (jump && dt>0) jumpBuffer = 0.12;
     const int steps = consumeTicks(remainder,dt,SceneMotion::interval,30);
@@ -204,11 +212,6 @@ void Walker::advance(double dt, const SceneQuery& scene, Vec3 desired, bool jump
 void Walker::tick(double dt, const SceneQuery& scene, Vec3 desired, double height) {
     const double radius = std::min(0.28,height*0.45);
     const Surface before = scene.sample(feet.x,feet.z);
-    if (!initialized) {
-        feet.y = std::max(before.bed, before.elevation()-height*0.77);
-        grounded = feet.y <= before.bed;
-        initialized = true;
-    }
     const double immersed = std::max(0.0,before.elevation()-feet.y);
     const double draft = height*0.77;
     swimming = before.depth > draft && immersed > draft*0.65;
@@ -244,7 +247,12 @@ void Walker::tick(double dt, const SceneQuery& scene, Vec3 desired, double heigh
             onRock = rock;
         };
         Surface s = scene.sample(feet.x,feet.z);
-        if (feet.y <= s.bed) {
+        // Follow a walkable downslope over one stride slice. Bound the drop
+        // by the maximum walkable grade so a step off a ledge stays ballistic.
+        const double stride = std::hypot(feet.x-previous.x,feet.z-previous.z);
+        const double drop = wasGrounded && !swimming && velocity.y<=0 && s.normal.y>=0.64
+                          ? std::min(0.12,1.2*stride) : 0.0;
+        if (feet.y <= s.bed+drop) {
             if (s.normal.y < 0.64 && s.bed > previous.y && !swimming) {
                 feet.x = previous.x;
                 feet.z = previous.z;

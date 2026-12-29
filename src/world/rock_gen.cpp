@@ -140,6 +140,7 @@ void buildMaterialTable(std::vector<MaterialRec>& mats){
 
 void buildRockSpecs(World& w){
     w.rocks.clear();
+    w.clasts.clear();
     if(w.materials.empty()) buildMaterialTable(w.materials);
     for(size_t bi = 0; bi < w.boulders.size() && w.rocks.size() < 64; bi++){
         const Boulder& b = w.boulders[bi];
@@ -248,7 +249,7 @@ void buildRockSpecs(World& w){
     }
 }
 
-float rockSurfaceRadius(const RockRec& r, V3 d){
+static float uncutRadius(const RockRec& r, V3 d){
     uint32_t seed = (uint32_t)std::lround(r.ident.x);
     V3 off{ seed * 0.137f, seed * 0.271f, seed * 0.071f };
     float n1 = fbm3(d.x*1.45f + off.x, d.y*1.45f + off.y, d.z*1.45f + off.z, 4, seed);
@@ -271,11 +272,160 @@ float rockSurfaceRadius(const RockRec& r, V3 d){
     return rr;
 }
 
+namespace {
+V3 xyz(F4 p) { return {p.x,p.y,p.z}; }
+
+// Each strike takes a paraboloidal chip out of the radial surface. The
+// footprint is measured on the unit sphere, independent of mesh subdivision.
+float cutDepth(F4 cut, V3 d) {
+    const float width=1.65f*cut.w;
+    V3 v=xyz(cut)-d;
+    return cut.w*std::max(0.f, 1.f-dot(v,v)/(width*width));
+}
+
+// Intersect a ray from the rock centre with the two trapped air pockets.
+// Subtract voids before counting chip mass; overlapping pockets count once.
+struct Pockets {
+    V2 span[2]{};
+    Pockets(const RockRec& r,V3 d) {
+        int k=0;
+        for(F4 c:{r.cavity,r.cavity2}) {
+            const float t=dot(d,xyz(c));
+            const float h=t*t+c.w*c.w-dot(xyz(c),xyz(c));
+            if(h>0 && c.w>0) span[k]={std::max(0.f,t-std::sqrt(h)),std::max(0.f,t+std::sqrt(h))};
+            ++k;
+        }
+    }
+    float exposed(float radius) const {
+        for(int pass=0;pass<2;++pass) for(auto p:span)
+            if(radius>p.x && radius<p.y) radius=p.x;
+        return radius;
+    }
+    float chipVolume(float lo,float hi,int& vents) const {
+        auto integral=[&](float x,float y) {
+            x=std::max(x,lo); y=std::min(y,hi);
+            return std::max(0.f,(y*y*y-x*x*x)/3.f);
+        };
+        float volume=integral(lo,hi);
+        for(int i=0;i<2;++i) {
+            const float air=integral(span[i].x,span[i].y);
+            if(air>0) vents|=1<<i;
+            volume-=air;
+        }
+        return std::max(0.f,volume+integral(std::max(span[0].x,span[1].x),std::min(span[0].y,span[1].y)));
+    }
+};
+
+float damagedRadius(const RockRec& r,V3 d,float radius) {
+    for(int i=1;i<=int(r.pad[0].z);++i) radius-=cutDepth(r.pad[i],d);
+    return std::max(0.035f,radius);
+}
+} // namespace
+
+float rockSurfaceRadius(const RockRec& r,V3 d) {
+    float radius=uncutRadius(r,d);
+    if(!r.pad[0].z) return radius;
+    return Pockets(r,d).exposed(damagedRadius(r,d,radius));
+}
+
+FractureResult fractureRock(World& w,uint32_t id,V3 point,float joules) {
+    if(id>=w.rocks.size() || !(joules>=1 && joules<=1000)) return {};
+    RockRec& r=w.rocks[id];
+    if(r.pad[0].z>=15 || !(r.mass.x>0 && r.mass.z>0)) return {};
+    const auto a=r.radiiRot;
+    const float c=std::cos(a.w), s=std::sin(a.w);
+    const V3 offset=point-xyz(r.centerRad);
+    V3 q{(c*offset.x-s*offset.z)/a.x, offset.y/a.y, (s*offset.x+c*offset.z)/a.z};
+    float distance=length(q);
+    if(!(distance>=0.035f && distance<1.65f)) return {};
+    V3 axis=q/distance;
+    if(std::fabs(rockSurfaceRadius(r,axis)-distance)>0.20f) return {};
+
+    // Approximate cutting work by cohesive stress times inelastic strain
+    // times removed volume. Pre-existing joint faces lower the resistance.
+    float gap=1;
+    for(F4 j:r.joints) gap=std::min(gap,std::fabs(dot(q,xyz(j))-j.w));
+    float resistance=w.materialRec(int(r.ident.y)).p[1].w*0.009f*(0.55f+0.45f*smoothstep(0,0.12f,gap));
+    const float scale=a.x*a.y*a.z;
+    float depth=std::min(0.35f,std::cbrt(joules/(4.28f*scale*std::max(1.f,resistance))));
+    if(depth<0.02f) return {};
+    F4 cut=mk4(axis.x,axis.y,axis.z,depth);
+    V3 u=normalize(cross(axis,std::fabs(axis.y)<0.9f ? V3{0,1,0}:V3{1,0,0}));
+    V3 v=cross(axis,u);
+    // Equal-solid-angle quadrature only across the impacted cap.
+    constexpr int samples=256;
+    const float cap=0.5f*(1.65f*depth)*(1.65f*depth);
+    int vents=0;
+    float volume=0;
+    for(int k=0;k<samples;++k) {
+        float z=1-cap*(k+0.5f)/samples, angle=k*2.39996323f;
+        V3 d=axis*z+(u*std::cos(angle)+v*std::sin(angle))*std::sqrt(1-z*z);
+        float before=damagedRadius(r,d,uncutRadius(r,d));
+        float after=std::max(0.035f,before-cutDepth(cut,d));
+        volume+=Pockets(r,d).chipVolume(after,before,vents);
+    }
+    volume=std::min(r.mass.x,volume*TAU*cap*scale/samples);
+    if(!(volume>1e-8f)) return {};
+    FractureResult result;
+    float remaining=r.mass.x-volume;
+    result.massKg=r.mass.y-remaining*r.mass.z;
+    if(!(result.massKg>0)) return {};
+    r.mass.x=remaining;
+    r.mass.y=remaining*r.mass.z;
+    r.pad[0].z+=1;
+    r.pad[int(r.pad[0].z)]=cut;
+    // Air at the reference density escapes only on first breach. Connected
+    // pockets share a vent and displace the volume of their union.
+    float separation=length(xyz(r.cavity)-xyz(r.cavity2));
+    float x=r.cavity.w, y=r.cavity2.w;
+    float airVolume=0;
+    if(vents && x>0 && y>0 && separation<x+y) {
+        vents=3;
+        if(!r.pad[0].w) {
+            float small=std::min(x,y);
+            float overlap=4*PI/3*small*small*small;
+            if(separation>std::fabs(x-y)) {
+                float h=x+y-separation;
+                overlap=PI*h*h*(separation*separation+2*separation*(x+y)-3*(x-y)*(x-y))/(12*separation);
+            }
+            airVolume-=overlap;
+        }
+    }
+    int opened=vents&~int(r.pad[0].w);
+    if(opened&1) airVolume+=4*PI/3*x*x*x;
+    if(opened&2) airVolume+=4*PI/3*y*y*y;
+    r.pad[0].w=float(int(r.pad[0].w)|vents);
+    result.ventedAirKg=1.225f*airVolume*scale;
+
+    // Store the settled coarse fragments. Solve flight to the terrain with
+    // 6% of the tool work allocated to ejection; keep parent lithology.
+    constexpr int pieces=5;
+    uint32_t seed=uint32_t(r.ident.x)^uint32_t(r.pad[0].z)*0x85ebca6bu;
+    const float yaw=std::atan2(offset.z,offset.x);
+    float speed=std::min(6.f,std::sqrt(0.12f*joules/std::max(0.001f,result.massKg)));
+    float gravity=w.isPlanet ? std::max(0.1f,float(w.site.gravity)) : 9.81f;
+    for(int i=0;i<pieces;++i) {
+        float fraction=(pieces-i)/15.f;
+        float size=std::cbrt(3*volume*fraction/(4*PI));
+        float angle=yaw+2.6f*(hashF(seed,i)-0.5f);
+        float elevation=0.25f+0.8f*hashF(seed,10+i);
+        V3 dir{std::cos(angle),0,std::sin(angle)};
+        float vy=speed*std::sin(elevation), vx=speed*std::cos(elevation);
+        V3 p=point;
+        for(int step=0;step<5;++step) {
+            float h=std::max(0.f,point.y-w.heightAt(p.x,p.z));
+            float t=(vy+std::sqrt(vy*vy+2*gravity*h))/gravity;
+            p=point+dir*(size+vx*t);
+        }
+        p.y=std::max(w.heightAt(p.x,p.z),w.rockTopAt(p.x,p.z))+0.58f*size;
+        w.clasts.push_back({p,size,result.massKg*fraction,id});
+    }
+    return result;
+}
+
 bool rockSolidLocal(const RockRec& r, V3 q){
     float len = std::sqrt(q.x*q.x + q.y*q.y + q.z*q.z);
-    if(len < 1e-5f) return true;
-    V3 d{ q.x / len, q.y / len, q.z / len };
-    if(len > rockSurfaceRadius(r, d)) return false;
+    if(len >= 1e-5f && len > rockSurfaceRadius(r, q/len)) return false;
     auto insideCavity = [&](const F4& c)->bool{
         if(c.w <= 0.001f) return false;
         float dx = q.x - c.x, dy = q.y - c.y, dz = q.z - c.z;
@@ -330,7 +480,7 @@ void generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uin
     for(size_t ri = 0; ri < w.boulders.size() && ri < w.rocks.size(); ri++){
         const Boulder& b = w.boulders[ri];
         const RockRec& R = w.rocks[ri];
-        const IcoCache& ico = getIco(b.subdiv);
+        const IcoCache& ico = getIco(R.pad[0].z ? std::max(4,b.subdiv) : b.subdiv);
         V3 center{ R.centerRad.x, R.centerRad.y, R.centerRad.z };
         std::vector<V3> pos(ico.verts.size());
         std::vector<V3> lq(ico.verts.size());
@@ -356,17 +506,13 @@ void generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uin
         std::vector<float> flags(pos.size(), 0.0f);
         for(size_t i = 0; i < pos.size(); i++){
             V3 q = lq[i];
-            float len = std::max(1e-5f, length(q));
-            V3 qd = q / len;
-            float occ = 0.0f;
-            const float ds[3] = { 0.025f, 0.060f, 0.110f };
-            const float wt[3] = { 0.45f, 0.32f, 0.20f };
-            for(int k = 0; k < 3; k++){
-                V3 p = q + qd * ds[k];
-                if(rockSolidLocal(R, p)) occ += wt[k];
-            }
+            // Samples farther along this same radius are always in air.
+            // Use the chip depth for concavity darkening instead.
+            float occ=0;
+            for(int k=1;k<=int(R.pad[0].z);++k)
+                occ+=cutDepth(R.pad[k],ico.verts[i]);
             float planeMin = 10.0f;
-            float fresh = 0.0f;
+            float fresh = occ>0 ? 1.f : 0.f;
             for(int k = 0; k < 5; k++){
                 float sd = q.x*R.joints[k].x + q.y*R.joints[k].y + q.z*R.joints[k].z - R.joints[k].w;
                 float a = std::fabs(sd);
@@ -402,6 +548,24 @@ void generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uin
                 idx.push_back(base + (uint32_t)t);
             }
             base += 3;
+        }
+    }
+
+    // Fragments use their parent's material. Negative flags identify loose
+    // stones to the ray picker and saturate to zero in the rock shader.
+    const auto& fragment=getIco(0);
+    for(const RockClast& clast:w.clasts) {
+        auto position=[&](V3 d) {
+            return clast.center+vmul(d,{1.25f,0.72f,1.11f})*clast.radius;
+        };
+        for(size_t i=0;i<fragment.faces.size();i+=3) {
+            auto q=[&](int k){return fragment.verts[fragment.faces[i+k]];};
+            V3 n=normalize(cross(position(q(1))-position(q(0)),position(q(2))-position(q(0))));
+            for(int k=0;k<3;++k) {
+                V3 d=q(k),p=position(d);
+                idx.push_back(uint32_t(v.size()/12));
+                v.insert(v.end(),{p.x,p.y,p.z,n.x,n.y,n.z,d.x,d.y,d.z,0.9f,float(clast.parent),-1.f});
+            }
         }
     }
 
@@ -491,7 +655,7 @@ void generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uin
                     v.push_back(lq[vi].x); v.push_back(lq[vi].y); v.push_back(lq[vi].z);
                     v.push_back(aoV);
                     v.push_back((float)rid);
-                    v.push_back(0.0f);
+                    v.push_back(-1.0f); // gravel cannot receive a boulder strike
                     idx.push_back((uint32_t)base + (uint32_t)t);
                 }
                 base += 3.0f;
@@ -501,8 +665,16 @@ void generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uin
     }
 }
 
-void buildMaterialTexture(const World& w, std::vector<uint8_t>& out){
-    out.assign((size_t)SHORE_NX * SHORE_NZ * 4, 0);
+void buildMaterialTexture(const World& w, std::vector<uint8_t>& out,const RockRec* patch){
+    int i0=0,j0=0,i1=SHORE_NX,j1=SHORE_NZ;
+    if(patch && out.size()==size_t(SHORE_NX)*SHORE_NZ*4){
+        float reach=1.6f*std::max(patch->radiiRot.x,patch->radiiRot.z);
+        int n=int(std::ceil(reach/SHORE_CELL))+1;
+        int ix=int((patch->centerRad.x-SHORE_X0)/SHORE_CELL);
+        int iz=int((patch->centerRad.z-SHORE_Z0)/SHORE_CELL);
+        i0=std::max(0,ix-n); i1=std::min(i1,ix+n+1);
+        j0=std::max(0,iz-n); j1=std::min(j1,iz+n+1);
+    } else out.assign(size_t(SHORE_NX)*SHORE_NZ*4,0);
     auto encodeMat = [&](int matId, uint32_t flagsExtra, uint8_t* px){
         const MaterialRec& M = w.materialRec(matId);
         float d50 = M.p[1].y;
@@ -514,9 +686,9 @@ void buildMaterialTexture(const World& w, std::vector<uint8_t>& out){
         px[2] = (uint8_t)std::lround(encodeD50Class(d50));
         px[3] = (uint8_t)std::lround(nMul / 2.5f * 255.0f);
     };
-    for(int j = 0; j < SHORE_NZ; j++){
+    for(int j = j0; j < j1; j++){
         float z = SHORE_Z0 + ((float)j + 0.5f) * SHORE_CELL;
-        for(int i = 0; i < SHORE_NX; i++){
+        for(int i = i0; i < i1; i++){
             float x = SHORE_X0 + ((float)i + 0.5f) * SHORE_CELL;
             uint8_t* px = &out[((size_t)j * SHORE_NX + i) * 4];
             float h = w.heightAt(x, z);

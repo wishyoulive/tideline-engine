@@ -5,6 +5,7 @@
 #include "sim/coast_contract.h"
 #include "world/world.h"
 #include "physics/engine/coastal.h"
+#include "physics/engine/hydrology.h"
 #include <string>
 #include <vector>
 
@@ -20,8 +21,10 @@ public:
     int initMode = 0;
 
     bool init(const World& world, const std::string& mode, float seaLevel, double capillary);
+    static phys::CoastalMaterial materialAt(const World& world,double x,double z);
     void applyInitialWaveField(const float waveUbo[23][4]);
     void readParams();
+    void receiveRunoff(const phys::Hydrology& source);
     void step(double time, float dt, const float waveUbo[23][4],
               bool wading, float playerX, float playerZ, float playerVX, float playerVZ,
               float playerFootImpulse, double rainFlux);

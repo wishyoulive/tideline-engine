@@ -1,0 +1,90 @@
+# GPU memory and frame time
+
+The F1 Graphics tab and console expose the same controls. The renderer prints its
+texture estimate, memory budget and chosen dimensions at startup and on changes.
+
+| Control | Default | Effect |
+| --- | --- | --- |
+| `render.textureMiB` | 0 | Auto, or select 256 to 8192 MiB in F1. A manual budget can lower the automatic ceiling. |
+| `render.scale` | 1 | Upper bound on scene resolution along each axis. The output and UI stay full size. |
+| `render.targetFps` | 0 | Opt in to adaptive resolution in the interactive viewer. Set 0 for fixed resolution. |
+| `refl.scale` | 0.5 | Fraction of scene width and height for planar reflections, down to 0.25. |
+| `post.bloomScale` | 0.5 | Same range for both bloom buffers. |
+| `shadow.size` | 2048 | Preferred depth map width. Hardware dimensions, heap size and texture pressure can lower it. |
+
+For a fixed quality comparison, run the same camera, seed and warmup twice.
+
+```bash
+build/tideline --resolution 2160p --seed 1337 --warmup 8 --bench 60
+build/tideline --resolution 2160p --seed 1337 --warmup 8 --bench 60 --exec "set refl.scale 0.25; set post.bloomScale 0.25"
+```
+
+At a 3840 × 2160 scene, the second configuration saves 43,545,600 bytes of
+uncompressed render targets. Each secondary pass covers a quarter as many pixels.
+Check the logged scene dimensions before comparing results. Timing depends on
+hardware and content.
+
+## Policy
+
+- The planner reserves 25% of available local memory for other uses. With
+  `VK_EXT_memory_budget`, it checks pressure every 120 interactive frames.
+  Otherwise Vulkan Memory Allocator estimates the initial budget from heap sizes.
+- The estimate covers images, including about 132 MiB of persistent simulation
+  and world textures. It excludes swapchain images, staging, mesh buffers and
+  driver padding. The limit is soft. If minimum targets exceed it, the renderer
+  logs a warning. Reduce output dimensions on a memory-constrained device.
+- The renderer reduces oversized shadows, then bloom and reflection dimensions,
+  then remaining shadows and finally the scene down to 25% per axis.
+  Disabling reflections or setting bloom strength to zero leaves only placeholder
+  targets. Changing scene scale reuses the full-resolution UI and LDR images.
+- The interactive controller reads GPU timestamps every frame and evaluates a
+  smoothed time every 45 samples. It lowers resolution under sustained GPU load
+  and raises it slowly when spare time returns. It cannot fix CPU bottlenecks or
+  guarantee a minimum frame rate. Headless renders and benchmarks ignore this
+  controller.
+
+## Geometry
+
+Trunks and branches reuse two indexed meshes in the main and shadow passes.
+Each segment has a 20-byte instance record for taper, length, node ID and plant
+ID. The simulation still owns the moving transforms. Spatial cells cull groups of
+segments and adjacent visible groups share draws. Leaf ribbons keep their curved
+meshes and distance-based level of detail. Particle and precipitation billboards
+use a four-vertex instanced strip.
+
+Run the sizing and feedback tests without a GPU.
+
+```bash
+c++ -std=c++20 -Isrc tests/target_budget.cpp -o build/test-target-budget
+build/test-target-budget
+```
+
+## Measured frame times
+
+These are short headless runs on Linux using a Radeon RX 640 and RADV. Both
+builds used seed 1337, preset 1, eight warmup steps and the same Slang toolchain.
+The benchmark waits for frame completion. Each 720p row covers 60 frames. The
+4K rows cover 30 frames each. Mean FPS is 1,000 divided by the average frame
+duration in milliseconds. The reference is main at `da2ce7a`. The rebuild timings precede the final
+sun-shaft filter and a refactor of short-wave filtering in the ocean shader.
+
+| Output | Build and configuration | Median ms | 95th percentile ms | Mean FPS |
+| --- | --- | ---: | ---: | ---: |
+| 1280×720 | Reference, first run | 61.33 | 70.63 | 16.15 |
+| 1280×720 | Rebuild, first run | 60.86 | 71.54 | 16.20 |
+| 1280×720 | Rebuild, second run | 64.06 | 79.24 | 15.32 |
+| 1280×720 | Reference, second run | 65.42 | 73.85 | 15.36 |
+| 3840×2160 | Reference, native | 258.68 | 284.56 | 3.92 |
+| 3840×2160 | Rebuild, native | 235.94 | 279.65 | 4.08 |
+| 3840×2160 | Rebuild, native scene, quarter-size bloom and reflection on each axis | 219.21 | 265.76 | 4.40 |
+| 3840×2160 | Rebuild, 1920×1080 scene, quarter-size bloom and reflection on each axis | 99.11 | 127.60 | 9.85 |
+
+The 720p ranges overlap and the rebuild's 95th percentile was higher in both
+pairs. The single 4K comparison suggests testing reduced secondary passes
+first. It does not establish a sustained gain. All configurations on this
+device exceeded the 16.7 ms budget for 60 FPS. Scene scaling leaves the coastal
+simulation at full resolution. Use this command to reproduce the last row.
+
+```sh
+build/tideline --resolution 2160p --seed 1337 --preset 1 --warmup 8 --bench 30 --exec "set render.scale 0.5; set refl.scale 0.25; set post.bloomScale 0.25"
+```

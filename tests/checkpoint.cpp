@@ -1,0 +1,72 @@
+#include "sim/checkpoint.h"
+#include "core/pack.h"
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+using namespace tl;
+static std::string read(const char* path){
+    std::ifstream file(path,std::ios::binary);
+    return {std::istreambuf_iterator<char>(file),{}};
+}
+int main(){
+    Params p;
+    p.define("wind",2.25,"","",0,10);
+    assert(exportPack("params.pack",p));
+    p.set("wind",1);
+    assert(loadPack("params.pack",p) && p.get("wind")==2.25);
+    std::ofstream("invalid.pack")<<"tideline-pack 1\nwind 7\nunknown 5\n";
+    assert(!loadPack("invalid.pack",p) && p.get("wind")==2.25);
+    Checkpoint s;
+    s.seed=999; s.planet=true; s.latitude=5.5; s.longitude=-179.8; s.sector=-1;
+    s.player.waterKg=1.4; s.survival=true;
+    auto& w=s.work;
+    assert(!w.build(1,0,0,true,false));
+    assert(w.earthwork(11,3,1650,0.2,false,false));
+    assert(std::abs((3-w.elevation[11])*1650-w.sand)<1e-4);
+    assert(w.earthwork(11,w.elevation[11],1650,0.2,true,false));
+    assert(w.sand<0.001 && std::abs(w.elevation[11]-3)<1e-6);
+    phys::fol::Plant tree;
+    tree.species=phys::fol::Species::CoastalPine;
+    auto& trunk=tree.nodes.emplace_back();
+    trunk.radiusBase=trunk.radiusTip=0.1;
+    trunk.length=4;
+    for(int n=0;n<10 && w.timber==0;++n) assert(w.chop(tree,0,false));
+    assert(w.timber>4 && !w.chop(tree,0,false));
+    assert(w.build(1,0,0,true,false) && w.build(-0.8,0,0,false,false));
+    phys::PlayerEnvironment weather;
+    weather.rain=1; weather.airTempC=0;
+    w.advance(1,0.1,0,weather,s.player);
+    assert(w.sheltered && w.warmth>0 && weather.rain<0.1 && w.camps.back().fuel<0.65);
+    auto& item=s.items.emplace_back();
+    item.stowed=true;
+    item.shape=uint8_t(phys::fol::LeafShape::PineCone);
+    s.removed.push_back({3,22,item.shape});
+    s.strikes.push_back({3,{1,2,3},90});
+    s.crabs.emplace_back().x=-17.3;
+    s.reservoirs[150].snow=0.127;
+    s.footprints[27]=0xa23fee;
+    s.sectors[1].work.elevation[7]=0.0625;
+    assert(s.save("test.sav") && s.save("test.sav"));
+    Checkpoint loaded;
+    assert(loaded.load("test.sav"));
+    assert(loaded.survival && loaded.seed==999 && loaded.sector==-1 && loaded.items[0].stowed);
+    assert(loaded.strikes.size()==1 && loaded.strikes[0].rock==3 && loaded.strikes[0].energy==90);
+    assert(loaded.player.waterKg==1.4 && loaded.crabs[0].x==-17.3);
+    assert(loaded.reservoirs[150].snow==0.127 && loaded.footprints[27]==0xa23fee);
+    assert(loaded.sectors[1].work.elevation[7]==0.0625);
+    assert(loaded.save("copy.sav"));
+    loaded.hydroTime=phys::Hydrology::interval;
+    assert(!loaded.save("copy.sav"));
+    loaded.hydroTime=0;
+    loaded.sectors[150001]={};
+    assert(!loaded.save("copy.sav"));
+    loaded.sectors.erase(150001);
+    auto bytes=read("test.sav");
+    assert(bytes==read("copy.sav"));
+    bytes[20]^=1;
+    std::ofstream("corrupt.sav",std::ios::binary).write(bytes.data(),bytes.size());
+    assert(!loaded.load("corrupt.sav") && loaded.seed==999);
+    for(auto name:{"test.sav","copy.sav","corrupt.sav","params.pack","invalid.pack"}) std::remove(name);
+    std::printf("PASS excavation, felling, heat, shelter, atomic pack import, corruption rejection and %zu-byte exact checkpoint round trip\n",bytes.size());
+}

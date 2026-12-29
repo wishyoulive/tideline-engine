@@ -1,9 +1,11 @@
 #pragma once
 #include "gpu/vk.h"
+#include "render/target_budget.h"
 #include "audio/rock_mesh.h"
 #include "world/world.h"
 #include "core/math.h"
 #include "sim/coast_contract.h"
+#include "sim/surf_water.h"
 #include "sim/coast_world.h"
 #include "sim/coast_gpu_support.h"
 #include "physics/engine/foliage.h"
@@ -27,6 +29,7 @@ struct CameraState {
 };
 
 struct UiImage;
+struct Checkpoint;
 
 // Low-rate physical summary of the live swash solver for the audio pillar.
 struct SwashAudioStats {
@@ -58,12 +61,13 @@ public:
 
     bool init(Gpu& g, World& w, int width, int height, const std::string& shotPath, bool headlessMode);
     void shutdown();
-    void resizeTargets(int width, int height);
+    bool resizeTargets(int width, int height);
     void setShadowSize(int size);
     void simParticles(double time, float dt);
     // Foliage weather coupling (live physics / interactive fills this every frame).
     void setFoliageWeather(const phys::fol::FoliageWeather& w){ foliageWeather = w; foliageWeatherExternal = true; }
     void initFoliage();
+    void restoreTerrain(const Checkpoint& session);
     void rebuildFoliageMesh();
     void uploadFoliageBuffers();
     void stepFoliage(double time, float dt);
@@ -89,11 +93,15 @@ public:
     bool swashReady() const { return swashInited; }
     double swashInitialVolume() const { return simInitVolume; }
     AcousticRockMesh rockAudioMesh;
+    phys::Hydrology& hydrologyState() { return catchment; }
+    const phys::Hydrology& hydrologyState() const { return catchment; }
     phys::SceneQuery sceneQuery();
     phys::Surface surfaceAt(double x, double z) const;
     const phys::Impact& lastImpact() const { return foliage.motion.strongest; }
     size_t waterProbeCount() const { return probes.size(); }
     const float* shoreAudioTiles() const { return coastBackend == 1 && swTileShoreValid ? swTileShoreData.data() : nullptr; }
+    SurfWater surfWaterAt(float x, float z) const;
+    bool headlessAudio = false; // allow offline rendering with live acoustic source data
     const SwashAudioStats& swashAudioStats() const { return swAudio; }
     const WaveUboData& waveField() const { return waveData; }
     bool cameraUnderwater() const { return lastCamUnder; }
@@ -102,6 +110,13 @@ public:
     bool saveLdrPng(const std::string& path);
     bool saveReflDebugPng(const std::string& path);
     void regenerateSky();
+    bool streamPlanet(CameraState& cam, Checkpoint* session=nullptr);
+    void captureSession(Checkpoint&, const CameraState&, double time) const;
+    void restoreSession(Checkpoint&);
+    const char* strikeRock(Checkpoint&, const CameraState&);
+    void restoreRockStrikes(const Checkpoint&);
+    const char* useTool(Checkpoint&, const CameraState&, char action);
+    void updateFieldwork(Checkpoint&, double dt);
 
     // ---- windowed presentation ----
     bool initSwapchain(VkSurfaceKHR surface, int width, int height);
@@ -126,6 +141,12 @@ private:
     Img foamTex[2], foamAuxTex[2]; // ping-pong RGBA32F foam population (Ft,Fr,Gb,Nb) + aux (dx,dz,Ns,age)
     Img swashElevTex;            // R32F grid-resolution terrain elevation (+ rock obstacles for swash)
     Img matTex;                  // static canonical material texture (RGBA8 1024x640)
+    phys::Hydrology catchment;
+    Img catchmentTex;
+    Buf catchmentStaging;
+    bool catchmentDirty = false;
+    void advanceCatchment(double dt);
+    void uploadCatchment(VkCommandBuffer cmd);
     Img shoreTex[2];             // ping-pong canonical shore state RGBA32F: wetness, dz, compaction, armouring
     Img cloudNoiseTex;           // 512^2 RGBA8 tileable 2D cloud weather/cirrus noise
     Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume
@@ -177,6 +198,7 @@ private:
     int swTilePending = -1;
     double swTileAccum = 0.0;
     std::vector<float> swTileShoreData; // per-tile mean wetness, bed dz, wet+foam proxy
+    std::vector<SurfWaterSum> swTileWater;
     bool swTileShoreValid = false;
     SwashAudioStats swAudio;
     uint32_t precipitationCount = 0;
@@ -206,7 +228,10 @@ private:
     struct FoliageDrawRange {
         float cx=0, cz=0, radius=0, plantRadius=0;
         uint32_t first=0, count=0, coarseFirst=0, coarseCount=0;
+        uint32_t tubeFirst[2]{}, tubeCount[2]{}; // stems, branches
     };
+    VkDeviceSize foliageInstanceOffset = 0;
+    uint32_t tubeIndexFirst[2]{}, tubeIndexCount[2]{};
     std::vector<FoliageDrawRange> foliageRanges;
     std::vector<uint32_t> foliagePlantRange;
     uint32_t foliageNodeCap = 0, foliagePlantCap = 0;
@@ -282,7 +307,12 @@ private:
     void createImages(int width, int height);
     void destroyImages();
     void createSizeDependentImages();
-    void destroySizeDependentImages();
+    void destroySizeDependentImages(bool keepWindow = false);
+    uint64_t autoBudget = 0;
+    uint32_t budgetFrame = 0;
+    AdaptiveScale adaptive;
+    TargetPlan targetPlan(int width, int height, int shadow = 0) const;
+    bool targetsReady() const;
     void createSizeFramebuffers();
     void createWindowImages();
     void destroyWindowImages();
@@ -314,7 +344,10 @@ private:
     void fillCoastStaging();
     void uploadCoastSnapshotImmediate();
     void recordCoastUpload(VkCommandBuffer cmd);
-    void generateMeshes();
+    void generateMeshes(bool rocksOnly = false);
+    void uploadWorldData();
+    void refreshRocks();
+    void refreshBed(float cx,float cz,float radius);
     void uploadHeightmap();
     void initParticles();
     void updateUboBuffers(const CameraState& cam, double time, float dt);

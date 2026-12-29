@@ -40,7 +40,7 @@ struct alignas(16) RockRec {
     F4 mineralMix;  // x=quartz, y=feldspar, z=mica, w=mafic
     F4 clast;       // x=d50 [m], y=sigma_phi, z=matrix fraction, w=cement fraction
     F4 joints[5];   // n.xyz, d : joint plane dot(q,n) = d in local normalized q-space
-    F4 pad[16];     // reserved / future breakage state
+    F4 pad[16];     // [0] base, top, strike count, vent mask. [1..15] local unit direction + depth.
 };
 static_assert(sizeof(RockRec) == 512, "RockRec must be 512 bytes");
 
@@ -56,7 +56,7 @@ static_assert(sizeof(WorldData) == 36864, "WorldData layout must match shaders/s
 //   u[2]=(time,seaLevel,gravity,friction) u[3]=(capillary,exnerErode,exnerDeposit,rhoBulk)
 //   u[4]=(mobileDepth,armourRate,compactRate,maxDz)
 //   u[5]=(windSpeed,windAngle,windDrag,capillaryScale)
-//   u[6]=(sedimentErode,sedimentDeposit,shieldsCrit,settling) u[7]=(pad...)
+//   u[6]=(sedimentErode,sedimentDeposit,shieldsCrit,settling) u[7]=(dryTau,retention,gain,applyRunoff)
 struct ShoreUB { float u[8][4]; };
 static_assert(sizeof(ShoreUB) == 128, "ShoreUB must be 128 bytes");
 
@@ -87,9 +87,19 @@ enum MatFlagBits : uint32_t {
     MF_CLIFF = 32u      // terrain bedrock / headland
 };
 
+struct RockClast {
+    V3 center;
+    float radius, massKg;
+    uint32_t parent;
+};
+struct FractureResult {
+    float massKg=0, ventedAirKg=0;
+};
+FractureResult fractureRock(class World& w, uint32_t rock, V3 point, float joules);
+
 void buildMaterialTable(std::vector<MaterialRec>& mats);
 void buildRockSpecs(class World& w);
-void buildMaterialTexture(const World& w, std::vector<uint8_t>& rgbaOut);
+void buildMaterialTexture(const World& w, std::vector<uint8_t>& rgbaOut,const RockRec* patch=nullptr);
 
 // Deterministic boulder solid representation shared by mesh, swash obstacle, mass and shading.
 float rockSurfaceRadius(const RockRec& r, V3 dir);

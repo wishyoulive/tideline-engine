@@ -3,6 +3,7 @@
 // All sound is synthesized at runtime from math + simulation state. No sample assets.
 // See docs/AUDIO.md for architecture, physical mapping and integration notes.
 #include <cstdint>
+#include "sim/surf_water.h"
 
 namespace tl {
 
@@ -37,6 +38,7 @@ struct SurfSource {
     float x = 0, y = 0, z = 0;       // world position (shoreline emitter)
     float strength = 1.0f;           // relative source amplitude
     float activity = -1.0f;          // local swash activity 0..1, negative if unavailable
+    SurfWater water;
 };
 struct AcousticScene {
     void* heightUser = nullptr;
@@ -57,6 +59,7 @@ struct AcousticScene {
     float waveRmsHeight = 0.0f;
     float windSpeed = 0.0f;
     float foam = 0.15f;
+    SurfWater listenerWater;
     const AcousticRockMesh* rockMesh = nullptr; // borrowed during synchronous propagation only
 };
 

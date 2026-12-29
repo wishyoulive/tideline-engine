@@ -5,6 +5,11 @@
 namespace tl {
 
 float World::shoreZ(float x) const {
+    if (isPlanet && !shoreSamples.empty()) {
+        const float u = clampf(x-HM_MIN,0,HM_SPAN);
+        const int i = std::min(HM-1,int(u));
+        return mixf(shoreSamples[i],shoreSamples[i+1],u-i);
+    }
     float base = 5.0f + 3.2f*std::sin(x*0.021f + 0.4f) + 1.1f*std::sin(x*0.053f + 1.7f) + 0.45f*std::sin(x*0.11f + 0.2f);
     float bay = 3.5f * std::sin(x * 0.0085f + 2.1f);
     // rocky headlands protruding into the sea on both sides of the central bay
@@ -26,6 +31,7 @@ static inline float wp_terrace(float s, float x, float z){
 }
 
 float World::heightAtRaw(float x, float z) const {
+    if (isPlanet && !heights.empty()) return heightAt(x,z);
     float sz = shoreZ(x);
     float s = z - sz;
     float h;
@@ -84,6 +90,12 @@ float World::heightAtRaw(float x, float z) const {
 }
 
 void World::generate(uint32_t s){
+    isPlanet = false;
+    planetSector = 0;
+    latitude = longitude = 0;
+    site = {};
+    planetStream.reset();
+    shoreSamples.clear();
     seed = s;
     heights.resize(HM*HM);
     for(int j=0;j<HM;j++){
@@ -142,6 +154,10 @@ void World::generate(uint32_t s){
             }
         }
     }
+    finishTerrain();
+}
+
+void World::finishTerrain(){
     presets = {
         // sun elevation in degrees: keep preset 1 as golden hour (sun above horizon enough for
         // readable water colour/translucency) and give presets 2-4 real daylight sea states.
@@ -150,7 +166,7 @@ void World::generate(uint32_t s){
         { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 32.0, -42.0, 12.0 },
         { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 18.0, -28.0, 10.0 },
     };
-    if(variation()){
+    if(variation() || isPlanet){
         // Preserve each camera's elevation relative to the beach and avoid
         // placing the player inside a generated outcrop.
         for(auto& c : presets){

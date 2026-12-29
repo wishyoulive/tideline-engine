@@ -41,6 +41,19 @@ int main(int argc, char**) {
     };
     const double right = sample(4), left = sample(-4);
     assert(right>left+0.0001);
+    Params::I().define("swash.foam.initFt",0.0005,"m","surface gas",0,1);
+    Params::I().define("swash.foam.initGb",0.0001,"m","submerged gas",0,1);
+    renderer.harvestedParts().clear();
+    renderer.headlessAudio = true;
+    renderer.initSwash("beach",0);
+    for(int i=0;i<4;++i)
+        if(!renderer.renderFrame(CameraState{},i/60.0,1.0f/60,true)) std::abort();
+    const auto water = renderer.surfWaterAt(0.125,-39.875);
+    std::printf("surface=%.0f submerged=%.0f depth=%.3f radius=%g TKE=%g\n",
+                water.surfacePerM2,water.submergedPerM2,water.depthM,water.radiusM(),water.tkeM2S2);
+    assert(water.valid() && water.coverage>0.9f && water.depthM>1);
+    assert(water.surfacePerM2>0 && water.submergedPerM2>0 && water.radiusM()>0);
+    assert(!renderer.surfWaterAt(999,0).valid());
     renderer.shutdown();
     gpu.shutdown();
     std::printf("PASS %s water responds to reversed body momentum\n",cpu ? "CPU" : "GPU");

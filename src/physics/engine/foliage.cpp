@@ -783,6 +783,7 @@ void computeTransforms(Plant& p){
         Q local = qmul(bend, rest);
         if(n.parent < 0){
             Q yq = qaxis(0,1,0,p.yaw);
+            if(p.fallAngle>0) yq = qmul(qaxis(std::cos(p.fallYaw),0,-std::sin(p.fallYaw),p.fallAngle),yq);
             V3d ao = qrot(yq, V3d{n.attach[0], n.attach[1], n.attach[2]});
             n.worldPos[0] = p.x + ao.x;
             n.worldPos[1] = p.y + ao.y;
@@ -1243,6 +1244,11 @@ void FoliageSystem::stepDetached(double dt, const FoliageWeather& env){
     for (auto& p : detached) objects.push_back(&p);
     rd::Vec3 wind{std::sin(env.windDirRad),0,std::cos(env.windDirRad)};
     motion.advance(dt,objects,env,wind*env.windSpeed);
+    for (auto& part : detached) if (part.servingKg()>0 && dt>0) {
+        const double temp = std::clamp(env.airTempC,-10.0,50.0);
+        const double decay = std::exp2((temp-20)/10)*(1+env.humidity+part.inWater);
+        part.spoilage = std::min(1.0,part.spoilage+decay*dt/(36*3600));
+    }
 }
 
 static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
@@ -1253,6 +1259,8 @@ static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
     DetachedPart part;
     part.plant = (uint32_t)bestPlant; part.node = (uint32_t)lf.node; part.leaf = (uint32_t)bestLeaf;
     part.shape = (uint8_t)lf.shape;
+    part.length = lf.length;
+    part.width = lf.width;
     double L = lf.length, W = lf.width;
     double cyLocal = 0.0, r = 0.09;
     if(lf.shape == LeafShape::CoconutCluster){
@@ -1343,7 +1351,7 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
 }
 
 void FoliageSystem::clear(){
-    plants.clear(); detached.clear(); motion = {}; snapshot = FoliageSnapshot{};
+    plants.clear(); crabs.clear(); detached.clear(); motion = {}; snapshot = FoliageSnapshot{};
     structureVersion = 1;
 }
 
@@ -1368,6 +1376,7 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
     bool structureChanged = false;
     for(size_t pi = 0; pi < plants.size(); ++pi){
         Plant& p = plants[pi];
+        if(p.animal || p.construction || p.looseOrgan || p.fallAngle>0) continue;
         uint32_t beforeNodes = (uint32_t)p.nodes.size();
         uint32_t beforeLeaves = (uint32_t)p.leaves.size();
         const FoliageLocalEnv* le = (locals && pi < locals->size()) ? &(*locals)[pi] : nullptr;
@@ -1390,6 +1399,7 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
         }
         if(p.nodes.size() != beforeNodes || p.leaves.size() != beforeLeaves) structureChanged = true;
     }
+    if(!crabs.empty()) stepWildlife(dt,env);
     if(structureChanged) structureVersion++;
 }
 
@@ -1424,12 +1434,17 @@ void FoliageSystem::updateSnapshot(){
         // species tint & seed variation
         gp.b[3] = (float)(p.species == Species::CoconutPalm ? 1.0 : (p.species == Species::CoastalPine ? 2.0 :
                          (p.species == Species::DuneGrass ? 3.0 : 4.0)));
+        if (p.construction) gp.b[0] = -p.ember;
+        if (p.animal) {
+            gp.a[3]=float(snapshot.plantNodeBase[pi]);
+            gp.b[3]=-1.0f;
+        }
         snapshot.plants.push_back(gp);
         for(uint32_t ni = 0; ni < (uint32_t)p.nodes.size(); ++ni){
             const auto& n = p.nodes[ni];
             FoliageGpuNode gn{};
             gn.pos[0] = (float)n.worldPos[0]; gn.pos[1] = (float)n.worldPos[1]; gn.pos[2] = (float)n.worldPos[2];
-            gn.scale = 1.0f;
+            gn.scale = p.animal && p.dead ? 0.0f : 1.0f;
             if(n.kind == NodeKind::Leaf && n.leafIndex < p.leaves.size()){
                 const Leaf& lf = p.leaves[n.leafIndex];
                 if(lf.abscised || !lf.alive) gn.scale = 0.0f;
@@ -1457,7 +1472,7 @@ void FoliageSystem::updateDetachedTransforms(){
         V3d off = qrot(q, V3d{part.centerLocal[0],part.centerLocal[1],part.centerLocal[2]}) * node.scale;
         // Negative scale tells the vertex shader to skip plant bending and
         // heightfield clamping. The rigid solver owns the whole transform.
-        node.scale = -node.scale;
+        node.scale = part.stowed ? 0 : -node.scale;
         node.pos[0] = float(part.pos[0]-off.x);
         node.pos[1] = float(part.pos[1]-off.y);
         node.pos[2] = float(part.pos[2]-off.z);

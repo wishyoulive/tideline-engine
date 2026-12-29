@@ -99,7 +99,7 @@ void Renderer::recordProbes(VkCommandBuffer cmd) {
                                  std::clamp(int(fz)-patchSide/2,0,SWASH_NZ-patchSide)});
     };
     if (!headless) request(playerFeet.x,playerFeet.z);
-    for (auto& p : foliage.detached) if(!p.held) request(float(p.pos[0]),float(p.pos[2]));
+    for (auto& p : foliage.detached) if(!p.held && !p.stowed) request(float(p.pos[0]),float(p.pos[2]));
     if (pendingProbes.empty()) return;
     VkBufferImageCopy regions[maxPatches]{};
     auto copy = [&](Img& image, int channel) {

@@ -3,6 +3,8 @@
 
 #include "app/interactive.h"
 #include "app/camera.h"
+#include "sim/checkpoint.h"
+#include "core/pack.h"
 #include "physics/engine/player.h"
 #include "core/params.h"
 #include "core/precipitation.h"
@@ -23,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <string_view>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -194,6 +197,8 @@ struct Selftest {
 
 int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     AppOptions opt = optIn;
+    Checkpoint local;
+    Checkpoint& session = opt.session ? *opt.session : local;
     auto& P = Params::I();
     if(world.presets.empty()){ fprintf(stderr, "[tideline] no camera presets\n"); return 2; }
     if(presetIdx < 1 || presetIdx > (int)world.presets.size()) presetIdx = 1;
@@ -225,7 +230,11 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         P.set("sun.azimuth", pre.sunAzDeg, false);
         P.set("render.fov", pre.fovDeg, false);
     };
+    double initialElevation=P.get("sun.elevation");
+    double initialAzimuth=P.get("sun.azimuth");
     applyPreset(presetIdx);
+    P.set("sun.elevation",initialElevation);
+    P.set("sun.azimuth",initialAzimuth);
     if(opt.camOverride){
         cam.pos = opt.camPos; cam.yawDeg = opt.camYaw; cam.pitchDeg = opt.camPitch;
     }
@@ -314,6 +323,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         }
     }
 
+    if(opt.loaded) renderer.restoreTerrain(session);
     renderer.initSwash(opt.simInit, P.getf("ocean.tide", 0.0));
     {
         const auto& pre = world.presets[(size_t)presetIdx - 1];
@@ -325,6 +335,10 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         }
     }
     double tSim = world.presets[(size_t)presetIdx - 1].time - 3.0 + opt.warmup / 30.0 + 0.016;
+    if(opt.loaded){
+        renderer.restoreSession(session);
+        tSim=session.time;
+    }
     windowSetTitle(win, "Tideline Engine");
     consoleAppend(console, "physics: PhysicsEngine/CoastalSim (384x240, engine-owned) drives live scene snapshots", consoleCols(ui));
 
@@ -377,6 +391,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         acScene.windSpeed = windSpeed;
         acScene.foam = clampf(acousticFoamProxy, 0.0f, 1.5f);
         float strength = clampf((0.55f + 0.45f * amp / 0.235f) * std::max(0.25f, swell), 0.25f, 2.2f);
+        acScene.listenerWater = renderer.surfWaterAt(cam.pos.x,cam.pos.z);
         acScene.surfSourceCount = 0;
         // find shoreline crossings (terrain height == tide) for x samples near the listener
         static const float xOffs[9] = { -72.0f, -50.0f, -32.0f, -16.0f, 0.0f, 16.0f, 32.0f, 50.0f, 72.0f };
@@ -400,6 +415,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                         SurfSource ss; ss.x = x; ss.y = tide; ss.z = zs;
                         // nearer breakers slightly stronger; outer sources weight down
                         ss.strength = strength * (0.65f + 0.35f / (1.0f + std::sqrt(d2) * 0.02f));
+                        ss.water = renderer.surfWaterAt(x,zs);
                         ss.activity = sampleShoreAudio(renderer.shoreAudioTiles(), x, zs).activity;
                         if(ss.activity >= 0) ss.strength *= 0.8f + 0.5f * ss.activity;
                         cands[nc].d2 = d2; cands[nc].s = ss; ++nc;
@@ -422,6 +438,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 float dx = fx * std::cos(a) + rx * std::sin(a);
                 float dz = fz * std::cos(a) + rz * std::sin(a);
                 SurfSource ss; ss.x = cam.pos.x + dx * 42.0f; ss.y = tide; ss.z = cam.pos.z + dz * 42.0f;
+                ss.water = renderer.surfWaterAt(ss.x,ss.z);
                 ss.strength = strength; acScene.surfSources[acScene.surfSourceCount++] = ss;
             }
         }
@@ -467,7 +484,15 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     bool audioStatusLogged = false;
     double lastEscTime = -10.0;
 
-    phys::Player player;
+    auto& player=session.player;
+    auto saveSession=[&](){
+        renderer.captureSession(session,cam,tSim);
+        const std::string path=opt.savePath.empty() ? "tideline.sav" : opt.savePath;
+        bool ok=session.save(path);
+        consoleSetStatus(console,ok ? "Saved "+path : "Cannot save "+path);
+        fprintf(stderr,"[save] %s %s\n",ok ? "saved" : "failed",path.c_str());
+        return ok;
+    };
     bool selftestJump = false;
     std::string walkHint;
     auto hudStatus = [&]() {
@@ -476,7 +501,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     };
     auto redrawUi = [&](bool hudOnly){
         UiCanvas cv;
-        cv.begin(ui, !ui.dirty && hudOnly && lastHudOnly && lastCaptured == in.mouseCaptured);
+        cv.begin(ui, !session.survival && !ui.dirty && hudOnly && lastHudOnly && lastCaptured == in.mouseCaptured);
         lastHudOnly = hudOnly;
         lastCaptured = in.mouseCaptured;
         if(console.open) consoleDraw(ui, console);
@@ -490,7 +515,10 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         hud.W = ui.w; hud.H = ui.h;
         hud.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
         hud.status = hudStatus();
-        drawHud(ui, hud);
+        if(!session.survival) drawHud(ui,hud);
+        else if(!console.open && !gui.open && hud.status && *hud.status)
+            cv.textShadow(16,std::max(0,ui.h-32),ui.w>=1000 ? 2 : 1,hud.status,247,237,204);
+
         if(gui.open) settingsDraw(ui, gui);
         ui.dirty = true;
     };
@@ -627,10 +655,14 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
         }
 
+        if(in.keyPressed[VK_F5] && !console.open && !gui.open) saveSession();
+        if(in.keyPressed[VK_F6] && !console.open && !gui.open)
+            consoleSetStatus(console,exportPack("tideline.pack",P) ? "Exported tideline.pack" : "Cannot export pack");
         if(in.keyPressed[VK_F12]) pendingShot = nextShotPath();
 
+        const float climate = world.isPlanet ? float(world.site.annualTempC)-18.0f : 0.0f;
         const auto precip = precipitation(P, liveOk ? livePhysics.rainIntensity : 0.0f,
-                                          liveOk ? livePhysics.airTempC : 22.0f);
+                                          (liveOk ? livePhysics.airTempC : 22.0f)+climate);
         float footImp = 0.0f;
         if(gui.open){
             if(in.keyPressed[VK_ESCAPE]){ settingsOpen(gui, false, in); in.clearAll(); }
@@ -678,7 +710,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 else consoleSetStatus(console, "nothing ripe within reach");
             }
             for(int k = 0; k < 4; ++k){
-                if(in.keyPressed['1' + k] && k < (int)world.presets.size()){
+                if(!session.survival && in.keyPressed['1' + k] && k < (int)world.presets.size()){
                     applyPreset(k + 1);
                     ctx.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
                     consoleSetStatus(console, std::string("preset: ") + ctx.presetName);
@@ -686,12 +718,30 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
             // Use actual displacement after camera clamping. Preset changes and
             // free flight do not spend reserves or advance the walk simulation.
+            if(session.survival){
+                in.keyPressed['F']=false;
+                P.set("camera.walkMode",1);
+            }
+            if(renderer.streamPlanet(cam,&session)){
+                ctl.walker={};
+                ctx.presetName=world.presets[size_t(presetIdx)-1].name.c_str();
+                consoleSetStatus(console,"Entered a new coastal sector");
+            }
+            if(ctl.walkMode || !session.survival){
+                for(char key:std::string_view("QBHJKNVM")) if(in.keyPressed[int(key)]){
+                    consoleSetStatus(console,key=='M' ? renderer.strikeRock(session,cam) :
+                                     renderer.useTool(session,cam,key=='V' ? 'R' : key));
+                    break;
+                }
+            }
             using Player = phys::Player;
             auto& parts = renderer.harvestedParts();
             auto* held = Player::held(parts);
             V3 start = cam.pos;
             auto startSurface = renderer.surfaceAt(start.x,start.z);
-            float factor = float(player.speedFactor(held ? held->massKg : 0, startSurface.depth));
+            double payload=session.work.load();
+            for(auto& part:parts) if(part.held || part.stowed) payload+=part.massKg;
+            float factor = float(player.speedFactor(payload,startSurface.depth));
             ctl.update(in, dtSim, renderer, cam, P, factor);
             if(!ctl.walkMode && held){
                 Player::release(*held,0,0);
@@ -706,14 +756,30 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 env.rain = precip.liquid();
                 env.depth = std::max(0.0,surface.elevation()-ctl.walker.feet.y);
                 env.gravity = P.getf("core.gravity",9.81f);
+                session.work.advance(dtSim,cam.pos.x,cam.pos.z,env,player);
                 player.advance(dtSim, std::hypot(cam.pos.x-start.x,cam.pos.z-start.z),
-                    surface.bed-startSurface.bed, held ? held->massKg : 0, env);
+                    surface.bed-startSurface.bed, payload, env);
 
                 V3 forward,right,up;
                 World::cameraBasis(cam.yawDeg,cam.pitchDeg,forward,right,up);
                 float halfH = std::tan(radians(cam.fovDeg)*0.5f)*0.72f;
                 float side = std::min(0.34f,0.55f*halfH*ui.w/std::max(1,ui.h));
                 V3 hand = cam.pos + forward*0.72f + right*side - up*(0.62f*halfH);
+                if(in.keyPressed['U']){
+                    if(held){
+                        held->held=false;
+                        held->stowed=true;
+                        held=nullptr;
+                        consoleSetStatus(console,"Stowed");
+                    } else {
+                        for(auto it=parts.rbegin();it!=parts.rend();++it) if(it->stowed){
+                            it->stowed=false;
+                            held=&*it;
+                            break;
+                        }
+                        if(!held) consoleSetStatus(console,"Your pack is empty");
+                    }
+                }
                 auto* nearPart = held ? nullptr : Player::reachable(parts, cam.pos.x, cam.pos.y-ctl.eyeHeight*0.58f,cam.pos.z);
                 if(nearPart){
                     V3 toPart{float(nearPart->pos[0])-cam.pos.x,float(nearPart->pos[1])-cam.pos.y,
@@ -746,6 +812,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 if(in.keyPressed['X']){
                     if(!held) consoleSetStatus(console, "G to lift a fallen fruit first");
                     else switch(player.eat(*held)){
+                        case Player::Bite::Spoiled: consoleSetStatus(console,"Spoiled food"); break;
                         case Player::Bite::Empty: consoleSetStatus(console, "Only fibre remains  |  G drop"); break;
                         case Player::Bite::Full: consoleSetStatus(console, "Too full to eat"); break;
                         case Player::Bite::Chewing: consoleSetStatus(console, "Still chewing"); break;
@@ -767,7 +834,9 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     walkHint += organName(nearPart->shape);
                 } else walkHint += "E harvest  G lift  Shift run";
                 float hs = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
-                if(held) walkHint += "  T throw";
+                if(held) walkHint += "  T throw  U stow";
+                if(session.work.sheltered) walkHint += "  Sheltered";
+                if(session.work.warmth>1) walkHint += "  Warm by the fire";
                 if(ctl.walker.swimming) walkHint += "  Swimming";
                 if(ctl.walker.landingSpeed>1.5 && ctl.walker.grounded){
                     footImp = clampf(float(ctl.walker.landingSpeed/2.0),1.0f,2.0f);
@@ -986,6 +1055,12 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             snprintf(sig, sizeof(sig), "%d|%zu|%zu|%d|%zu|%s", (int)console.open, console.input.size(), console.cursor,
                      (int)console.blinkOn, console.log.size(), console.status.c_str());
             bool hudOnly = !gui.open && !console.open;
+            if(session.survival && hudOnly){
+                // Survival only draws contextual prompts. Camera movement and
+                // console caret blinking must not trigger a full UI upload.
+                snprintf(hudLine,sizeof(hudLine),"%s",hudStatus());
+                sig[0]=0;
+            }
             if(ui.dirty || gui.open || lastHudOnly != hudOnly ||
                lastHudLine != hudLine || lastConsoleSig != sig || lastConsoleInput != console.input){
                 redrawUi(hudOnly);
@@ -995,6 +1070,14 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
         }
 
+        if(!ctl.walkMode){
+            phys::PlayerEnvironment ambient;
+            ambient.airTempC=precip.airTempC;
+            ambient.rain=precip.liquid();
+            ambient.windSpeed=P.get("wind.speed",4.5);
+            session.work.advance(dtSim,cam.pos.x,cam.pos.z,ambient,player);
+        }
+        renderer.updateFieldwork(session,dtSim);
         // ---------------- present ----------------
         tSim += dtSim;
         renderer.pendingShotPath = pendingShot;
@@ -1206,6 +1289,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         fflush(stdout);
     }
 
+    if(!fatal && !opt.savePath.empty() && !saveSession()) fatal=true;
     if(audioOk){ audio.stop(); audio.shutdown(); }
     renderer.shutdown();
     gpu.shutdown();

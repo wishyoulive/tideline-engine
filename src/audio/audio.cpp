@@ -584,7 +584,7 @@ struct AudioEngine::Impl {
     void spawnFoamPop(float ampScale, float pan);
     void spawnRainDrop(float ampScale);
     void spawnBreaker(float strength, float pan);
-    void spawnUwBubble(float depth);
+    void spawnUwBubble(float depth, const acoustics::PropSurf* source = nullptr);
     void consumeEvents();
     void loadParams(AudioParams& out) const;
     void renderDSP(float* out, uint32_t frames);
@@ -809,7 +809,7 @@ void AudioEngine::Impl::spawnBreaker(float strength, float pan) {
     }
 }
 
-void AudioEngine::Impl::spawnUwBubble(float depth) {
+void AudioEngine::Impl::spawnUwBubble(float depth, const acoustics::PropSurf* source) {
     // Sample bubble radius from the dN/da ~ a^-3.5 size distribution.
     float aMin = 5.0e-4f, aMax = 5.0e-3f;
     float u = rngUwBubble.nextFloat();
@@ -818,13 +818,16 @@ void AudioEngine::Impl::spawnUwBubble(float depth) {
     float val = cMin - u * (cMin - cMax);
     float radius = std::pow(std::max(val, 1.0f), -0.4f);
     radius = clampf(radius, aMin, aMax);
+    if (source) radius = source->bubbleRadiusM * (0.85f+0.30f*u);
     float f0 = acoustics::minnaertFreq(radius, depth);
+    if (f0>0.45f*sr) return; // unresolved resonances must not alias into the audible band
     float tau = acoustics::minnaertDecayTau(radius, depth);
     float sizeScale = std::sqrt(radius / 1.0e-3f);
     float amp = (0.030f + 0.035f * rngUwBubble.nextFloat()) *
                 (0.55f + 0.75f * sizeScale) * (0.55f + 0.45f * saturate01(foamS));
     float pan = rngUwBubble.nextBipolar() * 0.8f;
-    pan += acCur.eventActivity * (acCur.eventPan - pan);
+    if (source) { pan = source->dirRight; amp *= source->eventGain; }
+    else pan += acCur.eventActivity * (acCur.eventPan - pan);
     float rise = f0 * (0.010f + 0.020f * rngUwBubble.nextFloat());
     for (auto& b : uwBubbles) {
         if (b.active) continue;
@@ -949,7 +952,7 @@ void AudioEngine::Impl::controlUpdate() {
     }
     fizzGrain += cFizz * (fizzTarget - fizzGrain);
     foamPopTimer -= 32.0f;
-    if (foamPopTimer <= 0.0f) {
+    if (foamPopTimer <= 0.0f && !acCur.measuredWater) {
         float popRate = 1.5f + 12.0f*activity + 14.0f * std::min(foam, 1.5f) + 3.0f * std::min(waveE, 2.0f) + 2.0f * std::min(flow, 4.0f);
         foamPopTimer = srd / std::max(0.3f, popRate) * (0.55f + 0.9f * rng.nextFloat());
         if (foam > 0.015f || waveE > 0.25f || activity > 0.15f) {
@@ -978,8 +981,18 @@ void AudioEngine::Impl::controlUpdate() {
         srcMod[i] += cGust * (srcModTarget[i] - srcMod[i]);
     }
 
-    // --- underwater Minnaert bubble triggers
-    if (uw > 0.02f) {
+    // A fixed voice pool bounds work at storm concentrations. Each emitter
+    // keeps its own bearing, radius and rates even for opposing wave fronts.
+    if (acCur.measuredWater) {
+        for (int i=0; i<acCur.surfCount; ++i) {
+            const auto& source = acCur.surf[i];
+            if (source.eventGain<=0) continue;
+            if (source.popRateHz>0 && rngPop.nextFloat()<source.popRateHz*ctrlDt)
+                spawnFoamPop(source.eventGain,source.dirRight);
+            if (uw>0.02f && source.bubbleRateHz>0 && rngUwBubble.nextFloat()<uw*source.bubbleRateHz*ctrlDt)
+                spawnUwBubble(depth,&source);
+        }
+    } else if (uw > 0.02f) {
         float rate = uw * (1.2f + 5.0f*activity + 0.30f * std::min(depth, 20.0f) +
                            3.0f * std::min(foam, 2.0f) + 0.5f * std::min(flow, 4.0f));
         // Poisson probability per control block

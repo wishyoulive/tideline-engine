@@ -37,7 +37,7 @@ struct RoundBody {
     double pos[3]{}, vel[3]{}, quat[4]{0,0,0,1}, angVel[3]{};
     double massKg = 0.05, radius = 0.08, dragArea = 0.01;
     double ageS = 0, groundY = 0;
-    bool resting = false, held = false;
+    bool resting = false, held = false, stowed = false;
     double stillTime = 0;
     double entryImpulse = 0;
     bool inWater = false;
