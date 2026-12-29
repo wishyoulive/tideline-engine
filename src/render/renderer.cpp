@@ -2297,32 +2297,38 @@ SurfWater Renderer::surfWaterAt(float x, float z) const {
     constexpr float tileSide = 32*SHORE_CELL;
     float u = (x-SHORE_X0)/tileSide, v = (z-SHORE_Z0)/tileSide;
     if (!(u>=0 && v>=0 && u<nx && v<nz)) return {};
+    float confidence=surfWaterEdgeWeight(std::min({u, v, nx-u, nz-v}));
+    bool cpu=coastBackend==0 && coast && coast->sim.grid;
+    if(!cpu && !(coastBackend==1 && swTileWater.size()==nx*nz)) return {};
     SurfWaterSum sum;
-    if (coastBackend==0 && coast && coast->sim.grid) {
-        // The CPU fallback has no readback. Sample the same 8 m footprint
-        // around the caller on demand at the propagation refresh cadence.
+    u = std::max(0.0f,u-0.5f); v = std::max(0.0f,v-0.5f);
+    int i = int(u), j = int(v);
+    for (int a=0;a<=1;++a) for (int b=0;b<=1;++b) {
+        int x0=std::min(i+a,nx-1), z0=std::min(j+b,nz-1);
+        float weight=(a ? u-i : 1-(u-i))*(b ? v-j : 1-(v-j));
+        if(!weight) continue;
+        if(!cpu){
+            sum.add(swTileWater[z0*nx+x0],weight);
+            continue;
+        }
+        // Use the same 8 m tile origins and interpolation as the Vulkan
+        // reduction. Moving the CPU footprint with the listener overweights
+        // a small, concentrated source at a four-tile junction by up to 4x.
         const auto& sim = coast->sim;
         const auto& grid = *sim.grid;
-        const int cx = int((x-sim.x0)/sim.cell), cz = int((z-sim.z0)/sim.cell);
-        const int r = int(std::round(0.5*tileSide/sim.cell));
-        for (int j=std::max(0,cz-r);j<std::min(sim.ny,cz+r);++j)
-        for (int i=std::max(0,cx-r);i<std::min(sim.nx,cx+r);++i) {
-            const size_t k = size_t(j)*sim.nx+i;
-            ++sum.cells;
+        SurfWaterSum tile;
+        for(int iz=z0*sim.ny/nz;iz<(z0+1)*sim.ny/nz;++iz)
+        for(int ix=x0*sim.nx/nx;ix<(x0+1)*sim.nx/nx;++ix){
+            size_t k=size_t(iz)*sim.nx+ix;
+            ++tile.cells;
             if (grid.h[k]<=0.01) continue;
-            ++sum.wet;
-            sum.surface += grid.Ns[k]; sum.submerged += grid.Nb[k];
-            sum.gas += grid.Gb[k]; sum.tke += sim.tke[k]; sum.depth += grid.h[k];
+            ++tile.wet;
+            tile.surface += grid.Ns[k]; tile.submerged += grid.Nb[k];
+            tile.gas += grid.Gb[k]; tile.tke += sim.tke[k]; tile.depth += grid.h[k];
         }
-    } else if (coastBackend==1 && swTileWater.size()==nx*nz) {
-        u = std::max(0.0f,u-0.5f); v = std::max(0.0f,v-0.5f);
-        int i = int(u), j = int(v);
-        for (int a=0;a<=1;++a) for (int b=0;b<=1;++b) {
-            const auto& tile = swTileWater[std::min(j+b,nz-1)*nx+std::min(i+a,nx-1)];
-            sum.add(tile,(a ? u-i : 1-(u-i))*(b ? v-j : 1-(v-j)));
-        }
+        sum.add(tile,weight);
     }
-    return sum.mean();
+    return sum.mean(confidence);
 }
 
 // Three 10 KiB planes at 20 Hz, consumed after the existing frame fence.

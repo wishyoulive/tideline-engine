@@ -4,19 +4,30 @@
 
 namespace tl {
 
+// Fade the reliability of a finite solver window over its outermost tile.
+// A dry cell inside the domain is a valid measurement, distinct from an
+// offshore point where no measurements exist.
+inline float surfWaterEdgeWeight(float tilesToEdge) {
+    if (!(tilesToEdge > 0)) return 0;
+    const float t = std::min(tilesToEdge,1.0f);
+    return t*t*(3-2*t);
+}
+
 // Solver data at one source. A missing sample (negative coverage) permits
 // offline scenes and sources beyond the active area to use the sea-state model.
 struct SurfWater {
     float coverage = -1;
     float surfacePerM2 = 0, submergedPerM2 = 0;
     float gasDepthM = 0, tkeM2S2 = 0, depthM = 0;
+    float confidence = 1;
     bool valid() const {
-        return coverage >= 0 && coverage <= 1 && surfacePerM2 >= 0 && submergedPerM2 >= 0 &&
+        return confidence >= 0 && confidence <= 1 && coverage >= 0 && coverage <= 1 && surfacePerM2 >= 0 && submergedPerM2 >= 0 &&
                gasDepthM >= 0 && tkeM2S2 >= 0 && depthM >= 0 &&
                std::isfinite(surfacePerM2+submergedPerM2+gasDepthM+tkeM2S2+depthM);
     }
+    float weight() const { return valid() ? confidence : 0; }
     float radiusM() const {
-        if (gasDepthM <= 0 || submergedPerM2 <= 0) return 0;
+        if (!valid() || gasDepthM <= 0 || submergedPerM2 <= 0) return 0;
         return std::clamp(std::cbrt(0.2387324146f*gasDepthM/submergedPerM2),1e-5f,2e-3f);
     }
 };
@@ -30,11 +41,11 @@ struct SurfWaterSum {
         submerged += w*v.submerged; gas += w*v.gas; tke += w*v.tke; depth += w*v.depth;
         return *this;
     }
-    SurfWater mean() const {
-        if (!(cells > 0) || !(wet >= 0 && wet <= cells)) return {};
-        if (wet == 0) return SurfWater{0};
+    SurfWater mean(float confidence=1) const {
+        if (!(confidence >= 0 && confidence <= 1) || !(cells > 0) || !(wet >= 0 && wet <= cells)) return {};
+        if (wet == 0) return SurfWater{0,0,0,0,0,0,confidence};
         SurfWater result{float(wet/cells),float(surface/wet),float(submerged/wet),
-                         float(gas/wet),float(tke/wet),float(depth/wet)};
+                         float(gas/wet),float(tke/wet),float(depth/wet),confidence};
         return result.valid() ? result : SurfWater{};
     }
 };
