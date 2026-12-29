@@ -88,6 +88,7 @@ Windows executable.
 
 ```sh
 python3 tests/run_features.py
+python3 tests/run_physics.py
 python3 tests/run_water_contact.py
 python3 tests/run_world.py
 python3 tests/coast_optics.py
@@ -115,3 +116,31 @@ submerged sun and seabed checks.
 | Rendering | [Budget feedback, geometry instancing](RENDER_BUDGET.md), improved ocean, sky and underwater optics | Tiled 32K shadows, hardware ray tracing, native Windows profiling, multi-GPU coverage and sustained 4K60 |
 | Biology and gameplay | Cellular plants, [one crab species](ECOLOGY.md), tools, camps and inventory | Complex succession, articulated interaction, diseases, settlement economies and civilizations |
 | Space | Separate [six-body system and orbital survey](MISSION.md) with telemetry | Launch, controlled re-entry and landing, construction, colonies, stellar populations, galaxies, cosmological evolution and travel between scales |
+
+### Standalone physics checks
+
+`python3 tests/run_physics.py` discovers every `tools/physics/*_test.cpp` suite
+and links it to the physics objects from the current Linux build. Rebuild after
+editing engine code. Use `--jobs 1` on a memory-constrained machine, or pass
+module names to select specific tests. For example, run
+`python3 tests/run_physics.py rigid_dem coastal weather3d`.
+Each module writes its own compiler and test output in `build/kernels/`.
+The process returns a nonzero status if any module fails.
+
+### Release verification
+
+On the Linux build, all 18 feature suites and 27 standalone physics suites
+passed. They overlap on a few modules. The rigid and granular suite reported
+60 passing checks and the weather suite reported 102. The CPU and GPU coast
+backends passed the water-reaction and sector travel tests. All four extreme
+inputs, seven seam captures and four optics checks passed on a Radeon RX 640.
+The selected swash groups listed above reported 293 passes, zero warnings
+and zero failures across the rebuild and final lighting pass. The clean build
+also reproduced the 25 embedded shader modules and passed all 43 static
+and smoke checks.
+
+The Windows x64 build passed 33 window checks through Wine and Xwayland.
+A Survival checkpoint from that executable loaded in another process and
+in the Linux build. The audio tests verified synthesized samples and channel
+responses. The Wine environment had no active playback device. Native Windows
+performance and other GPUs still need testing.
