@@ -56,6 +56,7 @@ CASES = {
     "impulse_tiles": ["tests/impulse_tiles.cpp"],
     "planet": ["tests/planet_stream.cpp", *WORLD],
     "drainage": ["tests/drainage.cpp", "src/world/drainage.cpp", "src/physics/engine/planet.cpp"],
+    "surface_route": ["tests/surface_route.cpp", "src/world/surface_route.cpp", "src/physics/engine/planet.cpp"],
     "river_chart": ["tests/river_chart.cpp", *WORLD],
     "grip": ["tests/grip.cpp"],
     "grip_mesh": ["tests/grip_mesh.cpp"],
