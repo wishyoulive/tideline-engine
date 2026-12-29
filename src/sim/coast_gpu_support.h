@@ -10,8 +10,8 @@
 
 namespace tl {
 
-struct SwashUB { float u[22][4]; void zero(){ for(auto& r:u) for(float& v:r) v=0.0f; } };
-static_assert(sizeof(SwashUB) == 352, "SwashUB must be 352 bytes");
+struct SwashUB { float u[12][4]; void zero(){ for(auto& r:u) for(float& v:r) v=0.0f; } };
+static_assert(sizeof(SwashUB) == 192, "SwashUB must be 192 bytes");
 struct FoamUB { float f[12][4]; void zero(){ for(auto& r:f) for(float& v:r) v=0.0f; } };
 static_assert(sizeof(FoamUB) == 192, "FoamUB must be 192 bytes");
 

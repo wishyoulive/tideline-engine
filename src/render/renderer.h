@@ -6,6 +6,7 @@
 #include "core/math.h"
 #include "core/detail.h"
 #include "sim/coast_contract.h"
+#include "sim/impulse_tiles.h"
 #include "sim/wave_timestep.h"
 #include "sim/surf_water.h"
 #include "sim/coast_world.h"
@@ -171,6 +172,8 @@ private:
     void advanceLooseBodies(double dt);
     Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore, uboFoam;
     Buf waveUbo;                 // 368 B shared WaveUB for GPU coast boundary
+    Buf impulseBuf;
+    ImpulseTiles impulseTiles;
     uint32_t swashUboStride = 256;
     Buf worldDataBuf;            // SSBO: MaterialRec[32] + RockRec[64]
     WaveUboData waveData{};

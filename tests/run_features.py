@@ -22,6 +22,7 @@ CASES = {
     "fracture": ["tests/fracture.cpp", *WORLD],
     "hydrology": ["tests/hydrology.cpp"],
     "thermal_grid": ["tests/thermal_grid.cpp"],
+    "impulse_tiles": ["tests/impulse_tiles.cpp"],
     "planet": ["tests/planet_stream.cpp", *WORLD],
     "surf": ["tests/surf_sound.cpp", *AUDIO],
     "ecology": ["tests/ecology.cpp", *PLANTS],

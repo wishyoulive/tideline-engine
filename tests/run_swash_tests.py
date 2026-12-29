@@ -539,8 +539,9 @@ def test_static():
         consts[name] = float(m.group(1)) if m else None
         SUITE.check(tid, "grid constant %s == %s" % (name, want), consts[name] == float(want), "got %s" % consts[name])
     sup = open(os.path.join(src, "sim", "coast_gpu_support.h"), encoding="utf-8", errors="replace").read()
-    SUITE.check(tid, "SwashUB 352 bytes including eight body reactions",
-                "static_assert(sizeof(SwashUB) == 352" in sup and "float4 u[22];" in kernel, "")
+    SUITE.check(tid, "SwashUB 192 bytes and sparse body impulse buffer",
+                "static_assert(sizeof(SwashUB) == 192" in sup and "float4 u[12];" in kernel and
+                16 in binds and "StructuredBuffer<float> bodyImpulses" in kernel, "")
     SUITE.check(tid, "CPU fallback grid contract 384x240 @ 0.6667", "COAST_CPU_NX   = 384" in swh and "COAST_CPU_NZ   = 240" in swh, "")
     common = open(os.path.join(shaders, "common.slang"), encoding="utf-8", errors="replace").read()
     for name, want in [("SWASH_X0", -128.0), ("SWASH_Z0", -72.0), ("SWASH_CELL", 0.25), ("SWASH_NX", 1024), ("SWASH_NZ", 640)]:

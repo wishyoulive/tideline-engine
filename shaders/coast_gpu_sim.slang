@@ -20,7 +20,7 @@
 //     production from shear + breaking, advected foam with breaking generation / decay /
 //     stranding / re-entrainment, Shields-parameter sediment resuspension + settling.
 //
-// SwashUB layout (matches src/sim/coast_gpu_support.h, 352 bytes = float4 u[22]):
+// SwashUB layout (matches src/sim/coast_gpu_support.h, 192 bytes = float4 u[12]):
 //   u[0]=(nx,nz,substep,frame) u[1]=(x0,z0,cell,dt) u[2]=(time,seaLevel,g,manning_n)
 //   u[3]=(infiltration,evaporation,drainage,foamGen)
 //   u[4]=(foamDecay,foamStrand,foamMinDepth,foamMax)
@@ -28,9 +28,8 @@
 //   u[6]=(inflowAmp2,inflowPeriod2,inflowPhase,minDepth)
 //   u[7]=(sedimentErode,sedimentDeposit,maxSpeed,pad)
 //   u[8]=(turbCs,turbDamp,shieldsCrit,settling) u[9]=(windDrag,windSpeed,windAngle,hasFootprints)
-//   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,count)
-//   u[12..19]=(cellX,cellZ,deltaQx,deltaQz) for body drag impulses
-//   u[20..21]=outward discharge per neighbour at water entry
+//   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,hasBodyImpulses)
+//   Binding 16 stores a sparse directory of 8x8 blocks of body impulses.
 //   u[7].w = canonical shore/material flag (1 = matTex + shoreTex canonical bed, 0 = legacy hash path)
 
 #include "surface.slang"
@@ -44,7 +43,7 @@
 // Legacy scalar F branch is bit-preserved behind FoamUB.f[6].z (swash.foam.population=0).
 
 struct SwashUB {
-    float4 u[22];
+    float4 u[12];
 };
 struct FoamUB {
     float4 f[12];
@@ -74,6 +73,7 @@ struct WaveUB {
 [[vk::binding(11, 0)]] RWTexture2D<float4> foamOut;
 [[vk::binding(12, 0)]] RWTexture2D<float4> foamAuxOut;
 [[vk::binding(13, 0)]] ConstantBuffer<FoamUB> fub;
+[[vk::binding(16, 0)]] StructuredBuffer<float> bodyImpulses;
 
 static const float SW_PI = 3.14159265358979;
 static const float SW_TWO_PI = 6.28318530717959;
@@ -1192,23 +1192,17 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         }
     }
 
-    // A body returns the opposite horizontal drag impulse on the first
-    // substep. Bilinear weights sum to one in the wet interior.
+    // One directory load shared by the wave, only on the first substep
+    // with reactions. Inactive tiles skip the impulse field entirely.
     if (ub.u[11].w > 0.0 && h > minDepth) {
-        float2 delta = float2(0,0);
-        for (int b=0; b<int(ub.u[11].w); ++b) {
-            float4 impulse = ub.u[12+b];
-            float2 w = saturate(1.0-abs(float2(i,j)-impulse.xy));
-            delta += (w.x*w.y)*impulse.zw;
-            // Symmetric four-cell pressure pulse with zero net horizontal impulse.
-            float2 dir = float2(i,j)-floor(impulse.xy+0.5);
-            if (dot(dir,dir)==1.0)
-                delta += dir*ub.u[20+b/4][b%4];
+        uint start = uint(bodyImpulses[(id.y >> 3) * uint(NX >> 3) + (id.x >> 3)]);
+        if (start != 0) {
+            uint slot = start + 2 * ((id.y & 7) * 8 + (id.x & 7));
+            float2 q = float2(qx,qy)+float2(bodyImpulses[slot],bodyImpulses[slot+1]);
+            q *= min(1.0, h*maxSpeed/max(length(q),1e-10));
+            qx = q.x;
+            qy = q.y;
         }
-        float2 q = float2(qx,qy)+delta;
-        q *= min(1.0, h*maxSpeed/max(length(q),1e-10));
-        qx = q.x;
-        qy = q.y;
     }
 
     // final sanitisation and write

@@ -285,7 +285,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(13, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(14, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
+        .add(15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT).b);
     shoreLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -330,6 +331,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         uint32_t align = (uint32_t)std::max<VkDeviceSize>((VkDeviceSize)16, (VkDeviceSize)g.props.limits.minUniformBufferOffsetAlignment);
         swashUboStride = (uint32_t)(((sizeof(SwashUB) + align - 1) / align) * align);
         if(swashUboStride < sizeof(SwashUB)) swashUboStride = (uint32_t)sizeof(SwashUB);
+        impulseBuf = g.createBuffer(sizeof(float)*ImpulseTiles::capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                    VMA_MEMORY_USAGE_CPU_TO_GPU, true);
         uboSwash = g.createBuffer((VkDeviceSize)swashUboStride * (VkDeviceSize)SWASH_SUB_MAX, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
         uboShore = g.createBuffer((VkDeviceSize)swashUboStride * (VkDeviceSize)SWASH_SUB_MAX, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
     }
@@ -374,7 +377,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     createPipelines();
     fprintf(stderr,"[dbg] writeDescriptors...\n"); fflush(stderr);
     writeDescriptors();
-    gpuCoastReady = pipeSwash && pipeShore && pipeCoastTiles && dsetSwash[0] && dsetShore[0] && dsetTiles && uboSwash.handle && uboShore.handle && uboFoam.handle && waveUbo.handle;
+    gpuCoastReady = impulseBuf.mapped && pipeSwash && pipeShore && pipeCoastTiles && dsetSwash[0] && dsetShore[0] && dsetTiles && uboSwash.handle && uboShore.handle && uboFoam.handle && waveUbo.handle;
     if(!gpuCoastReady) fprintf(stderr,"[coast] GPU compute backend unavailable; CPU fallback will be used\n");
     skyDirty = true;
     return true;
@@ -430,7 +433,7 @@ void Renderer::shutdown(){
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
     for(auto s:{sampClamp,sampSky,sampNoise,sampShadow}) if(s) vkDestroySampler(gpu->device,s,nullptr);
-    for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
+    for(auto* b:{&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboShadow,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&impulseBuf,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
         gpu->destroyBuffer(*b);
     destroyImages();
     gpu = nullptr;
@@ -1498,6 +1501,7 @@ void Renderer::writeSwashDescriptors(){
         writeUbo(g, ds, 13, uboFoam, sizeof(FoamUB), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
         writeImg(g, ds, 14, shoreTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 15, footprintImg.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if(impulseBuf.handle) writeSsbo(g, ds, 16, impulseBuf, VK_WHOLE_SIZE);
     }
     writeShoreDescriptors();
 }
@@ -3197,19 +3201,9 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
         ub.u[10][0] = playerFeet.x; ub.u[10][1] = playerFeet.z; ub.u[10][2] = 0.36f; ub.u[10][3] = wading ? 1.0f : 0.0f;
         ub.u[11][0] = playerVel.x; ub.u[11][1] = playerVel.z; ub.u[11][2] = playerFootImpulse; ub.u[11][3] = 0.0f;
         if(s==0 && !reactions.empty()){
-            // Keep the largest impulses under a bounded GPU uniform budget.
-            const size_t count = std::min<size_t>(8,reactions.size());
-            if(count<reactions.size())
-                std::partial_sort(reactions.begin(),reactions.begin()+count,reactions.end(),
-                    [](auto a, auto b){ return a.jx*a.jx+a.jz*a.jz+a.radial*a.radial > b.jx*b.jx+b.jz*b.jz+b.radial*b.radial; });
-            ub.u[11][3] = float(count);
-            for(size_t i=0;i<count;++i){
-                auto& r = reactions[i];
-                float* u = ub.u[12+i];
-                swashWorldToCell(float(r.x),float(r.z),u[0],u[1]);
-                u[2] = float(r.jx/(1025*swashCellArea()));
-                u[3] = float(r.jz/(1025*swashCellArea()));
-                ub.u[20+i/4][i%4] = float(0.25*r.radial/(1025*swashCellArea()));
+            if(impulseTiles.build(reactions)){
+                g.writeBuffer(impulseBuf,impulseTiles.words.data(),impulseTiles.words.size()*sizeof(float));
+                ub.u[11][3] = 1;
             }
             reactions.clear();
         }

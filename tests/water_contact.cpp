@@ -41,6 +41,35 @@ int main(int argc, char**) {
     };
     const double right = sample(4), left = sample(-4);
     assert(right>left+0.0001);
+    auto shower = [&](double speed){
+        renderer.initSwash("beach",0);
+        auto& parts=renderer.harvestedParts();
+        parts.clear();
+        for(int i=0;i<16;i++){
+            auto& part=parts.emplace_back();
+            part.plant=UINT32_MAX;
+            part.pos[0]=3*i-24+0.125;
+            part.pos[1]=-0.45;
+            part.pos[2]=-39.875;
+            part.vel[0]=speed;
+            part.radius=0.15;
+            part.massKg=4;
+        }
+        for(int i=0;i<2;i++)
+            if(!renderer.renderFrame(CameraState{},i/60.0,1.0f/60,true)) std::abort();
+        std::vector<double> field;
+        for(int i=0;i<16;i++){
+            const auto s=renderer.surfaceAt(3*i-24+0.125,-39.875);
+            assert(s.depth>0.6);
+            field.push_back(s.current.x);
+        }
+        return field;
+    };
+    const auto east=shower(4),west=shower(-4);
+    for(int i=0;i<16;i++) {
+        std::printf("site=%d  delta vx=%g\n",i,east[i]-west[i]);
+        assert(east[i]>west[i]+1e-4);
+    }
     Params::I().define("swash.foam.initFt",0.0005,"m","surface gas",0,1);
     Params::I().define("swash.foam.initGb",0.0001,"m","submerged gas",0,1);
     renderer.harvestedParts().clear();

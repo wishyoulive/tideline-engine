@@ -25,13 +25,13 @@ Textures (RGBA32F, ping-pong, fixed size):
     vanishes, `k` turbulent kinetic energy (production by shear and breaking, dissipation by
     `swash.turb.damp`).
 
-Bindings (compute set 0): `0` SwashUB uniform buffer, `1` terrain height `Texture2D<float>`
+Compute set 0 binds `0` SwashUB uniform buffer, `1` terrain height `Texture2D<float>`
 (R32F, manual bilinear sample matching `common.slang`), `2` `stateIn`, `3` `bedIn`, `4`
 `stateOut` (RWTexture2D), `5` `bedOut` (RWTexture2D), `6` elevation, `7` material, `8` wave
 parameters, `9..12` foam and foam auxiliary inputs and outputs, `13` foam parameters,
-`14` shore and `15` footprint texture. Entry `swash_step_main`, `[numthreads(8,8,1)]`.
+`14` shore, `15` footprints and `16` impulse tiles. Entry `swash_step_main`, `[numthreads(8,8,1)]`.
 
-`SwashUB` is 352 bytes (`float4 u[22]`, matches `src/sim/coast_gpu_support.h`):
+`SwashUB` is 192 bytes (`float4 u[12]`, matching `src/sim/coast_gpu_support.h`).
 
 ```
 u[0] = (nx, nz, substep, frame)          u[1] = (x0, z0, cell, dt)
@@ -43,10 +43,16 @@ u[7] = (sedimentErode, sedimentDeposit, maxSpeed, canonicalShore)
 u[8] = (turbCs, turbDamp, shieldsCrit, settling)
 u[9] = (windDrag, windSpeed, windAngle, pad)
 u[10] = (playerX, playerZ, bodyRadius, wadeStrength 0/1)    live walking coupling
-u[11] = (playerVelX, playerVelZ, footstepImpulse, count)
-u[12..19] = (cellX, cellZ, deltaQx, deltaQz) for up to eight object impulses
-u[20..21] = outward discharge per neighbour at entry
+u[11] = (playerVelX, playerVelZ, footstepImpulse, hasBodyImpulses)
 ```
+
+Each detached part or rock chip contributes its reaction to up to four bilinear
+neighbours and an outward entry pulse to four cardinal neighbours. The CPU and
+GPU paths share that stencil. In the GPU path, each affected cell accumulates
+all impulses in double precision on the host. The first substep reads the sums
+as pairs of floats in a sparse buffer. A 40 KiB directory stores offsets to
+the 8×8 blocks with contributions. No body count limit is applied. The domain
+edge, dry cells and the speed limiter can truncate a reaction.
 
 When `wadeStrength > 0` (walk mode in the window), nearby wet cells receive body drag / momentum
 entrainment, a head-of-body outward push proportional to walking speed (wakes), and a

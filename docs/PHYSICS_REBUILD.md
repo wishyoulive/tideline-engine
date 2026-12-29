@@ -32,7 +32,7 @@ full nutrition model, or enforceable restriction on console edits.
 
 ## Contact model
 
-The player and loose organs advance at 120 Hz. The accumulator preserves the
+The player, loose organs and mineral fragments advance at 120 Hz. The accumulator preserves the
 fractional tick and caps catch-up at 30 ticks per update. The player uses a stack
 of spheres as an upright capsule approximation. A support test and short travel
 slices limit tunnelling. Detached parts use spherical collision shapes, angular
@@ -45,7 +45,7 @@ A partially submerged object displaces the volume of a spherical cap, less
 the volume below the bed. The solver uses quadratic drag relative to local
 current and wind, and damps vertical motion at the waterline. Horizontal drag
 returns momentum to the water. Entry generates outward flow without creating
-a new layer of water. The GPU path accepts up to eight reactions per frame.
+a new layer of water. The GPU consumes [all reactions in sparse tiles](SWASH_SIM.md).
 The CPU grid can be read directly. On the GPU, up to 64 patches of 12×12 cells
 are copied at the existing frame fence. Samples can lag the surface by a frame.
 Terrain and tide provide the initial estimate after a teleport. This coupling

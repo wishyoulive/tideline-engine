@@ -6,6 +6,7 @@
 // plus this module's conservative shore/sediment fields. Consumers read snapshots; they never
 // write simulation state.
 #include "physics/engine/physics_engine.h"
+#include "physics/engine/water_impulse.h"
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -110,7 +111,7 @@ struct CoastalParams {
     double playerRadius = 0.36;
     double footImpulse = 0.0;
     // World-space drag reaction, consumed once per frame. Units are metres and N s.
-    struct Reaction { double x, z, jx, jz, radial = 0; };
+    using Reaction = WaterImpulse;
     std::vector<Reaction> reactions;
 };
 
