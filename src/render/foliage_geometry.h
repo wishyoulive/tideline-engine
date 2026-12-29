@@ -94,11 +94,12 @@ struct OrganMesh {
 
     // Root rings carry their local radius for bark shading. The vertex
     // stage uses the actual root pose, including yaw and any uprooting.
-    struct RootRing { V3 centre; float radius; };
+    struct Ring { V3 centre; float radius; };
     template<size_t N>
-    void rootTube(const std::array<RootRing,N>& rows, V3 side, int sides, bool crown=false) {
+    void taperedTube(const std::array<Ring,N>& rows, V3 side, int sides, float tissue=0.25f) {
         static_assert(N>=2);
-        const float tissue=crown?0.375f:0.25f;
+        const bool crown=tissue==0.375f;
+        const bool stalk=tissue>=6.5f;
         const uint32_t base=uint32_t(vertices.size()/12);
         uint32_t caps[2]{};
         float along=0;
@@ -118,15 +119,15 @@ struct OrganMesh {
                 float angle=TAU*(float(k%sides)+(sides==6?0.41f:0.0f))/sides;
                 V3 radial=side*std::cos(angle)+up*std::sin(angle);
                 vertex(p.centre+radial*p.radius,normalize(radial+tangent*taper),
-                       float(k)/sides,crown?p.centre.y:along,tissue,p.radius);
+                       float(k)/sides,crown?p.centre.y:along,tissue,stalk?0.80f:p.radius);
             }
         }
         // A fallen tree can expose the entire underside, including the
         // measured terminal diameter. Cap the rings in both index streams.
         caps[0]=vertex(rows.front().centre,normalize(rows[0].centre-rows[1].centre),
-                       0.5f,0,tissue,rows.front().radius);
+                       0.5f,0,tissue,stalk?0.94f:rows.front().radius);
         caps[1]=vertex(rows.back().centre,normalize(rows[N-1].centre-rows[N-2].centre),
-                       0.5f,along,tissue,rows.back().radius);
+                       0.5f,along,tissue,stalk?0.65f:rows.back().radius);
         auto connect=[&](std::vector<uint32_t>& stream, uint32_t step) {
             const uint32_t width=sides+1;
             for(uint32_t k=0;k<uint32_t(sides);k+=step) {
@@ -141,17 +142,17 @@ struct OrganMesh {
             }
         };
         connect(full,1);
-        if(crown) connect(coarse,1);
+        if(crown || stalk) connect(coarse,1);
         else if(sides==6) connect(coarse,2);
     }
 
     // Match the first stem's twelve-sided base ring in both index streams.
     // A tapered heel surrounds the deeply driven primary roots.
     void rootCrown(float r) {
-        rootTube(std::array<RootRing,5>{{
+        taperedTube(std::array<Ring,5>{{
             {{0,-1.23f*r,0},0.24f*r},{{0,-0.91f*r,0},0.70f*r},
             {{0,-0.56f*r,0},0.95f*r},{{0,-0.24f*r,0},1.07f*r},{{},r}
-        }},{1,0,0},12,true);
+        }},{1,0,0},12,0.375f);
     }
 
     void root(const phys::fol::SkeletonNode& n, float collar) {
@@ -159,7 +160,7 @@ struct OrganMesh {
         const bool woody=r>=0.012f;
         // Preserve the straight axis used for tissue volume and pore
         // contact. Fine roots use just a triangular prism at near LOD.
-        rootTube(std::array<RootRing,2>{{
+        taperedTube(std::array<Ring,2>{{
             {{},r},{{0,lengthM,0},float(n.radiusTip)}
         }},{1,0,0},woody?6:3);
         V3 radial{float(n.attach[0]),0,float(n.attach[2])};
@@ -190,7 +191,7 @@ struct OrganMesh {
         V3 knee=out*(elbow+0.45f*outer)-up*(0.32f*depth)+side*(turn*1.9f*r);
         V3 dip=out*(elbow+0.67f*outer)-up*(0.62f*depth)+side*(turn*2.2f*r);
         V3 end=out*reach-up*depth+side*(turn*3.8f*r);
-        rootTube(std::array<RootRing,7>{{
+        taperedTube(std::array<Ring,7>{{
             {collarStart,1.00f*thick},{shoulder,1.33f*thick},{fork,1.20f*thick},
             {bend,0.67f*thick},{knee,0.42f*thick},{dip,0.30f*thick},{end,0.12f*thick}
         }},side,6);
@@ -199,14 +200,14 @@ struct OrganMesh {
         V3 branch=bend+side*(sign*2.2f*r)+out*(0.93f*r)-up*(0.95f*r);
         V3 sink=branch+side*(sign*1.8f*r)+out*(1.5f*r)-up*(0.17f*lengthM);
         V3 tip=sink+side*(sign*1.1f*r)+out*(0.38f*r)-up*(0.24f*lengthM);
-        rootTube(std::array<RootRing,4>{{
+        taperedTube(std::array<Ring,4>{{
             {bend,thick*0.45f},{branch,thick*0.29f},{sink,thick*0.16f},{tip,thick*0.07f}
         }},out,3);
         V3 start={0,0.19f*lengthM,0};
         V3 joint=start+out*(0.72f*collar)-up*(0.11f*lengthM)-side*(sign*2.4f*r);
         V3 contact=joint+out*(0.43f*collar)-up*(0.17f*lengthM)-side*(sign*1.8f*r);
         V3 deep=contact+out*(0.82f*r)-up*(0.25f*lengthM)-side*(sign*1.1f*r);
-        rootTube(std::array<RootRing,4>{{
+        taperedTube(std::array<Ring,4>{{
             {start,0.89f*r},{joint,0.79f*r},{contact,0.51f*r},{deep,0.18f*r}
         }},side,3);
     }
@@ -415,16 +416,72 @@ struct OrganMesh {
         }
     }
 
-    // Closed husks and cone scales. Duplicate UV seams around the sides but
-    // share a single pole vertex to avoid degenerates in both index streams.
-    void fruit(bool coconut) {
-        const int sides=coconut?9:6, rings=coconut?5:3;
+    // Two whorls of persistent sepals hug the shoulder of each attached
+    // husk. The stalk penetrates the centre of the innermost whorl.
+    void calyx(V3 centre, float w, float h, float phase) {
+        for(int j=0;j<6;++j) {
+            float a=phase+j*(TAU/6);
+            V3 ray{std::cos(a),0,std::sin(a)}, side{-ray.z,0,ray.x};
+            float s=(j%2?0.78f:1.0f)+0.04f*std::sin(7.39f*a);
+            auto knot=[&](float t, float r, float width) -> Knot {
+                float d=s*r, b=width*s;
+                float y=1.05f-0.76f*(d*d+b*b)+0.047f*(j%2);
+                return {centre+ray*(w*d)+V3{0,y*h,0},side*(b*w),t};
+            };
+            strip(std::array<Knot,4>{{knot(0,0,0.075f),knot(0.30f,0.15f,0.21f),
+                    knot(0.68f,0.32f,0.185f),knot(1,0.525f,0)}},7.25f,0.5f,0.38f,0.91f);
+        }
+    }
+
+    // Each woody scale follows the meridian of a tapered cone. A pointed
+    // base sits inside the core, with a raised boss and a bevel on the lip.
+    // Divergence by the golden angle gives interlocking spiral rows.
+    void scales(V3 centre, float w, float h, float phase) {
+        constexpr int count=86;
+        for(int j=0;j<count;++j) {
+            float a=phase+j*2.3999632f;
+            V3 ray{std::cos(a),0,std::sin(a)}, side{-ray.z,0,ray.x};
+            float y=(j+0.5f)*(1.94f/count)-0.97f;
+            float z=std::sqrt(1-y*y);
+            float dr=-y*(1-0.21f*y)/z-0.21f*z;
+            V3 tangent=normalize(ray*(w*dr)+V3{0,h,0});
+            V3 outer=cross(tangent,side);
+            V3 c=centre+ray*(w*z*(1-0.21f*y))+V3{0,h*y,0};
+            float size=w*(0.58f+0.42f*z)*(0.96f+0.08f*std::sin(7*a));
+            V3 base=c-tangent*(0.39f*size)-outer*(0.17f*size);
+            V3 shoulder=c+outer*(0.10f*size);
+            V3 lip=shoulder+(tangent*0.22f+outer*0.14f)*size;
+            V3 rim=lip+(tangent*0.10f-outer*0.13f)*size;
+            float tile=2.f*(j%13);
+            strip(std::array<Knot,5>{{{base,side*(0.063f*size),0},
+                 {shoulder,side*(0.25f*size),0.46f},{lip,side*(0.198f*size),0.76f},
+                 {rim,side*(0.14f*size),0.94f},{rim+tangent*(0.048f*size),{},1}}},
+                 8.25f,0.63f,0.25f,1.0f,tile);
+        }
+    }
+
+    // Preserve the same seed sequence, size and cluster axes at every
+    // distance. Only the hand's inspection mesh resolves the individual
+    // scales, pedicels, sepals and shallow longitudinal ridges.
+    void fruit(bool coconut, bool inspect=false) {
+        // Encode the organ variant in whole UV tiles. Node and plant
+        // buffer addresses change during growth and when crossing sectors.
+        float variant=float((randomState*0x9e3779b9u)>>26);
+        const int sides=inspect?(coconut?44:24):(coconut?9:6);
+        const int rings=inspect?(coconut?24:14):(coconut?5:3);
         float phase=random()*TAU;
         const float radius=widthM*(coconut?0.313f:0.244f);
         V3 axis{0,(coconut?-0.54f:0.37f)*lengthM,0};
         V3 stem{widthM*0.029f,0,0};
         V3 junction=axis*0.30f;
-        strip(std::array<Knot,2>{{{{},stem,0},{junction,stem*0.58f,1}}},0,0.67f,0.53f);
+        if(inspect) {
+            V3 bend{std::cos(phase)*stem.x,0,std::sin(phase)*stem.x};
+            taperedTube(std::array<Ring,5>{{{{},stem.x*1.23f},
+                {junction*0.18f+bend*0.35f,stem.x*1.04f},
+                {junction*0.53f+bend*0.63f,stem.x*0.86f},
+                {junction*0.87f+bend*0.23f,stem.x*0.88f},
+                {junction,stem.x*1.10f}}},{1,0,0},12,6.75f);
+        } else strip(std::array<Knot,2>{{{{},stem,0},{junction,stem*0.58f,1}}},0,0.67f,0.53f);
         for(int f=0;f<3;++f) {
             float phi=phase+f*(TAU/3);
             float w=radius*(0.83f+0.16f*random());
@@ -433,10 +490,21 @@ struct OrganMesh {
             // A short pedicel enters each husk near its proximal pole.
             V3 socket=centre+V3{0,(coconut?0.83f:-0.83f)*h,0};
             V3 across=V3{std::sin(phi),0,-std::cos(phi)}*(widthM*0.019f);
-            strip(std::array<Knot,2>{{{junction,across,0},{socket,across*0.71f,1}}},0,0.60f,0.62f);
+            if(inspect) {
+                float rad=length(across);
+                V3 bend=across*(1.38f*std::sin(phi*5.73f))+V3{0,h*(coconut?0.16f:-0.16f),0};
+                taperedTube(std::array<Ring,5>{{{junction,rad*1.61f},
+                    {mix(junction,socket,0.22f)+bend*0.79f,rad*1.07f},
+                    {mix(junction,socket,0.56f)+bend,rad*0.96f},
+                    {mix(junction,socket,0.82f)+bend*0.35f,rad*1.55f},
+                    {socket,rad*2.20f}}},across,10,6.75f);
+                if(coconut) calyx(centre,w,h,phi);
+                else scales(centre,w,h,phi);
+            } else strip(std::array<Knot,2>{{{junction,across,0},{socket,across*0.71f,1}}},0,0.60f,0.62f);
             float tissue=coconut?7.0f:8.0f;
-            uint32_t top=vertex(centre+V3{0,h,0},{0,1,0},0.5f,0,tissue,0.59f);
-            uint32_t bottom=vertex(centre-V3{0,h,0},{0,-1,0},0.5f,1,tissue,0.94f);
+            float tile=inspect?2.f*(f+1+3*variant):0.f;
+            uint32_t top=vertex(centre+V3{0,h,0},{0,1,0},tile+0.5f,0,tissue,0.59f);
+            uint32_t bottom=vertex(centre-V3{0,h,0},{0,-1,0},tile+0.5f,1,tissue,0.94f);
             for(int j=1;j<rings;++j) {
                 float t=float(j)/rings;
                 float lat=PI*t;
@@ -447,9 +515,27 @@ struct OrganMesh {
                     float lon=(i%sides)*(TAU/sides)+phi;
                     float r=bulge*(1+0.035f*std::cos(3*lon));
                     V3 n{r*std::cos(lon),y,r*std::sin(lon)};
+                    float ao=0.58f+0.38f*t;
+                    if(inspect) {
+                        float s=std::sin(lat), flare=coconut?0.13f:0.21f;
+                        float rib=3*lon+0.28f*y, groove=11*lon+phi+0.35f*y;
+                        float ripple=0.052f*std::cos(rib)+0.009f*std::sin(groove);
+                        float profile=1+s*ripple;
+                        r=bulge*profile;
+                        float dLon=s*(-0.156f*std::sin(rib)+0.099f*std::cos(groove));
+                        float dLat=y*ripple+s*s*(0.01456f*std::sin(rib)-0.00315f*std::cos(groove));
+                        float dr=(y*(1-flare*y)+flare*s*s)*profile+bulge*dLat;
+                        V3 ray{std::cos(lon),0,std::sin(lon)};
+                        V3 side{-ray.z,0,ray.x};
+                        n=normalize(ray*s-side*(s*dLon/profile)+V3{0,w*dr/h,0});
+                        float inner=std::max(0.f,-std::cos(lon-phi))*s;
+                        ao=(0.90f-0.48f*inner*inner)*(coconut?1-0.48f*std::max(y,0.f):0.52f);
+                        vertex(centre+ray*(w*r)+V3{0,h*y,0},n,tile+float(i)/sides,t,tissue,ao);
+                        continue;
+                    }
                     V3 p=centre+V3{w*n.x,h*y,w*n.z};
                     n=normalize({n.x,y*(w/h),n.z});
-                    vertex(p,n,float(i)/sides,t,tissue,0.58f+0.38f*t);
+                    vertex(p,n,float(i)/sides,t,tissue,ao);
                 }
                 for(int i=0;i<sides;++i) {
                     auto a=row+i;

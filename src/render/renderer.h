@@ -19,6 +19,7 @@
 #include "sim/coast_gpu_support.h"
 #include "physics/engine/foliage.h"
 #include "physics/engine/root_water.h"
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -79,6 +80,7 @@ public:
     void restoreTerrain(const Checkpoint& session);
     void rebuildFoliageMesh();
     void uploadFoliageBuffers();
+    uint32_t prepareHeldOrgan(uint32_t gpuNode);
     void stepFoliage(double time, float dt);
     void prepareDetail(const CameraState& cam);
     std::vector<phys::fol::DetachedPart>& harvestedParts(){ return foliage.detached; }
@@ -319,6 +321,12 @@ private:
     std::vector<FoliageDrawRange> foliageRanges;
     std::vector<uint32_t> foliagePlantRange;
     uint32_t foliageNodeCap = 0, foliagePlantCap = 0;
+    // Inspection geometry shares the plant pipeline and a single node
+    // pose. Cache it across frames, including pauses and inventory changes.
+    Buf pickedVB,pickedIB;
+    std::array<uint32_t,6> pickedKey{};
+    uint32_t pickedIndexCount=0;
+    bool pickedActive=false;
     Buf foliageVB, foliageIB, foliageNodeBuf, foliagePlantBuf;
 
     // descriptor layouts & pipeline layouts

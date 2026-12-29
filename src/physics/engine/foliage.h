@@ -57,6 +57,8 @@ struct DetachedPart : RoundBody {
     // included in the wet mass. Consumed dry matter excludes structural fibre.
     double waterKg = 0, dryFoodKg = 0, saltKg = 0;
     double originalMassKg = 0, spoilage = 0;
+    uint32_t surfaceSeed = 0; // original plant and leaf, independent of region slots
+    double film = 0;         // coverage of the cuticle by external water
     double servingKg() const { return waterKg + dryFoodKg; }
 };
 

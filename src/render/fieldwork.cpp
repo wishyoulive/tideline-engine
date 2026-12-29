@@ -182,6 +182,7 @@ bool Renderer::restoreSession(Checkpoint& s) {
             b.node=b.leaf=0;
             Plant& p=foliage.plants.emplace_back();
             p.dead=p.looseOrgan=true;
+            if(b.surfaceSeed) p.seed=b.surfaceSeed;
             p.x=b.pos[0]; p.y=b.pos[1]; p.z=b.pos[2];
             auto& node=p.nodes.emplace_back();
             node.kind=NodeKind::Leaf;

@@ -1799,10 +1799,19 @@ void FoliageSystem::stepDetached(double dt, const FoliageWeather& env, std::span
     }
     rd::Vec3 wind{std::sin(env.windDirRad),0,std::cos(env.windDirRad)};
     motion.advance(dt,objects,env,wind*env.windSpeed,geometry);
-    for (auto& part : detached) if (part.servingKg()>0 && dt>0) {
-        const double temp = std::clamp(env.airTempC,-10.0,50.0);
-        const double decay = std::exp2((temp-20)/10)*(1+env.humidity+part.inWater);
-        part.spoilage = std::min(1.0,part.spoilage+decay*dt/(36*3600));
+    if(detached.empty() || !(dt>0)) return;
+    const double temp = std::clamp(env.airTempC,-10.0,50.0);
+    const double decay = std::exp2((temp-20)/10)*dt/(36*3600);
+    // A 40 micrometre film covers the skin. This is an external coverage
+    // fraction, separate from the edible water and salt in the cells.
+    double rain=std::max(env.rainRate,0.)/0.040;
+    double dry=(1-sat(env.humidity))*0.009*(1+0.2*std::max(env.windSpeed,0.))*std::exp2((temp-20)/20);
+    for (auto& part : detached) {
+        if(part.servingKg()>0)
+            part.spoilage=std::min(1.0,part.spoilage+decay*(1+sat(env.humidity)+part.inWater));
+        double wet=part.stowed?0:part.inWater?7.:rain;
+        double rate=wet+dry*(part.stowed?0.18:part.inWater?0:1);
+        if(rate>0) part.film=sat(part.film+(wet/rate-part.film)*(-std::expm1(-rate*dt)));
     }
 }
 
@@ -1814,6 +1823,8 @@ static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
     DetachedPart part;
     part.plant = (uint32_t)bestPlant; part.node = (uint32_t)lf.node; part.leaf = (uint32_t)bestLeaf;
     part.shape = (uint8_t)lf.shape;
+    part.surfaceSeed=(p.seed^(part.leaf*0x9e3779b9u))|1u;
+    part.film=sat(lf.wetness);
     part.length = lf.length;
     part.width = lf.width;
     double L = lf.length, W = lf.width;
@@ -2114,6 +2125,12 @@ void FoliageSystem::updateDetachedTransforms(){
         size_t index = snapshot.plantNodeBase[part.plant] + size_t(part.node);
         if(index >= snapshot.nodes.size() || snapshot.nodePlant[index] != part.plant) continue;
         FoliageGpuNode& node = snapshot.nodes[index];
+        // Pack from the detached state each frame. These channels must
+        // not follow changes in the old leaf after abscission.
+        const auto unorm=[](double x){return uint32_t(sat(x)*255+0.5);};
+        double salt=part.waterKg>0?part.saltKg/(0.035*part.waterKg):0;
+        node.optics[0]=(node.optics[0]&255u) | (unorm(part.spoilage)<<8) |
+                       (unorm(part.film)<<16) | (unorm(salt)<<24);
         node.scale = part.originalMassKg > part.massKg ? (float)std::cbrt(part.massKg/part.originalMassKg) : 1.0f;
         Q q = qFromNode(part.quat);
         V3d off = qrot(q, V3d{part.centerLocal[0],part.centerLocal[1],part.centerLocal[2]}) * node.scale;

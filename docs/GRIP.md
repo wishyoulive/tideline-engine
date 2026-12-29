@@ -129,3 +129,26 @@ against the outgoing kinetic energy of an overloaded grip.
 It checks stem wrapping, nail placement on both hands, finite unit normals,
 nonzero triangle area, outward winding, stable topology, dry and wet
 attributes, and cleared buffers. Both checks run without Vulkan.
+
+## Close inspection
+
+A held fruit cluster uses a small cached mesh. Its plant seed, organ
+index and dimensions set the same three centres used by the canopy.
+Only the held mesh adds rounded stems, two whorls of sepals and a
+ridged husk, or 86 overlapping scales per cone. A duplicate transform
+slot on the GPU hides the coarse version without changing the live
+plant or its saved state. Shadows, reflections and the main view all
+use the same geometry. Dropping the cluster restores the normal mesh.
+
+The fruit surface uses the inherited skin pattern, dissolved salt
+fraction, age and moisture to change colour and roughness. Its film is
+a fractional coverage estimate. Rain, immersion and evaporation affect
+it separately from stored pulp water. It does not remove water from
+the sea. Carrying an item to a new region retains its seed and wetness.
+Version 13 saves add these quantities. Older saves recover the seed from
+the parent when available and start with a dry film.
+
+Run `python3 tests/run_features.py canopy_mesh player grip grip_mesh` to
+check geometry, picking, independent moisture and grip limits. After
+a Linux build, `python3 tests/run_water_contact.py` also exercises
+hide, stow, retrieve, reload and release with both water solvers.

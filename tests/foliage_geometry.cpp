@@ -85,6 +85,23 @@ int main() {
             mesh.build(sample,seed,i%19);
             mesh.validate();
             double full=mesh.area(mesh.full), coarse=mesh.area(mesh.coarse);
+            if(i<64 && (sample.shape==LeafShape::CoconutCluster || sample.shape==LeafShape::PineCone)) {
+                Mesh held;
+                canopy::OrganMesh organ{held.vertices,held.full,held.coarse,113,19,
+                                        sample.length,sample.width,seed};
+                bool coconut=sample.shape==LeafShape::CoconutCluster;
+                organ.fruit(coconut,true);
+                held.validate();
+                double area=held.area(held.full);
+                assert(area>0.98*full && area<6*full);
+                assert(held.full.size()>mesh.full.size()*8 && held.full.size()<60000);
+                double distantArea=held.area(held.coarse);
+                assert(distantArea>0.7*area && distantArea<1.10*area);
+                unsigned scales=0;
+                for(size_t off=0;off<held.vertices.size();off+=12)
+                    scales+=held.vertices[off+10]==8.25f;
+                assert(coconut?scales==0:scales==3*86*9);
+            }
             if(sample.shape==LeafShape::PineCluster) {
                 // Pairs sharing a sheath must diverge out of plane.
                 unsigned checked=0;
@@ -117,5 +134,5 @@ int main() {
         std::printf("shape %zu mean area ratio %.4f, coarse %.4f\n",i,area[i],distant[i]);
         assert(std::abs(area[i]-1)<0.05 && std::abs(distant[i]-1)<0.09);
     }
-    std::puts("PASS 8000 organs, both index streams, area, normals and deterministic replay");
+    std::puts("PASS 8000 organs, 128 held clusters, both index streams, area, normals and deterministic replay");
 }

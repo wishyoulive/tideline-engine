@@ -205,6 +205,8 @@ void region(Archive<reading>& a, R& s, uint32_t version){
         a.array(b.pos); a.array(b.vel); a.array(b.quat); a.array(b.angVel); a.array(b.centerLocal);
         a(b.massKg,b.radius,b.dragArea,b.ageS,b.groundY,b.resting,b.held,b.stowed,
           b.stillTime,b.inWater,b.waterKg,b.dryFoodKg,b.saltKg,b.originalMassKg,b.spoilage);
+        if(version>=13) a(b.surfaceSeed,b.film);
+        a.good &= b.film>=0 && b.film<=1 && b.spoilage>=0 && b.spoilage<=1;
         body(b);
         held+=b.held;
         a.good &= held<=1 && b.massKg>0 && b.massKg<1e5 && b.radius>=0.001 && b.radius<10 &&
@@ -283,9 +285,9 @@ void region(Archive<reading>& a, R& s, uint32_t version){
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=12;
+    uint32_t tag=0x45444954, version=13;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>12) return false;
+    if(tag!=0x45444954 || version<1 || version>13) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(version>=11) a(s.river);

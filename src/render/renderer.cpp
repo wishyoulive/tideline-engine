@@ -465,7 +465,7 @@ void Renderer::shutdown(){
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
     for(auto s:{sampClamp,sampSky,sampNoise,sampShadow}) if(s) vkDestroySampler(gpu->device,s,nullptr);
     for(auto& u:uboShadow) gpu->destroyBuffer(u);
-    for(auto* b:{&poreUbo,&handVB,&handIB,&shelterVB,&shelterIB,&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&impulseBuf,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
+    for(auto* b:{&poreUbo,&handVB,&handIB,&pickedVB,&pickedIB,&shelterVB,&shelterIB,&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&impulseBuf,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
         gpu->destroyBuffer(*b);
     destroyImages();
     gpu = nullptr;
@@ -759,6 +759,8 @@ bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
         std::vector<phys::fol::DetachedPart> pack;
         for(auto& b:session->items) if(inPack(b)){
             if(!b.transported) session->removed.push_back({b.plant,b.leaf,b.shape});
+            if(!b.surfaceSeed && b.plant<foliage.plants.size())
+                b.surfaceSeed=(foliage.plants[b.plant].seed^(b.leaf*0x9e3779b9u))|1u;
             b.transported=true;
             b.plant=UINT32_MAX;
             b.pos[0]-=shift*World::sectorWidth;
@@ -1263,12 +1265,16 @@ void Renderer::initFoliage(){
 }
 
 void Renderer::uploadFoliageBuffers(){
+    pickedActive=false;
     if(!gpu || !foliageReady) return;
     auto& g = *gpu;
     size_t nn = foliage.snapshot.nodes.size(), np = foliage.snapshot.plants.size();
     if(nn == 0 || np == 0) return;
-    if((uint32_t)nn > foliageNodeCap || (uint32_t)np > foliagePlantCap){
-        uint32_t ncap = std::max(2048u, foliageNodeCap); while(ncap < nn) ncap *= 2;
+    const auto source=prepareHeldOrgan(uint32_t(nn));
+    pickedActive=source!=UINT32_MAX;
+    size_t count=nn+pickedActive;
+    if(count > foliageNodeCap || np > foliagePlantCap){
+        uint32_t ncap = std::max(2048u, foliageNodeCap); while(ncap < count) ncap *= 2;
         uint32_t pcap = std::max(64u, foliagePlantCap); while(pcap < np) pcap *= 2;
         if(foliageNodeBuf.handle) g.destroyBuffer(foliageNodeBuf);
         foliageNodeBuf = g.createBuffer((VkDeviceSize)ncap * sizeof(phys::fol::FoliageGpuNode),
@@ -1279,7 +1285,18 @@ void Renderer::uploadFoliageBuffers(){
         foliageNodeCap = ncap; foliagePlantCap = pcap;
         writeDescriptors();
     }
-    if(foliageNodeBuf.mapped) g.writeBuffer(foliageNodeBuf, foliage.snapshot.nodes.data(), nn * sizeof(phys::fol::FoliageGpuNode));
+    if(foliageNodeBuf.mapped){
+        using Node=phys::fol::FoliageGpuNode;
+        const auto& nodes=foliage.snapshot.nodes;
+        g.writeBuffer(foliageNodeBuf,nodes.data(),nn*sizeof(Node));
+        if(pickedActive){
+            // Substitute detail only on the GPU. The canonical snapshot,
+            // including the plant's original node, stays untouched.
+            const float hidden=0;
+            g.writeBuffer(foliageNodeBuf,&hidden,sizeof(float),source*sizeof(Node)+offsetof(Node,scale));
+            g.writeBuffer(foliageNodeBuf,&nodes[source],sizeof(Node),nn*sizeof(Node));
+        }
+    }
     if(foliagePlantBuf.mapped) g.writeBuffer(foliagePlantBuf, foliage.snapshot.plants.data(), np * sizeof(phys::fol::FoliageGpuPlant));
 }
 
@@ -2676,6 +2693,12 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                 instanceCount[k]+=dr.tubeCount[k];
             }
             drawTubes(k);
+        }
+        if(pickedActive){
+            // Binding 1 already points at the ordinary-leaf instance.
+            vkCmdBindVertexBuffers(c,0,1,&pickedVB.handle,offsets);
+            vkCmdBindIndexBuffer(c,pickedIB.handle,0,VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(c,pickedIndexCount,1,0,0,0);
         }
     };
     // Cached tiles retain depth outside the dirty rectangles. Explicitly clear

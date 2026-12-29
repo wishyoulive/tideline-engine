@@ -59,6 +59,27 @@ int main(){
     }
     assert(part.servingKg() < 1e-8);
     assert(std::abs(part.massKg - (start-food)) < 1e-9);
+    // Surface film responds independently of the missing pulp. It should
+    // survive packing and dry again after the rain stops.
+    assert(part.surfaceSeed==((plants.plants[part.plant].seed^(part.leaf*0x9e3779b9u))|1u));
+    part.film=0;
+    auto rain=calm;
+    rain.rainRate=0.016;
+    auto split=plants;
+    plants.stepDetached(1.,rain);
+    for(int j=0;j<60;++j) split.stepDetached(1./60.,rain);
+    assert(part.film>0.3 && std::abs(split.detached.front().film-part.film)<1e-12);
+    auto covered=plants;
+    covered.detached.front().stowed=true;
+    covered.detached.front().held=false;
+    covered.stepDetached(0.5,rain);
+    assert(covered.detached.front().film<=part.film);
+    double soaked=part.film;
+    plants.stepDetached(1,calm);
+    assert(part.film<soaked && part.film>0 && part.servingKg()<1e-8);
+    plants.updateSnapshot();
+    auto idx=plants.snapshot.plantNodeBase[part.plant]+part.node;
+    assert(((plants.snapshot.nodes[idx].optics[0]>>16)&255)==unsigned(part.film*255+0.5));
 
     // A different cell composition changes a body of the same shape and mass.
     auto dry = palm();

@@ -1,11 +1,56 @@
 #include "render/foliage_geometry.h"
 #include "render/renderer.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <map>
 
 namespace tl {
+
+uint32_t Renderer::prepareHeldOrgan(uint32_t gpuNode){
+    using Shape=phys::fol::LeafShape;
+    auto& snapshot=foliage.snapshot;
+    for(const auto& d:foliage.detached){
+        if(!d.held || d.stowed || d.plant>=foliage.plants.size() || d.plant>=snapshot.plantNodeBase.size()) continue;
+        const bool coconut=d.shape==uint8_t(Shape::CoconutCluster);
+        if(!coconut && d.shape!=uint8_t(Shape::PineCone)) continue;
+        size_t source=snapshot.plantNodeBase[d.plant]+size_t(d.node);
+        if(source>=snapshot.nodes.size() || snapshot.nodePlant[source]!=d.plant || snapshot.nodes[source].scale>=0)
+            continue;
+        uint32_t seed=(foliage.plants[d.plant].seed^(d.leaf*0x9e3779b9u))|1u;
+        std::array<uint32_t,6> key{gpuNode,d.plant,d.shape,seed,
+            std::bit_cast<uint32_t>(float(d.length)),std::bit_cast<uint32_t>(float(d.width))};
+        if(pickedKey!=key || !pickedVB.handle || !pickedIB.handle){
+            std::vector<float> vertices;
+            std::vector<uint32_t> indices,unused;
+            canopy::OrganMesh mesh{vertices,indices,unused,float(gpuNode),float(d.plant),
+                                   float(d.length),float(d.width),seed};
+            mesh.fruit(coconut,true);
+            // The previous frame's fence has signalled. Never write into
+            // the persistent whole-canopy mesh, even for transported fruit.
+            auto upload=[&](Buf& b,const auto& data,VkBufferUsageFlags usage){
+                size_t bytes=data.size()*sizeof(data[0]);
+                if(!b.mapped || b.size<bytes){
+                    gpu->destroyBuffer(b);
+                    b=gpu->createBuffer(bytes,usage,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
+                }
+                if(!b.mapped) return false;
+                gpu->writeBuffer(b,data.data(),bytes);
+                return true;
+            };
+            if(!upload(pickedVB,vertices,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+               !upload(pickedIB,indices,VK_BUFFER_USAGE_INDEX_BUFFER_BIT)){
+                pickedKey={};
+                return UINT32_MAX; // leave the ordinary fruit visible
+            }
+            pickedKey=key;
+            pickedIndexCount=uint32_t(indices.size());
+        }
+        return uint32_t(source);
+    }
+    return UINT32_MAX;
+}
 
 void Renderer::rebuildFoliageMesh(){
     if(!gpu || !world) return;

@@ -240,6 +240,45 @@ Tissue makeBark(float2 uv, float2 footprint, float species, float node, float we
     return m;
 }
 
+// Map fibres to the skin in 3D. Sampling a sphere avoids a discontinuity
+// at the longitude seam and contracts both pores and scars near the poles.
+Tissue makeHusk(float2 uv, float2 pixel, float age, float salt) {
+    float y=cos(PI*uv.y), radius=sin(PI*uv.y);
+    float2 axis=float2(cos(2*PI*uv.x),sin(2*PI*uv.x));
+    float3 p=float3(axis*radius,1.24*y);
+    float variant=frac(0.594*floor(uv.x*0.5)+0.318);
+    float3 origin=float3(13.2,9.53,34.1)*variant;
+    float px=max(6.28*radius*pixel.x,3.90*pixel.y);
+    float mid=1-smoothstep(0.026,0.085,px);
+    float fine=1-smoothstep(0.010,0.033,px);
+    float patch=vnoise3(p*3.7+origin,861u)-0.5;
+    float cortex=(vnoise3(p*float3(14,14,8.6)+origin,863u)-0.5)*mid;
+    float fibre=(vnoise3(p*float3(32,32,4)+origin+patch,864u)-0.5)*mid;
+    float stipple=0, grain=0;
+    if(fine>0.0) {
+        stipple=(vnoise3(p*68+origin,865u)-0.5)*fine;
+        grain=(vnoise3(p*float3(86,86,13)+origin+fibre,867u)-0.5)*fine;
+    }
+    float polarity=0.47*uv.y+0.18*variant;
+    float maturity=saturate(0.57*variant+0.74*age+polarity-0.17+0.44*patch+0.17*cortex);
+    float3 skin=lerp(float3(0.083,0.148,0.027),float3(0.365,0.237,0.054),maturity);
+    float lenticel=smoothstep(0.22,0.40,stipple+0.26*cortex)*fine;
+    // Dark cork beside a paler scuffed edge. Both follow the same warped
+    // surface coordinates and broaden as the fruit dries.
+    float lesion=patch+0.62*cortex+0.27*fibre+0.25*grain+0.19*salt+0.10*age;
+    float border=smoothstep(0.27,0.36,lesion);
+    float scar=smoothstep(0.34,0.42,lesion+0.06*stipple);
+    float tip=smoothstep(0.915,1.0,abs(y)+0.08*cortex+0.037*fibre);
+    skin=lerp(skin,float3(0.47,0.317,0.125),0.84*border);
+    skin=lerp(skin,float3(0.085,0.040,0.016),saturate(scar+0.68*lenticel+0.85*tip));
+    Tissue m;
+    m.albedo=skin*max(0.3,1+0.33*cortex+0.42*fibre+0.51*grain+0.42*stipple);
+    m.slope=float2(0.24*fibre+0.30*grain+0.07*cortex,0.20*stipple-0.055*lenticel);
+    m.roughness=0.55+0.11*scar+0.04*tip+0.10*grain;
+    m.through=0;
+    return m;
+}
+
 Tissue makeBloom(float2 uv, float2 footprint, float tissue, float plant, float node,
                  float4 chem, float4 condition) {
     float seed = frac(plant*0.618 + node*0.134);
@@ -270,12 +309,32 @@ Tissue makeBloom(float2 uv, float2 footprint, float tissue, float plant, float n
         m.albedo = lerp(float3(0.22,0.17,0.060),float3(0.59,0.41,0.18),uv.y);
         m.albedo *= 0.77+0.34*seed;
         m.through = m.albedo*0.30;
+    } else if (tissue == 6.75 || tissue == 7.25) {
+        bool stalk=tissue==6.75;
+        float2 q=uv*(stalk?float2(19,78):float2(15,4.5));
+        float fibres=(vnoise2(q,855u)-0.5)*(1-smoothstep(0.022,0.1,footprint.x));
+        float edge=stalk ? 0.0 : smoothstep(0.63,1.0,uv.y+fibres*0.21);
+        m.albedo=lerp(float3(0.108,0.078,0.018),float3(0.38,0.241,0.093),
+                       saturate(0.19+0.87*fibres+0.65*edge+0.28*seed));
+        m.slope=float2(fibres*0.44,0.04*edge);
+        m.roughness=0.7;
+    } else if (tissue == 7.0 && uv.x>1.5) {
+        m=makeHusk(uv,footprint,senescence,chem.w);
     } else if (tissue < 7.5) {
         float fibre = vnoise2(float2(uv.x*66.0+seed,uv.y*4.0),852u);
         m.albedo = lerp(float3(0.136,0.180,0.049),float3(0.297,0.154,0.056),saturate(0.54*seed+senescence));
         m.albedo *= 0.71+0.45*fibre;
         m.slope.x = (fibre-0.5)*0.20;
         m.roughness = 0.44;
+    } else if (tissue == 8.25) {
+        float scale=frac(floor(uv.x*0.5)*0.613+seed);
+        float grain=(vnoise2(uv*float2(8.2,3.8),857u)-0.5)*(1-smoothstep(0.04,0.28,footprint.x));
+        float lip=smoothstep(0.53,0.84,uv.y+0.16*grain);
+        float worn=smoothstep(0.75,0.91,uv.y+0.21*grain);
+        m.albedo=lerp(float3(0.066,0.032,0.012),float3(0.32,0.149,0.060),0.42*scale+0.52*lip);
+        m.albedo=lerp(m.albedo,float3(0.47,0.308,0.132),worn*0.77)*(1+0.54*grain);
+        m.roughness=0.76;
+        m.slope=float2(0.19*grain,0.21*(lip-worn));
     } else {
         // Overlapping scales on a helical cone.
         float sc = tissueBand(uv.y*9.0+uv.x*3.0,9.0*footprint.y+3.0*footprint.x);

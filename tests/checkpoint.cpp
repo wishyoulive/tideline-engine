@@ -53,6 +53,8 @@ int main(){
     s.player.digestion.saltLoadKg=0.002;
     auto& item=s.items.emplace_back();
     item.stowed=true;
+    item.surfaceSeed=19123551;
+    item.film=0.78;
     item.shape=uint8_t(phys::fol::LeafShape::PineCone);
     s.removed.push_back({3,22,item.shape});
     s.strikes.push_back({3,{1,2,3},90});
@@ -76,6 +78,7 @@ int main(){
     assert(loaded.work.camps.at(0).membrane.snapshot()==roof.snapshot());
     assert(loaded.survival && loaded.seed==999 && loaded.sector==-1 && loaded.items[0].stowed);
     assert(loaded.planet && loaded.river);
+    assert(loaded.items[0].surfaceSeed==item.surfaceSeed && loaded.items[0].film==item.film);
     assert(loaded.strikes.size()==1 && loaded.strikes[0].rock==3 && loaded.strikes[0].energy==90);
     assert(loaded.player.waterKg==1.4 && loaded.crabs[0].x==-17.3);
     assert(loaded.reservoirs[150].snow==0.127 && loaded.footprints[27]==0xa23fee);
@@ -102,6 +105,9 @@ int main(){
     loaded.items[0].saltKg=loaded.items[0].waterKg+0.001;
     assert(!loaded.save("copy.sav"));
     loaded.items[0].saltKg=s.items[0].saltKg;
+    loaded.items[0].film=1.2;
+    assert(!loaded.save("copy.sav"));
+    loaded.items[0].film=item.film;
     loaded.carbonate.cells[123].film.dic+=0.1;
     assert(!loaded.save("copy.sav"));
     loaded.carbonate=s.carbonate;
