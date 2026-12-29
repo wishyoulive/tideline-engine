@@ -179,7 +179,17 @@ float sampleSkyCloudT(Texture2D<float4> skyTex, SamplerState smp, float3 dir) {
 // Shared aerial haze: terrain, ocean and horizon sky use the same extinction curve and
 // horizon direction so the land/sea seam disappears into one coherent horizon.
 float hazeFadeFactor(float dist) {
-    return 1.0 - exp(-max(dist, 0.0) * 0.00055);
+    // Keep the beach layer intact. Above it, average the exponentially
+    // thinning marine aerosol over the slant path from sea to camera.
+    float height = u.camPosTime.y - u.p1.z - 25.0;
+    float beta = 0.00055;
+    if (height > 0.0) {
+        float z = max(height / 240.0, 0.001);
+        float freeAir = 0.000012 + 0.000021 * u.p3.z;
+        beta = lerp(freeAir, beta, (1.0 - exp(-z)) / z);
+    }
+    // The finite ocean mesh ends 20 km offshore.
+    return 1.0 - exp(-max(dist, 0.0) * beta) * (1.0 - smoothstep(13500.0, 20000.0, dist));
 }
 float3 hazeColor(Texture2D<float4> skyTex, SamplerState smp, float3 vdir) {
     float3 hd = normalize(float3(vdir.x, 0.014 + saturate(vdir.y) * 0.55, vdir.z));

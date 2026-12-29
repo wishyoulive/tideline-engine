@@ -52,32 +52,7 @@ float3 lensGhost(float2 uv, float2 gp, float aspect, float radius, float thickne
     return tint * (body * body * 0.55 + ring * thickness * 0.35);
 }
 
-float profPost(float h, float topH) {
-    return smoothstep(0.0, 0.085, h) * (1.0 - smoothstep(topH * 0.42, topH + 0.22, h));
-}
-
-float postCloudDensity(float3 p, float invS) {
-    float3 q = float3(p.x, p.y * 2.5, p.z) * invS - float3(u.p15.z, 0.0, u.p15.w) * u.p1.x * invS;
-    float4 s3 = cloudShapeTex.SampleLevel(sampNoise, q, 0.0);
-    float4 s4 = cloudShapeTex.SampleLevel(sampNoise, q * 2.35 + float3(0.13, 0.57, 0.29), 0.0);
-    float b = s3.r * 0.50 + s3.g * 0.24 + s3.b * 0.15 + s4.g * 0.11;
-    b += (vnoise3(p * 0.0068 + float3(0.0, 0.7, 0.3), 977u) - 0.5) * 0.085;
-    b += (vnoise3(p * 0.019 + float3(4.1, 1.3, 2.7), 978u) - 0.5) * 0.028;
-    float2 wuv = p.xz * 0.00024 + float2(-u.p15.z, -u.p15.w) * u.p1.x * 0.00035;
-    float weather = cloudNoiseTex.SampleLevel(sampClamp, frac(wuv), 0.0).g;
-    float coverEff = saturate(u.p3.w * (0.72 + 0.62 * weather) + 0.030 * (weather - 0.5));
-    float thresh = 0.690 - 0.24 * coverEff + (weather - 0.5) * 0.28;
-    float core = smoothstep(thresh + 0.025, thresh + 0.115, b);
-    if (core <= 0.003) return 0.0;
-    float3 qd = q * 1.75 + float3(0.17, 0.31, 0.53);
-    float det = cloudShapeTex.SampleLevel(sampNoise, qd, 0.0).a;
-    float det2 = cloudShapeTex.SampleLevel(sampNoise, qd * 3.1 + float3(0.61, 0.23, 0.47), 0.0).a;
-    float det3 = cloudShapeTex.SampleLevel(sampNoise, qd * 6.7 + float3(0.37, 0.83, 0.19), 0.0).a;
-    float wisp = vnoise3(p * 0.013 + float3(0.006 * u.p1.x, 0.0, 0.004 * u.p1.x), 991u);
-    float ero = det * 0.44 + det2 * 0.28 + det3 * 0.22 + wisp * 0.10;
-    float dens = saturate(core * 1.15 - (1.0 - core) * ero * 1.05 - 0.055 * (1.0 - det3));
-    return saturate(dens * (0.66 + 0.55 * det + 0.26 * det2 + 0.18 * det3));
-}
+#include "cloud_transport.slang"
 
 [shader("fragment")]
 float4 post_fs_main(PostVSOut i) : SV_Target {
@@ -108,70 +83,18 @@ float4 post_fs_main(PostVSOut i) : SV_Target {
     float3 bloom = bloomTex.SampleLevel(sampClamp, uv, 0.0).rgb;
     float3 col = hdr + bloom * u.p4.y * 0.46;
 
-    // ---- 3D cloud deck interception for cameras inside/above the cloud slab: ray-march the
-    // shared cloud density along the view ray and composite it in front of terrain/water, so
-    // free-fly can pass through clouds / look down onto a real cloud layer. Ground cameras skip
-    // this (sky shader draws clouds above the horizon).
-    if (u.p3.w > 0.002) {
-        float baseY = u.p15.x, topY = u.p15.y;
-        float3 cp = u.camPosTime.xyz;
-        float camY = cp.y;
-        if (topY > baseY + 10.0 && camY > baseY - 80.0) {
-            float3 fwd = skyRayFromUV(uv);
-            float up = fwd.y;
-            float maxT = 32000.0;
-            float t0 = 0.0, t1 = 0.0;
-            bool hit = true;
-            if (abs(up) < 1e-4) {
-                if (camY < baseY || camY > topY) hit = false;
-                else { t0 = 0.0; t1 = 6000.0; }
-            } else {
-                float ta = (baseY - camY) / up;
-                float tb = (topY - camY) / up;
-                t0 = max(min(ta, tb), 0.0);
-                t1 = min(max(ta, tb), maxT);
-                if (t1 <= t0 + 1.0) hit = false;
-            }
-            if (hit) {
-                float stepT = (t1 - t0) / 6.0;
-                float sc = max(u.p13.z, 0.05);
-                float invS = 1.0 / (10500.0 * sc);
-                float sigma = max(u.p16.x, 0.0005);
-                float tau = 0.0;
-                float densSum = 0.0;
-                float hSum = 0.0;
-                for (int k = 0; k < 6; k++) {
-                    float dist = t0 + (float(k) + 0.5) * stepT;
-                    float3 p = cp + fwd * dist;
-                    float h = saturate((p.y - baseY) / (topY - baseY));
-                    float dens = postCloudDensity(p, invS);
-                    float prof = smoothstep(0.0, 0.08, h) * (1.0 - smoothstep(0.55, 1.0, h));
-                    dens *= prof;
-                    tau += dens * sigma * stepT;
-                    densSum += dens;
-                    hSum += dens * h;
-                }
-                float alpha = 1.0 - exp(-tau * 0.42);
-                // inside the slab, dense local cloud directly around the camera gives whiteout
-                if (camY > baseY && camY < topY) {
-                    float sc2 = max(u.p13.z, 0.05);
-                    float dCam = postCloudDensity(cp, 1.0 / (10500.0 * sc2));
-                    float hC = saturate((camY - baseY) / (topY - baseY));
-                    dCam *= smoothstep(0.0, 0.08, hC) * (1.0 - smoothstep(0.55, 1.0, hC));
-                    alpha = saturate(alpha + dCam * 0.95);
-                }
-                if (alpha > 0.002) {
-                    float shade = saturate(densSum * 3.0);
-                    float3 sunL = sunLightRadiance();
-                    float3 skyUpC = sampleSky(skyTex, sampClamp, float3(0.0, 1.0, 0.0));
-                    float3 neutral = float3(0.50, 0.53, 0.58);
-                    float3 cloudCol = sunL * (0.032 + 0.080 * shade)
-                                    + lerp(skyUpC, neutral, 0.42) * 1.45
-                                    + neutral * 0.16 * shade;
-                    cloudCol = lerp(cloudCol * float3(0.86, 0.90, 1.00), cloudCol, shade);
-                    col = lerp(col, cloudCol, saturate(alpha));
-                }
-            }
+    // A downward ray can cross cloud before hitting terrain or water.
+    // Composite it once here. Upward rays were already integrated in sky.
+    if (u.p3.w >= 0.002 && u.camPosTime.y > u.p15.x) {
+        float3 dir = skyRayFromUV(uv);
+        if (dir.y <= 0.0) {
+            float3 sd = normalize(u.sunDir.xyz);
+            float3 ambient = skyAmbientUp(skyTex, sampClamp) * u.p16.w;
+            float cloudT;
+            float4 cl = marchVolumetricClouds(dir, sd, ambient, cloudT);
+            col = col * (1.0 - cl.a) + cl.rgb;
+            float4 ice = highIceClouds(dir, sd, sunLightRadiance(), saturate(u.p3.w));
+            col = col * (1.0 - ice.a) + ice.rgb;
         }
     }
 

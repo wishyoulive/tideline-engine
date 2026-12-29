@@ -38,13 +38,9 @@ prevent foldover. Broad ambient surf and breaker crests retain their wave-set mo
 
 ## Cloud lighting
 
-The cloud ray march uses direct illumination and two approximate diffuse scattering orders.
-The second and third orders broaden the two Henyey–Greenstein lobes by raising each
-anisotropy factor to the corresponding power. The incoming optical depth comes from the
-existing shadow samples. Halving that depth per order approximates shorter escape paths.
-Differences in transmittance weight the extra orders and go to zero on clear rays.
-These approximations avoid additional density texture reads. The atmospheric spectral LUT
-still has its own diffuse approximation.
+The visible sky, aerial view, reflections and shadows sample one advected cloud
+field. See [Cloud transport](CLOUD_TRANSPORT.md) for the density model, self-shadow
+march, approximate scattering orders, controls and comparison tests.
 
 ## Checks
 

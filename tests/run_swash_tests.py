@@ -1435,9 +1435,14 @@ def test_clouds_sun():
     post = open(os.path.join(shaders, "post.slang"), encoding="utf-8", errors="replace").read()
     rsrc = open(os.path.join(src, "render", "renderer.cpp"), encoding="utf-8", errors="replace").read()
     main = open(os.path.join(src, "main.cpp"), encoding="utf-8", errors="replace").read()
+    transport = open(os.path.join(shaders, "cloud_transport.slang"), encoding="utf-8").read()
+    field = open(os.path.join(shaders, "cloud_field.slang"), encoding="utf-8").read()
     SUITE.check(tid, "sky volumetric cloud raymarch with Beer-Powder, self-shadow march, height profile, erosion, horizon fade",
-                all(s in sky for s in ["marchVolumetricClouds", "cloudCore", "cloudDensity", "shadowSteps",
-                                       "Beer-Powder", "horizonFade", "cloudShapeTex", "horizon", "phaseHG"]), "")
+                '#include "cloud_transport.slang"' in sky and '#include "cloud_transport.slang"' in post and
+                '#include "cloud_field.slang"' in transport and "cloudShapeTex" in sky and
+                "float cloudCore(" in field and "float cloudProfile(" in field and
+                all(s in transport for s in ["marchVolumetricClouds", "cloudDensity", "shadowSteps",
+                                             "Beer-Powder", "horizonFade", "phaseHG"]), "")
     SUITE.check(tid, "volumetric clouds run in mirror reflection pass; direct sun disc excluded there",
                 "if (u.camFwd.w > 0.5) dir.y = -dir.y;" in sky and "if (u.camFwd.w < 0.5) {\n        col += sunRad * (disc" in sky, "")
     SUITE.check(tid, "3D cloud volume precomputed once at init + atmosphere LUT cached (clouds excluded from LUT)",
