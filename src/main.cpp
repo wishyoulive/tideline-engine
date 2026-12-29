@@ -103,8 +103,12 @@ static void defineParams(){
     P.define("surface.current", 0.0, "nA/m2", "External vertical electric current density into the land and ocean", -1000.0, 1000.0);
     P.define("surface.heat", 0.0, "W/m2", "Additional heat input to the skin layer", -200.0, 200.0);
     P.define("surface.groundwater", 1.0, "1", "Finite aquifer, spring flow and root competition on world creation", 0, 1);
+    P.define("surface.chemistry",1,"1","Initialise carbonate transport on region creation",0,1);
+    P.define("surface.calcite",1000*phys::CarbonateField::beachKgM2,"g/m2","Initially accessible calcium carbonate per square metre of sand",0,500);
+    P.define("surface.co2Pa",42,"Pa","Partial pressure of carbon dioxide above the surface film",0,5000);
+    P.define("surface.grainMicrons",250,"um","Exposed mineral grain diameter for exchange and projected area",2,4000);
     P.define("surface.energy", 1.0, "1", "Couple ground heat, phase changes, salinity and electrical conduction", 0, 1);
-    P.define("debug.surface", 0.0, "1", "Ground maps (0 off, 1 thermal, 2 salt, 3 conductivity, 4 potential)", 0, 4);
+    P.define("debug.surface", 0.0, "1", "Ground maps (0 off, 1 thermal, 2 salt, 3 conductivity, 4 potential, 5 pH, 6 calcite saturation, 7 projected grain coverage)", 0, 7);
     P.define("weather.lightning", 0.0, "1", "Enable storm flashes and delayed thunder (0 off, 1 on)", 0.0, 1.0);
     P.define("weather.airTempC", -100.0, "C", "Air temperature (-100 live, snow below -1, rain above 2)", -100.0, 60.0);
     P.define("weather.live", -1, "1", "Prognostic atmosphere (-1 for interactive only, 0 off, 1 always)", -1, 1);
@@ -113,7 +117,7 @@ static void defineParams(){
     P.define("weather.timeScale", 1, "1", "Atmosphere time multiplier (0 and 1 real time)", 0, 3600);
     P.define("weather.variability", 1, "1", "Initial maritime relative humidity contrast", 0, 2);
     P.define("weather.frontPeriod", 60, "s", "Time for the regional wind to adjust toward its boundary value", 10, 3600);
-    P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation, 20 canonical shore state (wet,dz,comp,armour), 21 material map, 22 rock cavity/AO, 23 rock strata/lithology, 24 underwater absorption/caustics, 25 foam population (Ft,Fr,Gb,age scaled), 26 bubble radii/column optics, 27 material coords + coverage, 28 rock temperature, saturation and pressure", 0.0, 28.0);
+    P.define("debug.view", 0.0, "1", "Debug channel: 0 final, 1 terrain film/wet/refl, 2 terrain normal, 3 ocean foam, 4 ocean depth, 5 reflection texture, 7 sky-only, 10 swash depth h (0..2m), 11 flow speed |q|/h (0..5 m/s), 12 foam channels (r=sim F, g=stranded, b=sediment), 13 bed wetness (r=wet, g=suspended sediment), 14 sim wet mask + surface elevation, 20 canonical shore state (wet,dz,comp,armour), 21 material map, 22 rock cavity/AO, 23 rock strata/lithology, 24 underwater absorption/caustics, 25 foam population (Ft,Fr,Gb,age scaled), 26 bubble radii/column optics, 27 material coords + coverage, 28 rock temperature, saturation and pressure, 29 calcite grain cover, pH and saturation", 0.0, 29.0);
     // General simulation parameters (exposed for the console/mod experiments; consumed by kernels as they land)
     P.define("player.muscle.punchForce", 850.0, "N", "Peak actuator force of a punch (body mechanics + tissue limits still apply)", 0.0, 1e30);
     P.define("player.tissue.bone.tensileStrength", 130e6, "Pa", "Cortical bone ultimate tensile stress", 0.0, 1e30);
@@ -548,6 +552,13 @@ int main(int argc, char** argv){
         fprintf(stderr,"[atmosphere] t=%.3f cover=%.6g base_m=%.2f top_m=%.2f tau=%.6g radius_um=%.5g solar_wm2=%.5g air_c=%.5g humidity=%.5g rain_mm=%.9g snow_mm=%.9g evap_kg=%.8g sensible_j=%.8g\n",
                 a.elapsed(),c.cloudFraction,c.cloudBaseM,c.cloudTopM,c.opticalDepth,c.liquidRadiusM*1e6,
                 a.now.solar,a.now.airC,a.now.humidity,a.sum.liquidKgM2,a.sum.snowKgM2,a.sum.localVapourKg,a.sum.localSensibleJ);
+    }
+    const auto& minerals=renderer.hydrologyState().carbonate;
+    if(minerals.enabled()){
+        const auto error=minerals.residual();
+        const auto& budget=minerals.state.budget;
+        fprintf(stderr,"[chemistry] air_mol=%.10g calcite_loss_mol=%.10g heat_j=%.10g carbon_error=%.6g calcium_error=%.6g charge_error=%.6g\n",
+                budget.air,budget.dissolved,budget.reactionJ,error.carbon,error.calcium,error.alkalinity);
     }
     bool saved = shot.empty() || renderer.saveLdrPng(shot);
     if(!dumpRefl.empty() && !renderer.saveReflDebugPng(dumpRefl)) saved = false;

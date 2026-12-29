@@ -153,9 +153,11 @@ private:
     Img matTex;                  // static canonical material texture (RGBA8 1024x640)
     phys::Hydrology catchment;
     phys::RootWater rootWater;
-    Img catchmentTex, surfaceTex;
+    Img catchmentTex, surfaceTex, mineralTex;
+    std::vector<F4> mineralPixels;
     Buf catchmentStaging;
     bool catchmentDirty = false;
+    bool initCarbonate();
     void advanceCatchment(double dt);
     void classifyGround(int i, float x, float z);
     void uploadCatchment(VkCommandBuffer cmd);

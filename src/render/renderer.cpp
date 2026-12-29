@@ -212,7 +212,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         fprintf(stderr, "[vk] Render target allocation failed. Try a smaller resolution.\n");
         return false;
     }
-    if(!climateTex.image || !climateStaging.mapped || !swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !surfaceTex.image || !catchmentStaging.mapped || !matTex.image){
+    if(!climateTex.image || !climateStaging.mapped || !swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !surfaceTex.image || !mineralTex.image || !catchmentStaging.mapped || !matTex.image){
         fprintf(stderr,"[vk] FATAL: coast texture allocation failed\n"); return false;
     }
     fprintf(stderr,"[dbg] createRenderPasses...\n"); fflush(stderr);
@@ -426,7 +426,7 @@ void Renderer::destroyImages(){
     di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex); di(cloudShapeTex);
     di(matTex);
     for(int k=0;k<2;k++){ di(swashTex[k]); di(bedTex[k]); di(shoreTex[k]); di(foamTex[k]); di(foamAuxTex[k]); }
-    di(catchmentTex); di(surfaceTex);
+    di(catchmentTex); di(surfaceTex); di(mineralTex);
     g.destroyBuffer(catchmentStaging);
     releaseCoastStage();
     g.destroyBuffer(footprintStaging);
@@ -550,7 +550,9 @@ void Renderer::createImages(int width, int height){
                                 VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     surfaceTex = g.createImage(Grid::nx,Grid::nz,VK_FORMAT_R32G32B32A32_SFLOAT,
                               VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    catchmentStaging = g.createBuffer(Grid::count*(sizeof(Grid::Snapshot)+sizeof(Grid::SurfaceState)),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    mineralTex = g.createImage(Grid::nx,Grid::nz,VK_FORMAT_R32G32B32A32_SFLOAT,
+                              VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    catchmentStaging = g.createBuffer(Grid::count*(sizeof(Grid::Snapshot)+sizeof(Grid::SurfaceState)+sizeof(F4)),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                       VMA_MEMORY_USAGE_CPU_TO_GPU,true);
     matTex = g.createImage(SHORE_NX, SHORE_NZ, VK_FORMAT_R8G8B8A8_UNORM,
                            VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -1478,7 +1480,7 @@ void Renderer::writeDescriptors(){
         writeUbo(g,ds,31,poreUbo,sizeof(F4)*64);
         writeImg(g, ds, 25, foamTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 26, foamAuxTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 27, dummy16.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, ds, 27, mineralTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if(foliageNodeBuf.handle) writeSsbo(g, ds, 28, foliageNodeBuf, VK_WHOLE_SIZE);
         if(foliagePlantBuf.handle) writeSsbo(g, ds, 29, foliagePlantBuf, VK_WHOLE_SIZE);
     };
@@ -1571,7 +1573,6 @@ void Renderer::writeFoamSceneDescriptors(){
     auto upd=[&](VkDescriptorSet ds){
         writeImg(g, ds, 25, foamTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 26, foamAuxTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 27, dummy16.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
     for(auto ds:dsetShadow) upd(ds);
     upd(dsetReflect); upd(dsetMain);
@@ -2723,7 +2724,8 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             };
             // Early depth rejection below opaque water. Use identical
             // projection, indexing and displacement in the colour pass.
-            if(pipeOceanCover && params.get("render.waterPrepass",1)>0.5 && params.get("debug.view",0)==0)
+            const bool mineralView=params.get("debug.surface",0)>=4.5 || params.get("debug.view",0)==29;
+            if(pipeOceanCover && !mineralView && params.get("render.waterPrepass",1)>0.5 && params.get("debug.view",0)==0)
                 drawWater(true);
             // terrain
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTerrain);
@@ -2739,7 +2741,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             drawShelters(cmd,false);
             // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
             if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, 0, pipeFoliage, dsetMain);
-            drawWater(false);
+            if(!mineralView) drawWater(false);
         }
         // Transparent particles need the background in the colour buffer.
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSky);
@@ -3035,6 +3037,7 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
     }
     if(Params::I().get("surface.groundwater",1)>0.5)
         catchment.aquifer.initialize(catchment,seaLevel,Params::I().get("ocean.salinity",35),foliageWeather.soilMoisture);
+    if(!initCarbonate()) std::fprintf(stderr,"[chemistry] invalid carbonate initial conditions\n");
     catchment.refresh(seaLevel,Params::I().get("ocean.salinity",35));
     catchmentDirty=true;
     gpu->immediateSubmit([&](VkCommandBuffer cmd){ uploadCatchment(cmd); });
@@ -3177,9 +3180,21 @@ void Renderer::classifyGround(int i,float x,float z) {
     const double land=world->heightAt(x,z), boulder=world->rockTopAt(x,z);
     catchment.terrain[i]=std::max(land,boulder);
     const unsigned flags=unsigned(world->materialRec(world->materialIndexAt(x,z)).p[5].x);
+    // Both beach and dune sand retain moisture through cohesion. The
+    // cohesion flag does not identify soil. It previously turned nearly
+    // the entire intertidal sand bed into a much less permeable substrate.
     catchment.substrate[i]=boulder>land || (flags&(MF_ROCK|MF_CLIFF)) ? Material::Rock :
-                          land<-5 ? Material::Water : (flags&MF_COHESIVE) || land>3 ?
-                          Material::Soil : Material::Sand;
+                          land<-5 ? Material::Water : land>3 ? Material::Soil : Material::Sand;
+}
+
+bool Renderer::initCarbonate(){
+    auto& p=Params::I();
+    if(p.get("surface.chemistry",1)<=0.5){
+        catchment.disableCarbonate();
+        return true;
+    }
+    return catchment.enableCarbonate(p.get("surface.calcite",1000*phys::CarbonateField::beachKgM2)*1e-3,
+                                    p.get("surface.co2Pa",42),p.get("surface.grainMicrons",250)*1e-6);
 }
 
 void Renderer::advanceCatchment(double dt) {
@@ -3192,6 +3207,11 @@ void Renderer::advanceCatchment(double dt) {
     f.salinity=params.get("ocean.salinity",35);
     f.tide=params.get("ocean.tide",0);
     f.thermodynamic=params.get("surface.energy",1)>0.5;
+    if(catchment.carbonate.enabled()){
+        auto& chemistry=catchment.carbonate.state;
+        chemistry.co2Pa=params.get("surface.co2Pa",42);
+        chemistry.grainDiameterM=1e-6*params.get("surface.grainMicrons",250);
+    }
     f.reuse=params.get("lod.enabled",1)>0.5;
     auto& b=f.boundary;
     const double humidity=params.get("weather.humidity",-1);
@@ -3232,6 +3252,20 @@ void Renderer::uploadCatchment(VkCommandBuffer cmd) {
     constexpr size_t offset=Grid::count*sizeof(Grid::Snapshot);
     g.writeBuffer(catchmentStaging,catchment.image.data(),offset);
     g.writeBuffer(catchmentStaging,catchment.surface.data(),Grid::count*sizeof(Grid::SurfaceState),offset);
+    constexpr size_t minerals=offset+Grid::count*sizeof(Grid::SurfaceState);
+    mineralPixels.resize(Grid::count);
+    const auto& s=catchment.carbonate.state;
+    if(s.cells.empty()) std::fill(mineralPixels.begin(),mineralPixels.end(),F4{});
+    else {
+        // Projected area per mass of spherical grains. The wet diagnostic
+        // channels are premultiplied by validity before bilinear filtering.
+        const double projected=1.5e-3/(2710.*std::max(1e-6,s.grainDiameterM));
+        for(size_t i=0;i<s.cells.size();++i){
+            const auto& c=s.cells[i];
+            mineralPixels[i]={float(c.calciteGm2()*projected),c.pH,c.omega,c.pH!=0?1.f:0.f};
+        }
+    }
+    g.writeBuffer(catchmentStaging,mineralPixels.data(),Grid::count*sizeof(F4),minerals);
     auto upload=[&](Img& image,size_t start){
         g.transition(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -3247,6 +3281,7 @@ void Renderer::uploadCatchment(VkCommandBuffer cmd) {
     };
     upload(catchmentTex,0);
     upload(surfaceTex,offset);
+    upload(mineralTex,minerals);
     catchmentDirty=false;
 }
 

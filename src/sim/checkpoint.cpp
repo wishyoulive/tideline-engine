@@ -2,6 +2,7 @@
 #include "core/params.h"
 #include "sim/state_block.h"
 #include "sim/coast_archive.h"
+#include "sim/carbonate_archive.h"
 #include "sim/atmosphere.h"
 #include "sim/cpu_coast_archive.h"
 #include "physics/engine/plant_archive.h"
@@ -276,13 +277,14 @@ void region(Archive<reading>& a, R& s, uint32_t version){
             a.good=test.restore(s.atmosphere);
         }
     }
+    if(version>=10) carbonateArchive<reading>(a,s.carbonate,!s.groundwater.cells.empty());
 }
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=9;
+    uint32_t tag=0x45444954, version=10;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>9) return false;
+    if(tag!=0x45444954 || version<1 || version>10) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||

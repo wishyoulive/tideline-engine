@@ -125,9 +125,14 @@ const Item kSim[] = {
     {"rock.pores", "Rock pore flow"},
     {"weather.pressure", "Surface pressure (Pa)"},
     {"surface.energy", "Ground heat and brine"},
+    {"surface.groundwater", "Groundwater (world start)"},
+    {"surface.chemistry", "Carbonates (world start)"},
+    {"surface.calcite", "Initial calcite (g/m2)"},
+    {"surface.co2Pa", "Carbon dioxide pressure (Pa)"},
+    {"surface.grainMicrons", "Reactive grain size (microns)"},
     {"surface.current", "Ground current (nA/m2)"},
     {"surface.heat", "Extra heat (W/m2)"},
-    {"debug.surface", "Ground diagnostic (0-4)"},
+    {"debug.surface", "Ground diagnostic (0-7)"},
     {"sim.timeScale", "Time scale"},
     {"sim.maxDt", "Max frame dt"},
     {"core.gravity", "Gravity (m/s^2)"},
@@ -204,7 +209,8 @@ bool isToggle(const Param* p){
     const auto& key = p->path;
     return key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
-           key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy";
+           key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy" ||
+           key == "surface.groundwater" || key == "surface.chemistry";
 }
 bool inRect(int x, int y, int rx, int ry, int rw, int rh){
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;

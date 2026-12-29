@@ -557,7 +557,7 @@ def test_static():
     parts = open(os.path.join(shaders, "particles.slang"), encoding="utf-8", errors="replace").read()
     SUITE.check(tid, "particles moved to binding 10 (no collision with bedTex)", "vk::binding(10, 0)" in parts, "")
     main = open(os.path.join(src, "main.cpp"), encoding="utf-8", errors="replace").read()
-    SUITE.check(tid, "debug.view registered with soft max 28", re.search(r'P\.define\("debug\.view",[^;]*?,\s*28\.0\);', main, re.S) is not None, "")
+    SUITE.check(tid, "debug.view registered with soft max 29", re.search(r'P\.define\("debug\.view",[^;]*?,\s*29\.0\);', main, re.S) is not None, "")
     SUITE.check(tid, "debug views 10-14 implemented in common swashDebugView", "swashDebugView" in common and "view < 13.5" in common, "")
     SUITE.info(tid, "particles_sim.slang legacy shoreZ respawn (outside swash solver/rendering)", "particles_sim.slang:98 still calls shoreZ (known cross-worker item)")
     # ---- rendering world-quality contracts (w5): shared scene bindings 14/15, 3D cloud volume,

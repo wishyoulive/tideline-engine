@@ -55,6 +55,12 @@ int main(){
     s.columns[150]={-7.5,1.25,-0.3e-8};
     s.hydroBudget.jouleJ=650;
     s.hydroBudget.externalJ=-1300;
+    phys::Hydrology shore;
+    shore.reset();
+    shore.terrain.assign(shore.count,0.12);
+    shore.cells[123].water=0.15;
+    assert(shore.enableCarbonate());
+    s.carbonate=shore.carbonate.state;
     s.footprints[27]=0xa23fee;
     s.sectors[1].work.elevation[7]=0.0625;
     assert(s.save("test.sav") && s.save("test.sav"));
@@ -69,7 +75,14 @@ int main(){
     assert(loaded.columns.size()==phys::Hydrology::count && loaded.columns[150].surfaceC==-7.5);
     assert(loaded.columns[150].deepC==1.25 && loaded.columns[150].chargeCm2==-0.3e-8);
     assert(loaded.hydroBudget.jouleJ==650 && loaded.hydroBudget.externalJ==-1300);
+    assert(loaded.carbonate.cells.size()==shore.count && loaded.carbonate.cells[123].film.dic>0);
     assert(loaded.save("copy.sav"));
+    loaded.carbonate.cells[123].film.dic+=0.1;
+    assert(!loaded.save("copy.sav"));
+    loaded.carbonate=s.carbonate;
+    loaded.carbonate.phase=phys::CarbonateField::groups;
+    assert(!loaded.save("copy.sav"));
+    loaded.carbonate=s.carbonate;
     loaded.columns.pop_back();
     assert(!loaded.save("copy.sav"));
     loaded.columns.push_back({});

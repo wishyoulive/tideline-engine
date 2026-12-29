@@ -101,6 +101,7 @@ bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     s.columns=catchment.columns;
     s.hydroBudget=catchment.budget;
     s.groundwater=catchment.aquifer.state;
+    s.carbonate=catchment.carbonate.state;
     s.reservoirs.clear();
     for(uint32_t i=0;i<catchment.cells.size();++i){
         auto c=catchment.cells[i];
@@ -140,6 +141,11 @@ bool Renderer::restoreSession(Checkpoint& s) {
     if(s.columns.size()==Hydrology::count) catchment.columns=s.columns;
     catchment.budget=s.hydroBudget;
     if(s.groundwater.cells.size()==Hydrology::count) catchment.aquifer.state=s.groundwater;
+    if(s.carbonate.cells.empty()){
+        // On migration, seed dissolved inventories from the restored
+        // water and salt. Seeding from a pristine beach loses the brine.
+        if(!initCarbonate()) return false;
+    } else if(!catchment.restoreCarbonate(s.carbonate)) return false;
     if(s.atmosphere.empty()) resetAtmosphere();
     if(!catchment.cells.empty()){
         catchment.refresh(Params::I().get("ocean.tide",0),Params::I().get("ocean.salinity",35));

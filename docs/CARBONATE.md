@@ -348,3 +348,38 @@ injection, malformed checkpoints and exact restart mid-cycle. An inactive
 chemistry control also matches water-only cells and budgets byte for byte.
 Across 48 mixed 128 × 80 ticks on a Linux i7-7700 with GCC at `-O2`, the
 median CPU time was 2.04 ms for water and 3.03 ms with chemistry enabled.
+
+## Running the coupled scene
+
+`surface.chemistry` enables the field when a new region is created.
+`surface.calcite` sets the starting mass in g/m² of accessible sand.
+`surface.co2Pa` sets the gas boundary, and `surface.grainMicrons` controls
+the exposed grain diameter. The diagnostics use the same 128 × 80 cells
+as runoff and root water. Above water the mineral mass brightens the sand
+by the projected coverage of grains, accounting for burial. For a grain
+diameter d, density ρ and mass per area m, the modeled optical coverage
+is 1 − exp(−1.5 m / (ρ d)). Host salt crust has a separate inventory.
+
+| Control | Reading |
+|---|---|
+| `debug.surface 5` | pH from 5 to 10, orange through dark blue to turquoise |
+| `debug.surface 6` | Calcite saturation Ω / (1 + Ω), midpoint at equilibrium |
+| `debug.surface 7` | Square root of the projected mineral coverage |
+| `debug.view 29` | The coverage, pH and saturation maps in red, green and blue |
+
+Dry samples have no valid solution pH or saturation and appear black in
+those channels. The diagnostic hides the water surface to expose inundated
+sediment. The colour maps are bilinear and are intended for spatial checks.
+Use the logged inventories and the CPU solver for quantitative work.
+
+```sh
+build/tideline --warmup 60 --width 1280 --height 720 --camera 0 26 12 0 -80 \
+  --exec 'set weather.precipitation 1; set debug.view 29' --shot minerals.png
+python3 tests/mineral_surface.py
+```
+
+Checkpoint version 10 stores the dissolved inventories, solid, budget and
+partially elapsed reaction intervals in each region. Older saves initialize
+the chemistry from the restored water and salt fields. A wet interval that
+lasts less than a full 1.6 s cycle can be missed by the staggered reaction
+step. Advection still follows every integrated water transfer.

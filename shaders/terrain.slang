@@ -18,6 +18,7 @@
 [[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 foam population: Ft,Fr,Gb,Nb
 [[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // w3 aux: dx,dz,Ns,age
 [[vk::binding(20, 0)]] Texture2D<float4> surfaceTex; // skin temperature, salinity, conductivity, potential
+[[vk::binding(27, 0)]] Texture2D<float4> mineralTex; // projected area, wet pH, saturation, wet sample mask
 [[vk::binding(19, 0)]] Texture2D<float4> catchmentTex; // snow, film, salt crust, runoff
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
@@ -152,6 +153,22 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // The catchment and swash grids cover the same footprint at different resolutions.
     float2 catchUV = (p-float2(SWASH_X0,SWASH_Z0))/float2(SWASH_X1-SWASH_X0,SWASH_Z1-SWASH_Z0);
     float3 stores = catchmentTex.SampleLevel(sampClamp,catchUV,0).xyz * domBlend;
+    float4 mineralsAtSurface=mineralTex.SampleLevel(sampClamp,catchUV,0);
+    float carbonateCover = (1.0-exp(-mineralsAtSurface.x))*domBlend;
+    if ((u.p17.z>4.5 || (dbg>28.5 && dbg<29.5)) && u.p5.x<0.5) {
+        // Filter wet samples separately so a dry cell cannot masquerade
+        // as a strongly acidic film on a wet/dry boundary.
+        float mask=mineralsAtSurface.w;
+        float2 solution=mineralsAtSurface.yz/max(mask,1e-6);
+        float pH=saturate((solution.x-5.0)*0.2);
+        float saturation=solution.y/(1.0+solution.y);
+        float grains=sqrt(carbonateCover);
+        if(dbg>28.5) return float4(grains,pH*mask*domBlend,saturation*mask*domBlend,1);
+        float measure=u.p17.z<5.5?pH:saturation;
+        float3 scale=lerp(float3(1.0,0.20,0.025),float3(0.015,0.11,0.18),saturate(2.0*measure));
+        scale=lerp(scale,float3(0.03,0.78,0.68),saturate(2.0*measure-1.0));
+        return float4(u.p17.z>6.5 ? float3(grains) : scale*(mask*domBlend),1);
+    }
     float4 ground = 0.0;
     if (stores.x>0.0 || u.p17.z>0.5 || (u.p17.y>0.5 && wet>0.25)) ground = surfaceTex.SampleLevel(sampClamp,catchUV,0);
     if (u.p17.z>0.5 && u.p5.x<0.5) {
@@ -272,6 +289,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // Use a fixed grid for the quartz matrix and vary coverage with grain
     // diameter. Large clasts and shell fragments have their own size bands.
     mineralMatrix(p,grainPix,clamp(d50,0.00018,0.00029),minerals,wet,loose,sand,grains);
+    float3 carbonateTint=lerp(float3(0.83,0.795,0.715),float3(0.51,0.495,0.45),wet);
+    sand=lerp(sand,carbonateTint,carbonateCover*(1.0-0.8*burial));
     float richness = saturate(0.74*shellLag*shellLag + gravel + 0.12*erosion);
     float shells = (0.11+0.48*shellLag)*(1.0-0.65*gravel);
     lagFragments(p,grainPix,130.0,0x45DB3E51u,0.065+0.82*richness,shells,wet,pack,sand,grains,polish);

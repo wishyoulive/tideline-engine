@@ -26,6 +26,7 @@ struct Region {
     std::vector<phys::MaterialColumn> columns;
     phys::Hydrology::Budget hydroBudget;
     phys::Groundwater::State groundwater;
+    phys::CarbonateField::State carbonate;
 
     std::vector<phys::fol::Crab> crabs;
     CoastCheckpoint coast;
