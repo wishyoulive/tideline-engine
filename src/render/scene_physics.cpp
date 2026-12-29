@@ -122,6 +122,9 @@ void Renderer::recordProbes(VkCommandBuffer cmd) {
         for(int k=0;k<8;++k)
             request(r.centerRad.x+std::sin(k*PI/4)*d,r.centerRad.z-std::cos(k*PI/4)*d);
     }
+    // Use the same wet/dry front for foraging and active contact. Keep
+    // body, player and cavity requests ahead of wildlife in a crowded tile.
+    for(const auto& c:foliage.crabs) if(c.alive) request(float(c.x),float(c.z));
     if (pendingProbes.empty()) return;
     VkBufferImageCopy regions[maxPatches]{};
     auto copy = [&](Img& image, int channel) {

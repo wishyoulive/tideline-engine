@@ -58,7 +58,9 @@ int main(){
     item.shape=uint8_t(phys::fol::LeafShape::PineCone);
     s.removed.push_back({3,22,item.shape});
     s.strikes.push_back({3,{1,2,3},90});
-    s.crabs.emplace_back().x=-17.3;
+    auto& crab=s.crabs.emplace_back();
+    crab.x=-17.3;
+    crab.alert=.75; crab.retreatX=.6; crab.retreatZ=.8; crab.feeding=.3; crab.detour=-.6;
     s.reservoirs[150].snow=0.127;
     s.columns.resize(phys::Hydrology::count);
     s.columns[150]={-7.5,1.25,-0.3e-8};
@@ -81,6 +83,9 @@ int main(){
     assert(loaded.items[0].surfaceSeed==item.surfaceSeed && loaded.items[0].film==item.film);
     assert(loaded.strikes.size()==1 && loaded.strikes[0].rock==3 && loaded.strikes[0].energy==90);
     assert(loaded.player.waterKg==1.4 && loaded.crabs[0].x==-17.3);
+    assert(loaded.crabs[0].alert==crab.alert && loaded.crabs[0].retreatX==crab.retreatX &&
+           loaded.crabs[0].retreatZ==crab.retreatZ && loaded.crabs[0].feeding==crab.feeding &&
+           loaded.crabs[0].detour==crab.detour);
     assert(loaded.reservoirs[150].snow==0.127 && loaded.footprints[27]==0xa23fee);
     assert(loaded.sectors[1].work.elevation[7]==0.0625);
     assert(loaded.columns.size()==phys::Hydrology::count && loaded.columns[150].surfaceC==-7.5);
@@ -88,6 +93,9 @@ int main(){
     assert(loaded.hydroBudget.jouleJ==650 && loaded.hydroBudget.externalJ==-1300);
     assert(loaded.carbonate.cells.size()==shore.count && loaded.carbonate.cells[123].film.dic>0);
     assert(loaded.save("copy.sav"));
+    loaded.crabs[0].retreatZ=0;
+    assert(!loaded.save("copy.sav"));
+    loaded.crabs[0]=crab;
     assert(loaded.player.pendingEnergyJ()==s.player.pendingEnergyJ());
     assert(loaded.player.usableWaterKg()==s.player.usableWaterKg());
     auto continued=loaded.player, reference=s.player;

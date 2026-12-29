@@ -251,6 +251,8 @@ void region(Archive<reading>& a, R& s, uint32_t version){
     }
     a.list(s.crabs,64,[&](auto& c){
         a(c.x,c.z,c.vx,c.vz,c.yaw,c.gait,c.reserveKg,c.age,c.wasteKg,c.trait,c.generation,c.alive);
+        if(version>=14) a(c.alert,c.retreatX,c.retreatZ,c.feeding,c.detour);
+        a.good &= c.validEncounter() && c.reserveKg>=0 && c.wasteKg>=0 && c.age>=0;
     });
     if(version>=7){
         a(s.plantTime,s.contactTime,s.contactTicks,s.contactDropped);
@@ -285,9 +287,9 @@ void region(Archive<reading>& a, R& s, uint32_t version){
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=13;
+    uint32_t tag=0x45444954, version=14;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>13) return false;
+    if(tag!=0x45444954 || version<1 || version>14) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(version>=11) a(s.river);

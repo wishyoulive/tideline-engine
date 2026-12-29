@@ -483,7 +483,7 @@ inline bool unpack(FoliageSystem& candidate,std::span<const uint8_t> bytes){
 }
 
 inline bool valid(const Crab& c,const Plant& rig){
-    return bounded(1e6,c.x,c.z,c.yaw,c.gait) && std::hypot(c.vx,c.vz)<=4 &&
+    return c.validEncounter() && bounded(1e6,c.x,c.z,c.yaw,c.gait) && std::hypot(c.vx,c.vz)<=4 &&
            nonnegative(1e12,c.age,c.wasteKg,c.reserveKg) && c.trait>=0.65 && c.trait<=1.4 &&
            std::hypot(c.x-rig.x,c.z-rig.z)<=7.000001;
 }
