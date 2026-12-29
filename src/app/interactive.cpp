@@ -941,25 +941,39 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
         }
 
-        // The previous completed physics frame supplies impulse energy to the
-        // acoustic field and the same procedural contact synth used for feet.
+        // The previous physics step supplies the most energetic collision.
+        // Keep water entry on the splash path and localize solid contacts
+        // alongside tool and frame events in the same acoustic scene.
         const auto& hit = renderer.lastImpact();
         V3 delta = V3{float(hit.point.x),float(hit.point.y),float(hit.point.z)}-cam.pos;
         const float distance = length(delta);
         double incident = hit.energy()/(1+distance*distance);
-        if(audioOk && audio.isRunning() && incident>0.00025){
-            const auto surface = renderer.surfaceAt(hit.point.x,hit.point.z);
-            FootstepContact c;
-            c.impactSpeed = float(hit.speed);
-            c.effectiveMassKg = float(hit.effectiveMass);
-            c.contactAreaM2 = float(0.15*PI*hit.radius*hit.radius);
+        if(audioOk && audio.isRunning() && (incident>0.00025 || !renderer.contacts.pending().empty())){
             V3 f,r,u;
             World::cameraBasis(cam.yawDeg,cam.pitchDeg,f,r,u);
-            c.pan = clampf(dot(normalize(delta),r),-1,1);
-            applyShoreContact(c,world.materialRec(hit.material),{},float(surface.bed),float(surface.elevation()));
-            c.moisture = float(hit.water ? 1 : surface.wetness);
-            audio.triggerFootstep(c,0.7f/(1+distance));
+            if(incident>0.00025){
+                const auto surface = renderer.surfaceAt(hit.point.x,hit.point.z);
+                const auto& material=world.materialRec(hit.material);
+                if(hit.water){
+                    FootstepContact c;
+                    c.impactSpeed = float(hit.speed);
+                    c.effectiveMassKg = float(hit.effectiveMass);
+                    c.contactAreaM2 = float(0.15*PI*hit.radius*hit.radius);
+                    c.pan = clampf(dot(normalize(delta),r),-1,1);
+                    applyShoreContact(c,material,{},float(surface.bed),float(surface.elevation()));
+                    c.moisture=1;
+                    audio.triggerFootstep(c,0.7f/(1+distance));
+                }else{
+                    const bool stone=hit.stoneDiameter>0 || (uint32_t(material.p[5].x)&MF_ROCK);
+                    renderer.contacts.emit({cam.pos+delta,stone?ContactMaterial::Rock:ContactMaterial::Sand,
+                        float(hit.energy()),float(hit.stoneDiameter>0 ? hit.stoneDiameter : 2*hit.radius),
+                        surface.depth>0.001 ? 1.0f : float(surface.wetness)});
+                }
+            }
+            for(const auto& source:renderer.contacts.pending())
+                audio.triggerContact(localContact(acScene,source,cam.pos,r,precip.airTempC));
         }
+        renderer.contacts.clear();
         // ---------------- live physics modules (all engine domains) ----------------
         if(liveOk && P.get("physics.live", 1.0) > 0.5){
             const auto& swash = renderer.swashAudioStats();

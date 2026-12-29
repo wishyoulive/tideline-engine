@@ -39,7 +39,13 @@ void Renderer::stageShelters(Checkpoint& session,double dt){
             if(!view.protectedArea && view.pixelsPerMetre*0.008f<0.25f*view.tolerance)
                 solve=std::max(4,solve/2);
         }
-        if(dt>0 && camp.advanceRoof(dt,scene,load,solve)) shadowDirty=true;
+        double impactJ=0;
+        if(dt>0 && camp.advanceRoof(dt,scene,load,solve,&impactJ)) shadowDirty=true;
+        if(impactJ>0){
+            auto centre=camp.mount().point(0.5,0.5);
+            contacts.emit({{float(centre.x),float(centre.y),float(centre.z)},ContactMaterial::Timber,
+                           float(impactJ),2*float(phys::CampFrame::halfX),float(camp.frame.wetness())});
+        }
         auto first=uint32_t(shelterVertices.size());
         float fibre=float(hash32(session.seed^i)>>8)*(1.f/16777216.f);
         // Snow mass per horizontal square metre, converted to water-equivalent mm.

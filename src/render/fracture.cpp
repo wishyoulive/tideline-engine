@@ -124,7 +124,7 @@ void Renderer::advanceRocks(double dt) {
         if(hit.relativeSpeed>0.45 && hit.heatJ>loud.energy()){
             double mass=2*hit.heatJ/(hit.relativeSpeed*hit.relativeSpeed);
             loud={{hit.point.x,hit.point.y,hit.point.z},hit.relativeSpeed,mass,
-                  r.radiiRot.y,int(r.ident.y),false};
+                  r.radiiRot.y,int(r.ident.y),false,2*std::max(r.radiiRot.x,r.radiiRot.z)};
         }
     }
 }
@@ -185,7 +185,8 @@ const char* Renderer::strikeRock(Checkpoint& s,const CameraState& cam) {
     refreshBed(r.centerRad.x,r.centerRad.z,1.6f*std::max(r.radiiRot.x,r.radiiRot.z));
     // The contact synthesizer consumes this frame's strongest impulse.
     constexpr double toolMass=2.5;
-    foliage.motion.strongest={{p.x,p.y,p.z},std::sqrt(2*energy/toolMass),toolMass,0.025,hit.material,false};
+    foliage.motion.strongest={{p.x,p.y,p.z},std::sqrt(2*energy/toolMass),toolMass,0.025,hit.material,
+                              false,2*std::max(r.radiiRot.x,r.radiiRot.z)};
     return result.ventedAirKg>0 ? "Cavity breached. Vent opened" : "Rock fractured into five clasts";
 }
 } // namespace tl

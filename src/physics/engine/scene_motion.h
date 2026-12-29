@@ -61,6 +61,7 @@ struct Impact {
     double speed = 0, effectiveMass = 0, radius = 0;
     int material = 0;
     bool water = false;
+    double stoneDiameter = 0; // resonating body, independent of the contact patch
     double energy() const { return 0.5 * effectiveMass * speed * speed; }
 };
 

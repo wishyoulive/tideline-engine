@@ -1,5 +1,6 @@
 // Tideline Engine — audio acoustics / propagation math (phase 2 maximally-realistic audio).
 #include "audio/acoustics.h"
+#include "audio/contact_sources.h"
 #include "audio/rock_mesh.h"
 
 #include <algorithm>
@@ -1104,4 +1105,20 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
 }
 
 } // namespace acoustics
+
+ContactSound localContact(const AcousticScene& scene,const ContactSource& src,
+                          V3 listener,V3 right,float airC){
+    V3 v=src.point-listener;
+    const float distance=length(v);
+    if(!(distance<=512) || !std::isfinite(airC)) return {};
+    ContactSound out{src.material,src.workJ,src.sizeM,src.wetness,distance};
+    out.pan=distance>1e-5f ? std::clamp(dot(v,right)/distance,-1.f,1.f) : 0;
+    out.soundSpeedMps=scene.listenerDepthM>0 && src.point.y<scene.seaLevel ?
+                      acoustics::kSpeedOfSoundWater : acoustics::airSoundSpeed(airC);
+    float gains[acoustics::kBands];
+    acoustics::occlusionBandGains(scene,listener.x,listener.y,listener.z,
+                                 src.point.x,src.point.y,src.point.z,out.soundSpeedMps,gains);
+    out.occlusion=1-std::clamp((gains[1]+gains[2])*0.5f,0.f,1.f);
+    return out;
+}
 } // namespace tl

@@ -5,6 +5,16 @@ impact dissipates mechanical work. Use the work of the impact itself in
 joules. A resting object under pressure has no new impact to report.
 Use the listener position at emission for range and direction.
 
+In the interactive build, excavating or dropping sand uses the blade's work
+or the mass and drop height of the deposit. Chopping and pruning excite
+wood. A folding shelter generates one timber impact when it hits the bed.
+Rock strikes use the size of the resonating boulder and a settling boulder
+uses the kinetic energy lost on contact. Collisions with water keep their
+splash sound. The localizer traces the path through the rock mesh and over
+the terrain, and uses the same diffraction estimates as the surf sources.
+Air temperature changes the travel time. When both ends of the path are
+under the water plane the propagation speed is 1,521.5 m/s.
+
 ```cpp
 tl::ContactSound event;
 event.material = tl::ContactMaterial::Timber;

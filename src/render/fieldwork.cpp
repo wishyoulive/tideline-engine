@@ -101,6 +101,7 @@ bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
 }
 
 bool Renderer::restoreSession(Checkpoint& s) {
+    contacts.clear();
     if(!s.canopy.empty()){
         std::vector<uint8_t> bytes;
         FoliageSystem candidate;
@@ -363,6 +364,10 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         }
         auto blow=branchBlow(foliage.plants[hit->plant],*hit,creator?1:work.edge);
         if(!(blow.impulseNs>0)) return "Aim at living wood";
+        auto& plant=foliage.plants[hit->plant];
+        contacts.emit({{float(hit->point.x),float(hit->point.y),float(hit->point.z)},
+                       ContactMaterial::Timber,float(blow.workJ),float(plant.nodes[hit->node].length),
+                       float(plant.turgor)});
         if(!creator) work.edge=std::max(0.,work.edge-0.009);
         bool released=foliage.strikeBranch(hit->plant,hit->node,hit->point,
                                          hit->direction*blow.impulseNs,blow.durationS);
@@ -400,8 +405,14 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         } else if(surface.hard) return "Rock blocks the shovel";
         const uint32_t index=j*World::HM+i;
         const double density=std::max(500.0f,world->materialRec(covered?MAT_SAND:surface.material).p[0].x);
+        const double force=creator?500:180*work.edge;
         if(!work.earthwork(index,world->heights[index],density,surface.wetness,action=='B',creator))
             return action=='B' ? "No sand to deposit" : "Unload sand or repair the tool";
+        const double travel=std::abs(work.elevation[index]-world->heights[index]);
+        // Each stroke edits one square metre. A deposit falls from shovel
+        // height, whereas the blade works through the actual cut depth.
+        const double effort=action=='B' ? density*travel*sceneQuery().gravity*0.35 : force*travel;
+        contacts.emit({{x,float(surface.bed),z},ContactMaterial::Sand,float(effort),1.f,float(surface.wetness)});
         gpu->waitIdle();
         world->heights[index]=work.elevation[index];
         uploadHeightmap(int(index));
@@ -421,7 +432,10 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
             if(d<range){ target=&p; range=d; }
         }
         if(!target) return "Face a nearby shrub or tree";
+        const float strike=creator?55.f:float(55*work.edge);
         if(!work.chop(*target,rd::kPi-yaw,creator)) return "Tool worn out";
+        contacts.emit({{float(target->x),float(target->y+0.75),float(target->z)},ContactMaterial::Timber,
+                       strike,float(target->height),float(target->turgor)});
         return work.cuts[target->seed].fraction>=1 ? "Trunk fractured, branches collected" : "Notch cut";
     }
     if(surface.depth>0.04 || surface.hard) return "Find dry level sand";

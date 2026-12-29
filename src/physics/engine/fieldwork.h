@@ -22,7 +22,8 @@ struct Fieldwork {
         }
         // Integrate both systems on the contact clock. Refresh the carried
         // water mass and attached area before the next structural solve.
-        bool advanceRoof(double dt,const SceneQuery& scene,CampFrame::Loads q,int solve=8){
+        bool advanceRoof(double dt,const SceneQuery& scene,CampFrame::Loads q,int solve=8,double* impactJ=nullptr){
+            if(impactJ) *impactJ=0;
             if(!roof || !(dt>0 && std::isfinite(dt))) return false;
             q.base={x,y,z};
             q.gravity=scene.gravity;
@@ -43,6 +44,7 @@ struct Fieldwork {
                 const auto report=frame.advance(dt/parts,q);
                 if(!report.accepted) break;
                 fell|=report.failedNow;
+                if(impactJ) *impactJ+=report.impactJ;
                 if(report.ticks) membrane.follow(before,mount());
                 membrane.advance(dt/parts,scene,q.wind,q.rainKgM2s,solve);
             }

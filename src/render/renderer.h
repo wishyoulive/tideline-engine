@@ -5,6 +5,7 @@
 #include "render/grip_mesh.h"
 #include "render/shadow_clipmaps.h"
 #include "audio/rock_mesh.h"
+#include "audio/contact_sources.h"
 #include "world/world.h"
 #include "world/rock_dynamics.h"
 #include "core/math.h"
@@ -115,6 +116,7 @@ public:
     phys::SceneQuery sceneQuery();
     phys::Surface surfaceAt(double x, double z) const;
     const phys::Impact& lastImpact() const { return foliage.motion.strongest; }
+    ContactSources contacts;
     size_t waterProbeCount() const { return probes.size(); }
     const float* shoreAudioTiles() const { return coastBackend == 1 && swTileShoreValid ? swTileShoreData.data() : nullptr; }
     SurfWater surfWaterAt(float x, float z) const;

@@ -1,6 +1,7 @@
 // Black-box impulses through the public mixer. Matched ambience removes
 // unrelated wind, surf and spontaneous bubble events from every measurement.
 #include "audio/audio.h"
+#include "audio/contact_sources.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -161,6 +162,26 @@ void queue(){
 } // namespace
 
 int main(){
+    using namespace tl;
+    ContactSources events;
+    events.emit({{1,2,3},ContactMaterial::Rock,0,1,0});
+    check(events.pending().empty(),"silent contact ignored");
+    for(int i=1;i<=12;++i) events.emit({{4,1,0},ContactMaterial::Rock,float(i),2,0.35f});
+    check(events.pending().size()==8,"bounded game-thread source buffer");
+    for(auto& e:events.pending()) check(e.workJ>=5,"retain strongest work");
+    auto rock=events.pending()[0];
+    events.clear();
+    check(events.pending().empty(),"sources consumed only once");
+    AcousticScene sc;
+    auto path=localContact(sc,rock,{0,1,0},{1,0,0},20);
+    check(path.distanceM==4 && path.pan==1 && path.occlusion==0,"right-side direct path");
+    sc.heightAt=[](void*,float x,float){return x>=1 && x<=3 ? 3.f : 0.f;};
+    auto screened=localContact(sc,rock,{0,1,0},{-1,0,0},-10);
+    check(screened.pan==-1 && screened.occlusion>0.5f && screened.soundSpeedMps<path.soundSpeedMps,
+          "terrain screening and cold air");
+    sc.listenerDepthM=1;
+    sc.seaLevel=2;
+    check(localContact(sc,rock,{0,1,0},{1,0,0},10).soundSpeedMps>1400,"submerged path");
     propagation();
     materials();
     queue();
