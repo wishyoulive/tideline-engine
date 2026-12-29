@@ -125,6 +125,9 @@ struct SkeletonNode {
     double woodFrac = 0.4, turgor = 1.0, health = 1.0;
     double leafArea = 0.0;
     bool broken = false;
+    // A cut hydraulic link may retain living tissue. A fully separated
+    // segment leaves an empty slot so saved organ and mesh IDs stay valid.
+    bool separated() const { return broken && massKg==0; }
     uint32_t firstCell = 0, cellCount = 0;
     // cached world transform (recomputed each step / snapshot)
     double worldPos[3] = {0.0, 0.0, 0.0};
@@ -203,12 +206,34 @@ struct Plant {
     float ember = 0;
 };
 
+// One connected part of the original skeleton, in source order. The stored
+// positions and rotations are local to the branch centre of mass.
+struct BranchPiece {
+    uint32_t node = 0;
+    double massKg = 0;
+    rd::Vec3 offset;
+    rd::Quat rotation;
+};
+struct ShedBranch : RoundBody {
+    uint32_t plant = 0, root = 0;
+    double waterKg = 0, biomassKg = 0, sugarKg = 0, carbonKg = 0;
+    double extent = 0; // conservative culling radius, separate from displacement volume
+    rd::Vec3 origin{}; // centre of mass at release
+    rd::Vec3 impulse{}, angularImpulse{}; // release momentum about the centre of mass
+    rd::Mat3 inertia;
+    std::vector<BranchPiece> pieces;
+    std::vector<SupportSphere> supports;
+    // Rebuild mass properties and contact samples from the frozen source
+    // skeleton without changing a saved dynamic pose.
+    bool rebuildGeometry(const Plant& source);
+};
+
 // Device snapshot structs (must match shaders/foliage.slang)
 struct FoliageGpuNode {
     float pos[3]; float scale; // magnitude is size, negative marks rigid motion
     float quat[4];
     uint32_t optics[2]; // UNORM8x4, leaf chemistry and water, then condition and mechanics
-    float sizeM[2];     // length and width, zero on a non-leaf node
+    float sizeM[2];     // blade length/width, or (root + 1, 0) on separated wood
 };
 static_assert(sizeof(FoliageGpuNode)==48);
 struct FoliageGpuPlant {
@@ -251,6 +276,11 @@ struct FoliageSystem {
     void clear();
     void initialize(const std::vector<PlantPlacement>& placements, const FoliageWeather& env);
     std::vector<DetachedPart> detached; // harvested organs in free rigid motion
+    std::vector<ShedBranch> branches;
+    // World-space impulse at a point on the selected organ. Returns true
+    // when the load ruptures a supporting shoot. Lighter strikes flex it.
+    bool strikeBranch(uint32_t plant, uint32_t node, rd::Vec3 worldPoint,
+                      rd::Vec3 impulseNs, double durationS);
     void step(double dt, const FoliageWeather& env, double growthScale = 1.0,
               const std::vector<FoliageLocalEnv>* locals = nullptr);
     SceneMotion motion;

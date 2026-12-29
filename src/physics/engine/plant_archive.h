@@ -20,6 +20,7 @@ namespace plant_archive {
 static_assert(std::endian::native==std::endian::little);
 static_assert(sizeof(int)==4 && sizeof(double)==8 && sizeof(float)==4);
 inline constexpr uint32_t signature=0x314c4f46; // FOL1
+inline constexpr uint32_t withBranches=0x324c4f46; // FOL2, same plant rows plus free limbs
 inline constexpr size_t maxBytes=128u<<20;
 inline constexpr size_t maxStorage=320u<<20;
 inline constexpr size_t maxPlants=18432, maxItems=16384;
@@ -280,10 +281,12 @@ struct Stream {
             constexpr C flower[]={C::Petal,C::Petal,C::Petal,C::Epidermis};
             constexpr C nuts[]={C::Fruit,C::Fruit,C::Fruit,C::Fruit,C::Fruit,C::Epidermis};
             std::span<const C> pattern=shoot;
-            bool shed=false;
+            bool shed=n.separated();
+            if(shed && (n.kind==NodeKind::Root || n.health!=0 || n.turgor!=0)) return false;
             if(n.kind==NodeKind::Leaf){
                 if(n.parent<0) return false;
                 auto& l=p.leaves[n.leafIndex];
+                if(shed && !l.abscised) return false;
                 shed=l.abscised;
                 switch(l.shape){
                     case LeafShape::FlowerCluster: pattern=flower; break;
@@ -308,6 +311,8 @@ struct Stream {
                 shares+=c.sugarShare;
             }
             auto& t=p.tissues[i];
+            if(n.separated() && t.waterCapKg!=0) return false;
+            if(n.parent>=0 && p.nodes[n.parent].separated() && t.waterCapKg!=0) return false;
             if(!sameMass(shares,1)) return false;
             if(t.waterCapKg==0){
                 if(!shed || t.waterKg || t.biomassKg || t.sugarKg || t.xylem || t.phloem || t.rootArea)
@@ -366,13 +371,81 @@ struct Stream {
         good=graph(p);
     }
 
+    // A detached segment keeps its geometry in the source slot. Persist
+    // the mass distribution, release momentum and current rigid state.
+    // Derive support samples and the inertia tensor from those exact rows.
+    template<class F> bool limbs(F& f){
+        uint32_t count=uint32_t(f.branches.size());
+        double remainder=f.motion.elapsed();
+        uint64_t ticks=f.motion.ticks, dropped=f.motion.dropped;
+        raw(count); raw(remainder); raw(ticks); raw(dropped);
+        if(!good || !count || count>maxItems || !(remainder>=0 && remainder<SceneMotion::interval) ||
+           ticks==UINT64_MAX || dropped==UINT64_MAX) return false;
+        if constexpr(reading){
+            if(count>(input.size()-cursor)/30 || !f.motion.restoreClock(remainder,ticks,dropped)) return false;
+        }
+        allocate(f.branches,count);
+        if(!good) return false;
+        std::vector<size_t> first(f.plants.size()+1);
+        for(size_t i=0;i<f.plants.size();++i) first[i+1]=first[i]+f.plants[i].nodes.size();
+        std::vector<uint8_t> owner(first.back());
+        History history;
+        for(auto& b:f.branches){
+            if(b.pieces.size()>1024) return false;
+            uint16_t parts=uint16_t(b.pieces.size());
+            raw(b.plant); raw(b.root); raw(parts);
+            if(!good || b.plant>=f.plants.size() || !parts) return false;
+            const auto& p=f.plants[b.plant];
+            if(p.animal || p.construction || p.looseOrgan || parts>p.nodes.size() ||
+               b.root>=p.nodes.size()) return false;
+            row<uint64_t>(history,b.pos[0],b.pos[1],b.pos[2],b.vel[0],b.vel[1],b.vel[2],
+                b.quat[0],b.quat[1],b.quat[2],b.quat[3],b.angVel[0],b.angVel[1],b.angVel[2],
+                b.ageS,b.groundY,b.resting,b.stillTime,b.entryImpulse,b.inWater,b.contactMaterial,
+                b.waterReaction.x,b.waterReaction.y,b.waterReaction.z,b.waterKg,b.biomassKg,b.sugarKg,
+                b.carbonKg,b.impulse.x,b.impulse.y,b.impulse.z,
+                b.angularImpulse.x,b.angularImpulse.y,b.angularImpulse.z);
+            if(!good || !rotation(b.quat) || b.held || b.stowed || b.contactMaterial!=rd::RIGID_OAK ||
+               !bounded(1e6,b.pos[0],b.pos[1],b.pos[2],b.groundY,b.vel[0],b.vel[1],b.vel[2],
+                        b.angVel[0],b.angVel[1],b.angVel[2]) ||
+               !bounded(1e12,b.waterReaction.x,b.waterReaction.y,b.waterReaction.z,
+                        b.impulse.x,b.impulse.y,b.impulse.z,b.angularImpulse.x,b.angularImpulse.y,b.angularImpulse.z) ||
+               !nonnegative(1e12,b.ageS,b.stillTime,b.entryImpulse) ||
+               !nonnegative(1e9,b.waterKg,b.sugarKg,b.carbonKg) || !positive(b.biomassKg) ||
+               !sameMass(b.carbonKg,b.sugarKg+0.45*b.biomassKg)) return false;
+            if constexpr(reading) if(parts>(input.size()-cursor)/12) return false;
+            allocate(b.pieces,parts);
+            if(!good || parts>(maxStorage-storage)/(3*sizeof(SupportSphere))) return false;
+            storage+=3*parts*sizeof(SupportSphere);
+            for(auto& part:b.pieces){
+                raw(part.node); raw(part.massKg);
+                if(!good || part.node>=p.nodes.size() || !p.nodes[part.node].separated() ||
+                   !positive(part.massKg) || owner[first[b.plant]+part.node]++) return false;
+            }
+            if constexpr(reading){
+                if(!b.rebuildGeometry(p)) return false;
+            }else{
+                ShedBranch check;
+                check.root=b.root;
+                check.pieces=b.pieces;
+                if(!check.rebuildGeometry(p) || b.massKg!=check.massKg ||
+                   b.radius!=check.radius || b.dragArea!=check.dragArea) return false;
+            }
+            if(!sameMass(b.massKg,b.waterKg+b.biomassKg)) return false;
+        }
+        for(size_t i=0;i<f.plants.size();++i)
+            for(size_t n=0;n<f.plants[i].nodes.size();++n)
+                if(f.plants[i].nodes[n].separated()!=bool(owner[first[i]+n])) return false;
+        return true;
+    }
+
     template<class F> bool archive(F& f){
-        if(f.plants.size()>maxPlants || f.work.size()>f.plants.size()) return false;
-        uint32_t tag=signature, count=uint32_t(f.plants.size()), clocks=uint32_t(f.work.size());
+        if(f.plants.size()>maxPlants || f.work.size()>f.plants.size() || f.branches.size()>maxItems) return false;
+        uint32_t tag=f.branches.empty()?signature:withBranches;
+        uint32_t count=uint32_t(f.plants.size()), clocks=uint32_t(f.work.size());
         raw(tag); raw(count); raw(clocks);
         raw(f.structureVersion); raw(f.plantTick);
         raw(f.advancedPlants); raw(f.deferredPlants);
-        if(!good || tag!=signature || count>maxPlants || clocks>count ||
+        if(!good || (tag!=signature && tag!=withBranches) || count>maxPlants || clocks>count ||
            !f.structureVersion || f.structureVersion==UINT64_MAX || f.plantTick==UINT64_MAX ||
            f.advancedPlants>count || f.deferredPlants>count-f.advancedPlants) return false;
         if constexpr(reading){
@@ -384,6 +457,8 @@ struct Stream {
         for(auto& p:f.plants){
             plant(p);
             if(!good) return false;
+            if(tag==signature)
+                for(const auto& n:p.nodes) if(n.separated()) return false;
             animals+=p.animal;
             loose+=p.looseOrgan;
         }
@@ -393,7 +468,7 @@ struct Stream {
             weather(w);
             if(!good || (w.clock.pending>0 && w.seed!=f.plants[i].seed)) return false;
         }
-        return good;
+        return good && (tag==signature || limbs(f));
     }
 };
 
@@ -454,7 +529,8 @@ inline bool actors(FoliageSystem& f,std::span<const Crab> wildlife,
         const auto& p=f.plants[d.plant];
         if(p.looseOrgan!=d.transported || d.leaf>=p.leaves.size() || d.node>=p.nodes.size()) return false;
         const auto& l=p.leaves[d.leaf];
-        if(l.alive || !l.abscised || l.node!=int(d.node) || uint8_t(l.shape)!=d.shape) return false;
+        if(l.alive || !l.abscised || l.node!=int(d.node) || uint8_t(l.shape)!=d.shape ||
+           p.nodes[d.node].separated()) return false;
         used.push_back((uint64_t(d.plant)<<32)|d.node);
         occupied[d.plant]=1;
     }

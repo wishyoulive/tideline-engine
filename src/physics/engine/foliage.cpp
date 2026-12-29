@@ -709,11 +709,10 @@ void syncCells(Plant& p,size_t i,double dt){
 }
 
 // Remove the whole tissue exactly once, including hydraulic capacity.
-// The harvested object's edible water is a subset of this export.
-void shedLeaf(Plant& p,Leaf& l){
-    auto& n=p.nodes[l.node];
-    if(size_t(l.node)<p.tissues.size()){
-        auto& t=p.tissues[l.node];
+void shedTissue(Plant& p,size_t index){
+    auto& n=p.nodes[index];
+    if(index<p.tissues.size()){
+        auto& t=p.tissues[index];
         if(t.waterCapKg>0){
             p.exchange.shedWaterKg+=t.waterKg;
             p.exchange.shedCarbonKg+=t.sugarKg+structuralC*t.biomassKg;
@@ -721,23 +720,122 @@ void shedLeaf(Plant& p,Leaf& l){
             p.waterCapKg=std::max(0.,p.waterCapKg-t.waterCapKg);
             p.biomassKg=std::max(0.,p.biomassKg-t.biomassKg);
             p.carbonKg=p.sugarKg=std::max(0.,p.sugarKg-t.sugarKg);
-            p.leafArea=std::max(0.,p.leafArea-l.area);
+            if(n.kind==NodeKind::Leaf){
+                p.leafArea=std::max(0.,p.leafArea-p.leaves[n.leafIndex].area);
+                ++p.deadLeaves;
+            }
             t={};
-            ++p.deadLeaves;
         }
     }
-    l.abscised=true;
-    l.alive=false;
-    l.health=l.light=l.carbon=l.stomata=0;
     n.health=n.massKg=n.turgor=0;
-    for(uint32_t j=0;j<l.cellCount;++j){
-        auto& c=p.cells[l.firstCell+j];
+    for(uint32_t j=0;j<n.cellCount;++j){
+        auto& c=p.cells[n.firstCell+j];
         c.alive=0;
-        c.chlorophyll=c.water=c.carbon=c.turgorPa=0;
+        c.health=c.chlorophyll=c.water=c.carbon=c.turgorPa=0;
     }
 }
 
+void shedLeaf(Plant& p,Leaf& l){
+    shedTissue(p,l.node);
+    l.abscised=true;
+    l.alive=false;
+    l.health=l.light=l.carbon=l.stomata=0;
+}
+
+rd::Vec3 position(const double* v){ return {v[0],v[1],v[2]}; }
+void store(double* out,rd::Vec3 v){ out[0]=v.x; out[1]=v.y; out[2]=v.z; }
+rd::Quat orientation(const double* q){ return {q[3],q[0],q[1],q[2]}; }
+
+// The centre and principal moments of a tapered circular section follow
+// from integrating r(y)^2, y r(y)^2, y^2 r(y)^2 and r(y)^4. Planar blades
+// use a thin lamina. Storage organs keep their harvest attachment offsets.
+struct Section {
+    double center, volume, area, contact;
+    rd::Vec3 inertiaPerKg;
+};
+Section section(const Plant& p,const SkeletonNode& n){
+    const double L=n.length;
+    if(n.kind==NodeKind::Leaf){
+        const auto& l=p.leaves[n.leafIndex];
+        double W=l.width,T=l.thickness;
+        if(l.shape>=LeafShape::FlowerCluster){
+            double center=l.shape==LeafShape::CoconutCluster?-0.56*L:
+                          l.shape==LeafShape::PineCone?0.35*L:0.68*L;
+            double volume=fruitMass(l.shape)/720.0;
+            double r=std::cbrt(0.75*volume/PI);
+            double I=0.4*r*r;
+            return {center,volume,PI*r*r,r,{I,I,I}};
+        }
+        return {0.5*L,l.area*T,0.44*l.area,0,
+                rd::Vec3{L*L+T*T,W*W+T*T,L*L+W*W}/12};
+    }
+    double a=n.radiusBase,b=n.radiusTip;
+    double S=a*a+a*b+b*b;
+    double f=(a*a+2*a*b+3*b*b)/(4*S);
+    double m2=(a*a+3*a*b+6*b*b)/(10*S);
+    double r2=3*(a*a*a*a+a*a*a*b+a*a*b*b+a*b*b*b+b*b*b*b)/(5*S);
+    double I=L*L*(m2-f*f)+0.25*r2;
+    return {f*L,PI*L*S/3,0.7853981633974483*(a+b)*L,a,{I,0.5*r2,I}};
+}
+
+rd::Mat3 intrinsic(const BranchPiece& part,const Section& s){
+    const auto R=part.rotation.toMat3();
+    return R*rd::Mat3::diagonal(s.inertiaPerKg*part.massKg)*R.transpose();
+}
+
 } // namespace
+
+bool ShedBranch::rebuildGeometry(const Plant& p){
+    if(pieces.empty() || root>=p.nodes.size() || pieces.front().node!=root ||
+       p.nodes[root].kind==NodeKind::Leaf || p.nodes[root].kind==NodeKind::Root) return false;
+    const auto pivot=position(p.nodes[root].worldPos);
+    origin={}; inertia={}; supports.clear();
+    double volume=0;
+    massKg=extent=dragArea=0;
+    std::vector<bool> included(p.nodes.size());
+    uint32_t last=0;
+    for(auto& part:pieces){
+        if(part.node>=p.nodes.size() || !(part.massKg>0 && part.massKg<1e9)) return false;
+        const auto& n=p.nodes[part.node];
+        if(n.kind==NodeKind::Root || (n.kind==NodeKind::Leaf && n.leafIndex>=p.leaves.size())) return false;
+        if(part.node!=root && (part.node<=last || size_t(n.parent)>=p.nodes.size() || !included[n.parent]))
+            return false;
+        if(included[part.node]) return false;
+        included[part.node]=true;
+        last=part.node;
+        part.rotation=orientation(n.worldQuat);
+        part.offset=position(n.worldPos)-pivot;
+        const auto s=section(p,n);
+        origin+=(part.offset+part.rotation.rotate({0,s.center,0}))*part.massKg;
+        massKg+=part.massKg;
+        volume+=s.volume;
+        dragArea+=s.area;
+    }
+    origin=origin/massKg;
+    for(auto& part:pieces){
+        part.offset-=origin;
+        const auto& n=p.nodes[part.node];
+        const auto s=section(p,n);
+        auto center=part.offset+part.rotation.rotate({0,s.center,0});
+        inertia=inertia+intrinsic(part,s)+
+            (rd::Mat3::identity()*rd::lengthSq(center)-rd::Mat3::outer(center,center))*part.massKg;
+        if(n.kind==NodeKind::Leaf){
+            extent=std::max(extent,rd::length(part.offset)+n.length+p.leaves[n.leafIndex].width);
+            if(s.contact>0) supports.push_back({center,s.contact});
+        } else {
+            auto tip=part.offset+part.rotation.rotate({0,n.length,0});
+            extent=std::max({extent,rd::length(part.offset)+n.radiusBase,rd::length(tip)+n.radiusTip});
+            supports.push_back({part.offset,n.radiusBase});
+            if(n.length>6*n.radiusBase)
+                supports.push_back({(part.offset+tip)*0.5,0.5*(n.radiusBase+n.radiusTip)});
+            supports.push_back({tip,n.radiusTip});
+        }
+    }
+    origin+=pivot;
+    radius=std::cbrt(0.75*volume/PI);
+    inertia=inertia.symmetrized();
+    return radius>0 && radius<100 && massKg<=1e9 && inertia.det()>1e-30;
+}
 
 double speciesDefaultHeight(Species s){
     switch(s){
@@ -907,6 +1005,7 @@ void computeTransforms(Plant& p){
     // parent indices are always earlier than child indices
     for(size_t i = 0; i < p.nodes.size(); ++i){
         SkeletonNode& n = p.nodes[i];
+        if(n.separated()) continue; // retain its exact pose at separation
         Q local{n.restQuat[0],n.restQuat[1],n.restQuat[2],n.restQuat[3]};
         // Bending moments are resolved along branch axes, not parent axes.
         if(n.bendX!=0 || n.bendZ!=0)
@@ -984,7 +1083,7 @@ struct BranchWork {
     double thermalJ=0, heatCapacity=0;
     double layer=0;
     V3d lever{}, weightLever{};
-    double mass=0;
+    double mass=0, inertia=0;
 };
 
 struct Canopy {
@@ -1193,9 +1292,102 @@ void grow(Plant& p,double potential,double tempC){
     p.exchange.respiredCarbonKg+=cost*(1-yield);
 }
 
+double ruptureMoment(const SkeletonNode& n){
+    // The wet section modulus and species strength are baked in maxStress.
+    // Loss of turgor weakens a young culm more than a lignified shoot.
+    return std::max(1e-9,n.maxStress*(0.25+0.75*n.health)*
+                    (1-0.45*(1-n.turgor)*(1-n.woodFrac)));
+}
+
+// Joint velocities are expressed about local X then Z. Carry both the
+// parent's translation and angular motion to each attachment before
+// projecting the moving subtree onto a single free rigid body.
+struct JointMotion {
+    rd::Vec3 velocity,omega;
+    bool member=false;
+};
+
+bool release(Plant& p,uint32_t root,FoliageSystem* owner,uint32_t plant,
+             rd::Vec3 point={},rd::Vec3 strike={}){
+    if(root>=p.nodes.size() || p.nodes[root].separated() || p.tissues[root].waterCapKg<=0) return false;
+    ShedBranch body;
+    body.plant=plant;
+    body.root=root;
+    body.groundY=p.y;
+    std::vector<JointMotion> motion(p.nodes.size());
+    for(uint32_t i=0;i<p.nodes.size();++i){
+        const auto& n=p.nodes[i];
+        const auto& t=p.tissues[i];
+        if(t.waterCapKg<=0 || n.separated() || n.kind==NodeKind::Root) continue;
+        auto& m=motion[i];
+        if(n.parent>=0){
+            const auto& par=motion[n.parent];
+            const auto arm=position(n.worldPos)-position(p.nodes[n.parent].worldPos);
+            m.velocity=par.velocity+rd::cross(par.omega,arm);
+            m.omega=par.omega;
+            m.member=par.member;
+        }
+        if(n.bendVX!=0 || n.bendVZ!=0)
+            m.omega+=orientation(n.worldQuat).rotate(
+                {std::cos(n.bendZ)*n.bendVX,-std::sin(n.bendZ)*n.bendVX,n.bendVZ});
+        m.member |= i==root;
+        if(!m.member) continue;
+        body.pieces.push_back({i,t.waterKg+t.biomassKg,{},{}});
+        body.waterKg+=t.waterKg;
+        body.biomassKg+=t.biomassKg;
+        body.sugarKg+=t.sugarKg;
+    }
+    if(!body.rebuildGeometry(p)) return false;
+    body.carbonKg=body.sugarKg+structuralC*body.biomassKg;
+    body.impulse=strike;
+    body.angularImpulse=rd::cross(point-body.origin,strike);
+    for(const auto& part:body.pieces){
+        auto& n=p.nodes[part.node];
+        const auto& m=motion[part.node];
+        const auto s=section(p,n);
+        auto offset=part.rotation.rotate({0,s.center,0});
+        auto momentum=(m.velocity+rd::cross(m.omega,offset))*part.massKg;
+        body.impulse+=momentum;
+        body.angularImpulse+=intrinsic(part,s)*m.omega+rd::cross(part.offset+offset,momentum);
+        n.broken=true;
+        n.bendX=n.bendZ=n.bendVX=n.bendVZ=n.effectiveDrag=0;
+        if(n.kind==NodeKind::Leaf){
+            auto& l=p.leaves[n.leafIndex];
+            // The rigid leaf keeps its last optical state, but cannot
+            // exchange sap, photosynthesise, or be harvested a second time.
+            l.abscised=true;
+            l.alive=false;
+            l.light=l.carbon=l.stomata=0;
+        }
+        shedTissue(p,part.node);
+    }
+    store(body.pos,body.origin);
+    store(body.vel,body.impulse/body.massKg);
+    store(body.angVel,body.inertia.inverse()*body.angularImpulse);
+    if(owner) owner->branches.push_back(std::move(body));
+    p.growthBudget=0;
+    p.height=p.leafArea=0;
+    double health=0,pressure=0;
+    for(const auto& n:p.nodes) if(!n.separated() && n.kind!=NodeKind::Root && n.massKg>0){
+        p.height=std::max(p.height,n.worldPos[1]-p.y+n.length);
+        if(n.kind!=NodeKind::Leaf) continue;
+        const auto& leaf=p.leaves[n.leafIndex];
+        p.leafArea+=leaf.area;
+        health+=leaf.health*leaf.area;
+        pressure+=leaf.turgor*leaf.area;
+    }
+    p.health=p.leafArea>0?health/p.leafArea:0;
+    p.turgor=p.leafArea>0?pressure/p.leafArea:0;
+    p.waterStress=1-p.turgor;
+    p.dead=p.leafArea==0;
+    if(p.dead) for(auto& c:p.cells) c.alive=0;
+    updateCrown(p);
+    return true;
+}
+
 // First moments of projected area include each lever arm exactly once.
 // A short twig does not inherit the full crown height as a bending lever.
-void windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchWork>& work,
+bool windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchWork>& work,
                 double sunPower,V3d sun){
     V3d wind{std::sin(env.windDirRad),0,std::cos(env.windDirRad)};
     const double speed=canopyWind(p,env);
@@ -1203,6 +1395,7 @@ void windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchW
     for(auto& n:p.nodes) n.effectiveDrag=0;
     for(size_t i=p.nodes.size();i-->0;){
         auto& n=p.nodes[i];
+        if(n.separated()) continue;
         const Q q{n.worldQuat[0],n.worldQuat[1],n.worldQuat[2],n.worldQuat[3]};
         V3d axis=qrot(q,{0,1,0});
         double area=0;
@@ -1232,6 +1425,7 @@ void windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchW
         row.lever=row.lever+axis*(0.5*n.length*area);
         row.mass+=n.massKg;
         row.weightLever=row.weightLever+axis*(0.5*n.length*n.massKg);
+        row.inertia+=n.massKg*n.length*n.length/3;
         if(n.parent>=0){
             auto& parent=p.nodes[n.parent];
             V3d delta{n.worldPos[0]-parent.worldPos[0],n.worldPos[1]-parent.worldPos[1],
@@ -1241,19 +1435,18 @@ void windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchW
             pivot.lever=pivot.lever+row.lever+delta*n.effectiveDrag;
             pivot.mass+=row.mass;
             pivot.weightLever=pivot.weightLever+row.weightLever+delta*row.mass;
+            pivot.inertia+=row.inertia+row.mass*dot(delta,delta)+2*dot(delta,row.weightLever);
         }
     }
     double stress=0;
     int count=0;
+    bool failure=false;
     for(size_t i=0;i<p.nodes.size();++i){
         auto& n=p.nodes[i];
-        if(n.kind==NodeKind::Leaf || n.kind==NodeKind::Root) continue;
+        if(n.kind==NodeKind::Leaf || n.kind==NodeKind::Root || n.separated()) continue;
         double elevation=n.worldPos[1]-p.y+0.5*n.length;
         double ws=speed*std::pow(clampd(elevation/10,0.08,1.6),0.14);
         V3d moment=cross(work[i].lever,wind)*(0.5*1.225*1.12*ws*std::abs(ws));
-        // The grown pose supports its own weight. Fractured joints lose
-        // that support and sag under the mass of all downstream organs.
-        if(n.broken) moment=moment+cross(work[i].weightLever,{0,-9.81,0});
         if(env.playerRadius>0.01 && env.playerPush>0){
             V3d d{n.worldPos[0]-env.playerX,0,n.worldPos[2]-env.playerZ};
             const double r=env.playerRadius+0.4;
@@ -1268,8 +1461,8 @@ void windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchW
         else axis=qmul(qaxis(0,1,0,p.yaw),axis);
         V3d torque=qrot(qconj(axis),moment);
         double areaMoment=dot(work[i].lever,work[i].lever)/std::max(1e-9,n.effectiveDrag);
-        double inertia=std::max(1e-8,n.massKg*n.length*n.length/3+0.32*areaMoment);
-        double spring=std::max(1e-6,n.stiffness*(n.broken?0.015:0.25+0.75*n.health)*
+        double inertia=std::max(1e-8,work[i].inertia);
+        double spring=std::max(1e-6,n.stiffness*(0.25+0.75*n.health)*
                               (0.55+0.45*n.turgor));
         double damping=2*n.damping*std::sqrt(spring*inertia)+1.225*std::abs(ws)*areaMoment;
         // Backward Euler for a damped rotational spring, with an extra
@@ -1277,32 +1470,36 @@ void windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchW
         int steps=dt>0.05?2:1;
         double ds=dt/steps;
         double inv=1/(inertia+ds*damping+ds*ds*spring);
+        const double limit=ruptureMoment(n);
         for(int sub=0;sub<steps;++sub){
             n.bendVX=(inertia*n.bendVX+ds*(torque.x-spring*n.bendX))*inv;
             n.bendVZ=(inertia*n.bendVZ+ds*(torque.z-spring*n.bendZ))*inv;
-            n.bendX=clampd(n.bendX+ds*n.bendVX,-1.35,1.35);
-            n.bendZ=clampd(n.bendZ+ds*n.bendVZ,-1.35,1.35);
-        }
-        n.stress=std::hypot(n.bendX,n.bendZ)*spring/std::max(1e-8,n.maxStress);
-        if(!n.broken && n.stress>1 && env.windSpeed>7){
-            n.broken=true;
-            n.health*=0.4;
-            p.growthBudget=0;
-            for(auto& l:p.leaves){
-                if(l.alive && !l.abscised && p.nodes[l.node].parent==int(i)){
-                    l.health*=0.45;
-                    l.damage=sat(l.damage+0.25);
-                }
+            const double x=n.bendX+ds*n.bendVX,z=n.bendZ+ds*n.bendVZ;
+            n.stress=std::hypot(x,z)*spring/limit;
+            if(n.stress>=1 || n.broken){
+                // Stop at rupture instead of storing the rest of the
+                // timestep as elastic strain in an already severed joint.
+                const double scale=1/std::max(1.,n.stress);
+                n.bendVX=(x*scale-n.bendX)/ds;
+                n.bendVZ=(z*scale-n.bendZ)/ds;
+                n.bendX=clampd(x*scale,-1.35,1.35);
+                n.bendZ=clampd(z*scale,-1.35,1.35);
+                n.broken=failure=true;
+                break;
             }
+            n.bendX=clampd(x,-1.35,1.35);
+            n.bendZ=clampd(z,-1.35,1.35);
         }
         stress+=n.stress;
         ++count;
     }
     p.windStress=count?stress/count:0;
+    return failure;
 }
 
 void integratePlant(Plant& p,double dt,const FoliageWeather& env,
-                    double growthScale,const FoliageLocalEnv* local){
+                    double growthScale,const FoliageLocalEnv* local,
+                    FoliageSystem* owner=nullptr,uint32_t plant=0){
     if(p.dead || !(dt>0) || !std::isfinite(dt) || p.nodes.empty() ||
        p.leaves.empty() || p.tissues.size()!=p.nodes.size()) return;
     dt=std::min(dt,3600.);
@@ -1498,9 +1695,15 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
         return;
     }
     work.resize(p.nodes.size());
-    windForces(p,dt,env,work,sunPower,sunDir);
+    bool failed=windForces(p,dt,env,work,sunPower,sunDir);
     for(size_t i=0;i<p.nodes.size();++i) syncCells(p,i,dt);
     computeTransforms(p);
+    // Parent-first traversal selects disjoint subtrees deterministically.
+    if(failed) for(uint32_t i=0;i<p.nodes.size();++i){
+        const auto& n=p.nodes[i];
+        if(n.broken && !n.separated() && (n.kind==NodeKind::Stem || n.kind==NodeKind::Branch))
+            release(p,i,owner,plant);
+    }
 }
 
 } // namespace
@@ -1510,13 +1713,92 @@ void stepPlant(Plant& p,double dt,const FoliageWeather& env,double growthScale,c
     integratePlant(p,dt,env,growthScale,local);
 }
 
+bool FoliageSystem::strikeBranch(uint32_t plant,uint32_t node,rd::Vec3 point,
+                                 rd::Vec3 impulseNs,double durationS){
+    if(plant>=plants.size() || !(durationS>=1e-6 && durationS<=60) ||
+       !(rd::lengthSq(impulseNs)>0 && rd::lengthSq(impulseNs)<=1e12)) return false;
+    auto& p=plants[plant];
+    if(p.animal || p.looseOrgan || p.construction || p.dead || p.fallAngle>0 ||
+       node>=p.nodes.size() || p.nodes.size()!=p.tissues.size() ||
+       p.tissues[node].waterCapKg<=0) return false;
+    const auto& target=p.nodes[node];
+    double reach=target.length+std::max(target.radiusBase,target.radiusTip);
+    if(target.kind==NodeKind::Leaf) reach+=p.leaves[target.leafIndex].width;
+    if(!(rd::length(point-position(target.worldPos))<=reach+0.05)) return false;
+
+    // Follow the load path to the collar. Circular sections have Z/A = r/4
+    // and a polar section modulus of 2Z. Combine bending and axial stress
+    // with torsional and transverse shear, using the mean force over contact.
+    int critical=-1;
+    double highest=0;
+    rd::Vec3 angular;
+    for(int i=int(node);i>=0;i=p.nodes[i].parent){
+        const auto& n=p.nodes[i];
+        if(n.kind==NodeKind::Leaf) continue;
+        if(n.kind==NodeKind::Root || n.separated()) return false;
+        auto q=orientation(n.worldQuat);
+        auto arm=point-position(n.worldPos);
+        auto J=q.invRotate(rd::cross(arm,impulseNs));
+        auto M=J/durationS,F=q.invRotate(impulseNs)/durationS;
+        double r=std::sqrt(n.radiusBase*n.radiusTip);
+        double normal=std::hypot(M.x,M.z)+std::abs(F.y)*r/4;
+        double shear2=0.75*M.y*M.y+(F.x*F.x+F.z*F.z)*(r*r/3);
+        double ratio=std::sqrt(normal*normal+shear2)/ruptureMoment(n);
+        if(ratio>highest){ critical=i; highest=ratio; angular=J; }
+    }
+    if(critical<0 || !std::isfinite(highest)) return false;
+    auto& joint=p.nodes[critical];
+    joint.stress=highest;
+    p.windStress=std::max(p.windStress,highest);
+    if(highest<1){
+        // A subcritical impulse excites the loaded mode. Include downstream
+        // mass in its moment of inertia, not just the impacted segment.
+        std::vector<bool> carried(p.nodes.size());
+        double inertia=0;
+        for(size_t i=critical;i<p.nodes.size();++i){
+            const auto& n=p.nodes[i];
+            if(n.massKg<=0 || (int(i)!=critical && (n.parent<0 || !carried[n.parent]))) continue;
+            carried[i]=true;
+            auto center=position(n.worldPos)-position(joint.worldPos)+
+                        orientation(n.worldQuat).rotate({0,0.5*n.length,0});
+            inertia+=n.massKg*(rd::lengthSq(center)+n.length*n.length/12);
+        }
+        joint.bendVX+=angular.x/std::max(inertia,1e-8);
+        joint.bendVZ+=angular.z/std::max(inertia,1e-8);
+        return false;
+    }
+    // Account for soluble reserves withdrawn by ecology since the last
+    // physiology step before assigning the branch's share to the body.
+    double reserve=0;
+    for(const auto& t:p.tissues) reserve+=t.sugarKg;
+    if(reserve>0 && reserve!=p.sugarKg){
+        for(size_t i=0;i<p.tissues.size();++i){
+            auto& t=p.tissues[i];
+            t.sugarKg*=p.sugarKg/reserve;
+            if(p.nodes[i].kind==NodeKind::Leaf) p.leaves[p.nodes[i].leafIndex].carbon=t.sugarKg;
+            syncCells(p,i,0);
+        }
+    }
+    if(!release(p,critical,this,plant,point,impulseNs)) return false;
+    updateSnapshot();
+    return true;
+}
+
 void FoliageSystem::stepDetached(double dt, const FoliageWeather& env, std::span<RoundBody> debris){
     std::vector<RoundBody*> objects;
-    objects.reserve(detached.size()+debris.size());
+    objects.reserve(detached.size()+debris.size()+branches.size());
     for (auto& p : detached) objects.push_back(&p);
     for (auto& p : debris) objects.push_back(&p);
+    std::vector<BodyGeometry> geometry;
+    if(!branches.empty()){
+        geometry.resize(objects.size()+branches.size());
+        for(auto& b:branches){
+            geometry[objects.size()]={b.supports,&b.inertia};
+            objects.push_back(&b);
+        }
+    }
     rd::Vec3 wind{std::sin(env.windDirRad),0,std::cos(env.windDirRad)};
-    motion.advance(dt,objects,env,wind*env.windSpeed);
+    motion.advance(dt,objects,env,wind*env.windSpeed,geometry);
     for (auto& part : detached) if (part.servingKg()>0 && dt>0) {
         const double temp = std::clamp(env.airTempC,-10.0,50.0);
         const double decay = std::exp2((temp-20)/10)*(1+env.humidity+part.inWater);
@@ -1621,7 +1903,7 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
 
 void FoliageSystem::clear(){
     work.clear(); plantTick=0; advancedPlants=deferredPlants=0;
-    plants.clear(); crabs.clear(); detached.clear(); motion = {}; snapshot = FoliageSnapshot{};
+    plants.clear(); crabs.clear(); detached.clear(); branches.clear(); motion = {}; snapshot = FoliageSnapshot{};
     structureVersion = 1;
 }
 
@@ -1683,14 +1965,14 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
             std::abs(w.mean.rainRate-env.rainRate)>0.001)){
             // Keep the old forcing on its own side of a discontinuity.
             w.ground.availableWaterKg=local.availableWaterKg;
-            integratePlant(p,w.clock.pending,w.mean,w.growth,&w.ground);
+            integratePlant(p,w.clock.pending,w.mean,w.growth,&w.ground,this,uint32_t(pi));
             w.clock={};
             stride=1;
         }
         const double pending=w.clock.pending;
         const double elapsed=w.clock.advance(dt,stride,plantTick,p.seed);
         if(!pending && elapsed){
-            integratePlant(p,elapsed,env,growthScale,le);
+            integratePlant(p,elapsed,env,growthScale,le,this,uint32_t(pi));
         } else {
             if(!pending){
                 w.mean=env;
@@ -1719,7 +2001,7 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
             }
             w.ground.availableWaterKg=local.availableWaterKg;
             if(!elapsed){ ++deferredPlants; continue; }
-            integratePlant(p,elapsed,w.mean,growthScale,&w.ground);
+            integratePlant(p,elapsed,w.mean,growthScale,&w.ground,this,uint32_t(pi));
         }
         ++advancedPlants;
         // Gust drag can tear storage organs free. Estimate stalk strength from
@@ -1785,7 +2067,7 @@ void FoliageSystem::updateSnapshot(){
             const auto& n = p.nodes[ni];
             FoliageGpuNode gn{};
             gn.pos[0] = (float)n.worldPos[0]; gn.pos[1] = (float)n.worldPos[1]; gn.pos[2] = (float)n.worldPos[2];
-            gn.scale = p.animal && p.dead ? 0.0f : 1.0f;
+            gn.scale = (p.animal && p.dead) || n.separated() ? 0.0f : 1.0f;
             if(n.kind == NodeKind::Leaf && n.leafIndex < p.leaves.size()){
                 const Leaf& lf = p.leaves[n.leafIndex];
                 if(lf.abscised || !lf.alive) gn.scale = 0.0f;
@@ -1811,6 +2093,22 @@ void FoliageSystem::updateSnapshot(){
 // One indexed pass over loose parts instead of a search per plant node. The
 // renderer can refresh a carried item between the slower plant simulation ticks.
 void FoliageSystem::updateDetachedTransforms(){
+    for(const auto& branch:branches){
+        if(branch.plant>=snapshot.plantNodeBase.size()) continue;
+        const auto q=orientation(branch.quat);
+        for(const auto& piece:branch.pieces){
+            size_t index=snapshot.plantNodeBase[branch.plant]+size_t(piece.node);
+            if(index>=snapshot.nodes.size() || snapshot.nodePlant[index]!=branch.plant) continue;
+            auto& node=snapshot.nodes[index];
+            auto pos=position(branch.pos)+q.rotate(piece.offset);
+            auto rotation=q*piece.rotation;
+            node.scale=-1;
+            node.pos[0]=float(pos.x); node.pos[1]=float(pos.y); node.pos[2]=float(pos.z);
+            node.quat[0]=float(rotation.x); node.quat[1]=float(rotation.y);
+            node.quat[2]=float(rotation.z); node.quat[3]=float(rotation.w);
+            if(node.sizeM[1]==0) node.sizeM[0]=float(branch.root+1);
+        }
+    }
     for(const auto& part : detached){
         if(part.plant >= snapshot.plantNodeBase.size()) continue;
         size_t index = snapshot.plantNodeBase[part.plant] + size_t(part.node);

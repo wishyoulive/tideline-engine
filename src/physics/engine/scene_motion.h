@@ -45,6 +45,17 @@ struct RoundBody {
     int contactMaterial=rd::RIGID_OAK;
     rd::Vec3 waterReaction{}; // integrated impulse delivered to water this frame [N s]
 };
+
+// Optional aggregate support in body coordinates. The ordinary sphere
+// remains the volume proxy for buoyancy and object-to-object collisions.
+struct SupportSphere {
+    rd::Vec3 center;
+    double radius;
+};
+struct BodyGeometry {
+    std::span<const SupportSphere> supports;
+    const rd::Mat3* inertia = nullptr;
+};
 struct Impact {
     rd::Vec3 point{};
     double speed = 0, effectiveMass = 0, radius = 0;
@@ -59,7 +70,7 @@ class SceneMotion {
 public:
     static constexpr double interval = 1.0 / 120;
     void advance(double elapsed, std::span<RoundBody*> objects, const SceneQuery& scene,
-                 rd::Vec3 wind);
+                 rd::Vec3 wind, std::span<const BodyGeometry> geometry={});
     Impact strongest;
     uint64_t ticks = 0, dropped = 0;
     size_t sleeping = 0; // diagnostic for the most recent completed tick
@@ -77,10 +88,12 @@ private:
     rd::RigidWorld world;
     std::vector<rd::ContactManifold> contacts;
     std::vector<Surface> surfaces;
+    std::vector<uint8_t> extended;
     std::vector<size_t> sleepers, awake;
     double maxSleeper = 0;
     void wakeContacts(std::span<RoundBody*> objects);
-    void substep(std::span<RoundBody*> objects, const SceneQuery& scene, rd::Vec3 wind);
+    void substep(std::span<RoundBody*> objects, const SceneQuery& scene, rd::Vec3 wind,
+                 std::span<const BodyGeometry> geometry);
     void record(Impact event);
 };
 

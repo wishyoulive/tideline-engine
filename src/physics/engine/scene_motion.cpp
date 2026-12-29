@@ -23,26 +23,69 @@ Surface SceneQuery::sample(double x, double z, double ground) const {
 
 namespace {
 enum Boundary { Sand, WetSand, Rock, Person, Count };
+// Keep multiple supports engaged while the solver redistributes their
+// load. The contact skin spans one 120 Hz gravity step (0.68 mm).
+constexpr double supportSkin=0.0008;
 Vec3 load(const double v[3]) { return {v[0],v[1],v[2]}; }
 void store(double v[3], Vec3 value) { for(int i=0;i<3;++i) v[i] = value[i]; }
 
-// An inactive sphere needs no velocity iterations while bed support alone
-// balances gravity and wind. Wet or marginal contacts keep the full solve.
-// The environment is immutable over an advance, so test once at its start.
-bool bedSupported(const RoundBody& p, const SceneQuery& scene, Vec3 wind) {
-    if(!p.resting || p.stillTime<0.25 || p.inWater || !(scene.gravity>0) ||
-       lengthSq(load(p.vel))!=0 || lengthSq(load(p.angVel))!=0) return false;
-    const Vec3 pos=load(p.pos);
+// A branch can lose support under one end while still touching the bed
+// at the opposite tip. Project the applied load onto each contact patch.
+// Static balance requires those directions to span at least a half-turn
+// about the load axis (the axis intersects their convex hull).
+bool stableOnBed(const RoundBody& p,const SceneQuery& scene,Vec3 wind,
+                 std::span<const SupportSphere> supports,Vec3 pos,Quat q) {
+    if(p.inWater || !(scene.gravity>0)) return false;
     const Surface s=scene.sample(pos.x,pos.z,p.groundY);
-    if(s.depth>0 || s.normal.y<0.98 ||
-       std::abs((pos.y-s.bed)*s.normal.y-p.radius)>0.00011) return false;
-    const double rolling=s.hard ? 0.024 : (s.wetness>0.55 ? 0.075 : 0.135);
+    if(s.depth>0 || s.normal.y<0.98) return false;
     const Vec3 force=wind*(0.5*1.225*1.1*p.dragArea*length(wind))
                        + Vec3{0,-scene.gravity*p.massKg,0};
     const double normal=-dot(force,s.normal);
+    const double rolling=s.hard ? 0.024 : (s.wetness>0.55 ? 0.075 : 0.135);
     if(!(normal>0) || length(force+s.normal*normal)>0.8*rolling*normal) return false;
+    if(supports.empty()){
+        if(std::abs((pos.y-s.bed)*s.normal.y-p.radius)>0.00011) return false;
+    } else {
+        if(!(force.y<0)) return false;
+        Vec3 reference{};
+        bool stable=false;
+        double low=0,high=0;
+        for(const auto& sample:supports){
+            Vec3 point=pos+q.rotate(sample.center);
+            auto ground=scene.sample(point.x,point.z,p.groundY);
+            double gap=(point.y-ground.bed)*ground.normal.y-sample.radius;
+            if(gap < -0.00011 || ground.depth>0) return false;
+            if(gap<=supportSkin){
+                if(ground.normal.y<0.98) return false;
+                Vec3 offset=point-ground.normal*sample.radius-pos;
+                Vec3 arm=offset-force*(offset.y/force.y);
+                double distance=std::hypot(arm.x,arm.z);
+                double patch=std::sqrt(2*sample.radius*supportSkin);
+                if(distance<=patch) stable=true;
+                if(!stable){
+                    if(lengthSq(reference)==0) reference=arm;
+                    double angle=std::atan2(reference.x*arm.z-reference.z*arm.x,dot(reference,arm));
+                    double spread=std::asin(patch/distance);
+                    low=std::min(low,angle-spread);
+                    high=std::max(high,angle+spread);
+                    stable=high-low>=kPi;
+                }
+            }
+            Obstacle hit;
+            if(scene.overlap && scene.overlap(scene.user,point,sample.radius,hit)) return false;
+        }
+        if(!stable) return false;
+    }
     Obstacle hit;
-    return !scene.overlap || !scene.overlap(scene.user,pos,p.radius,hit);
+    return !supports.empty() || !scene.overlap || !scene.overlap(scene.user,pos,p.radius,hit);
+}
+
+bool bedSupported(const RoundBody& p, const SceneQuery& scene, Vec3 wind,
+                  std::span<const SupportSphere> supports) {
+    if(!p.resting || p.stillTime<0.25 ||
+       lengthSq(load(p.vel))!=0 || lengthSq(load(p.angVel))!=0) return false;
+    return stableOnBed(p,scene,wind,supports,load(p.pos),
+                       {p.quat[3],p.quat[0],p.quat[1],p.quat[2]});
 }
 }
 
@@ -51,7 +94,7 @@ void SceneMotion::record(Impact event) {
 }
 
 void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const SceneQuery& scene,
-                          Vec3 wind) {
+                          Vec3 wind, std::span<const BodyGeometry> geometry) {
     strongest = {};
     const int steps = consumeTicks(remainder,elapsed,interval,30,&dropped);
     for (RoundBody* p : objects) { p->waterReaction = {}; p->entryImpulse = 0; }
@@ -92,6 +135,7 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
     }
     bool invalidate=world.bodies.size()!=Count+objects.size();
     world.bodies.resize(Count+objects.size());
+    extended.resize(objects.size());
     surfaces.resize(objects.size());
     awake.clear();
     sleepers.clear();
@@ -99,9 +143,12 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
     for (size_t i=0; i<objects.size(); ++i) {
         RoundBody& p = *objects[i];
         auto& b = world.bodies[Count+i];
+        const BodyGeometry shape=i<geometry.size() ? geometry[i] : BodyGeometry{};
         const double radius = std::max(p.radius,0.001);
+        const bool restored=shape.inertia && b.id<0;
         const bool changed=b.id<0 || p.massKg!=b.mass || radius!=b.shape.radius ||
-                           b.materialId!=p.contactMaterial;
+                           b.materialId!=p.contactMaterial || extended[i]!=bool(shape.inertia);
+        extended[i]=bool(shape.inertia);
         const bool moved=lengthSq(b.pos-load(p.pos))>0;
         invalidate |= changed || moved;
         if (changed) {
@@ -109,8 +156,10 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
             b.id = int(Count+i);
             if(p.contactMaterial==RIGID_OAK) b.restitution = 0.42;
         }
+        if(shape.inertia) b.setInertiaTensor(*shape.inertia);
         const bool held=p.held || p.stowed;
-        const bool asleep=allowSleep && !held && !moved && !changed && bedSupported(p,scene,wind);
+        const bool asleep=allowSleep && !held && (restored || (!moved && !changed)) &&
+                          bedSupported(p,scene,wind,shape.supports);
         b.externalShape=b.isStatic=held || asleep;
         if(asleep){
             sleepers.push_back(i);
@@ -124,7 +173,9 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
         b.setAngularVelocity(load(p.angVel));
     }
     sleeping=sleepers.size();
-    if(invalidate || awake.empty()) world.clearContactCache();
+    // Extended shapes reconstruct the same contacts after a checkpoint.
+    // Warm starts remain local to substeps within this advance.
+    if(invalidate || awake.empty() || !geometry.empty()) world.clearContactCache();
     if(sleeping && (!awake.empty() || !world.bodies[Person].externalShape)){
         std::sort(sleepers.begin(),sleepers.end(),[&](size_t a,size_t b){
             return world.bodies[Count+a].pos.x<world.bodies[Count+b].pos.x;
@@ -145,7 +196,7 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
             auto& kinematic = world.bodies[Person];
             if (!kinematic.externalShape) kinematic.pos += kinematic.linVel*world.solver.dt;
             if(sleeping) wakeContacts(objects);
-            if(!awake.empty()) substep(objects,scene,wind);
+            if(!awake.empty()) substep(objects,scene,wind,geometry);
         }
         ++ticks;
     }
@@ -195,7 +246,8 @@ void SceneMotion::wakeContacts(std::span<RoundBody*> objects) {
     }
 }
 
-void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene, Vec3 wind) {
+void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene, Vec3 wind,
+                          std::span<const BodyGeometry> geometry) {
     const double dt = world.solver.dt;
     contacts.clear();
     for (size_t i:awake) {
@@ -232,24 +284,40 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
             record({b.pos,-b.linVel.y,b.mass,r,s.material,true});
         }
         p.inWater = fraction > 0;
-        auto contact = [&](Boundary boundary, Vec3 normal, double pen) {
+        uint32_t feature=0;
+        auto contact = [&](Boundary boundary, Vec3 normal, double pen, Vec3 point) {
             auto& m = contacts.emplace_back();
             m.bodyA = boundary;
             m.bodyB = int(Count+i);
             m.normal = normal;
             m.count = 1;
             auto& cp = m.points[0];
-            cp.pointB = b.pos-normal*r;
+            cp.featureId=feature;
+            cp.pointB = point;
             cp.pointA = cp.pointB+normal*pen;
         };
-        const double pen = r-(b.pos.y-s.bed)*s.normal.y;
-        if (pen >= 0)
-            contact(s.hard ? Rock : (s.depth>0 || s.wetness>0.55 ? WetSand : Sand),s.normal,pen);
-        Obstacle hit;
-        if (scene.overlap && scene.overlap(scene.user,b.pos,r,hit)) {
-            contact(Rock,hit.normal,hit.penetration);
-            s.material = hit.material;
-        }
+        // An extended body's endpoints share its true centre of mass and
+        // angular momentum. The solver therefore resolves the full lever arm.
+        auto sample=[&](Vec3 center,double radius,const Surface& bed){
+            const double pen=radius-(center.y-bed.bed)*bed.normal.y;
+            if(pen>=(extended[i] ? -supportSkin : 0.0)){
+                contact(bed.hard ? Rock : (bed.depth>0 || bed.wetness>0.55 ? WetSand : Sand),
+                        bed.normal,std::max(0.,pen),center-bed.normal*radius);
+                s.material=bed.material;
+            }
+            Obstacle hit;
+            if(scene.overlap && scene.overlap(scene.user,center,radius,hit)){
+                contact(Rock,hit.normal,hit.penetration,center-hit.normal*radius);
+                s.material=hit.material;
+            }
+        };
+        if(i<geometry.size() && !geometry[i].supports.empty()){
+            for(const auto& support:geometry[i].supports){
+                ++feature;
+                Vec3 center=b.pos+b.orient.rotate(support.center);
+                sample(center,support.radius,scene.sample(center.x,center.z,p.groundY));
+            }
+        } else sample(b.pos,r,s);
         p.resting = false;
     }
     world.step(contacts);
@@ -260,6 +328,15 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
     for(size_t i:awake){
         auto& b=world.bodies[Count+i];
         if(b.isStatic) continue;
+        if(i<geometry.size() && !geometry[i].supports.empty()){
+            for(const auto& support:geometry[i].supports){
+                Vec3 center=b.pos+b.orient.rotate(support.center);
+                const auto end=scene.sample(center.x,center.z,objects[i]->groundY);
+                const double depth=support.radius-(center.y-end.bed)*end.normal.y;
+                if(depth>1e-6) b.pos+=end.normal*(depth-1e-6);
+            }
+            continue;
+        }
         const double r=b.shape.radius;
         if((b.pos.y-surfaces[i].bed)*surfaces[i].normal.y > r+2*length(b.linVel)*dt) continue;
         const auto end=scene.sample(b.pos.x,b.pos.z,objects[i]->groundY);
@@ -286,6 +363,11 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
         p.resting = p.stillTime >= 0.12;
         if (p.resting) {
             auto& b = world.bodies[Count+i];
+            if(extended[i] && !stableOnBed(p,scene,wind,geometry[i].supports,b.pos,b.orient)){
+                p.resting=false;
+                p.stillTime=0;
+                continue;
+            }
             b.linVel = b.angMom = {};
         }
     }
