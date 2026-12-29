@@ -1,4 +1,5 @@
 #include "physics/engine/succession.h"
+#include "physics/engine/canopy_exposure.h"
 #include "physics/engine/hydrology.h"
 #include <algorithm>
 #include <array>
@@ -219,13 +220,11 @@ SeedSite sampleSeedSite(const FoliageSystem& f,const FoliageWeather& e,const See
        !(e.sunElevationRad>0 && e.sunIntensity>0 && limits.spacingScale>0) ||
        !soil(site,map,e,x,z)) return site;
     const auto& h=habit[int(species)];
-    double elevation=std::max(0.,std::sin(e.sunElevationRad));
-    double light=std::min(2.,e.sunIntensity)*elevation*(1-0.58*unit(e.cloudCover));
+    const CanopyForcing forcing(e);
+    const double light=std::min(2.,e.sunIntensity)*forcing.elevation*(1-0.58*unit(e.cloudCover));
     if(!(light>0.01 && site.moisture>0.12 && site.salinity<h.saltLimit)) return site;
-    double invSlope=std::cos(e.sunElevationRad)/std::max(elevation,0.05);
-    double sx=std::sin(e.sunAzimuthRad)*invSlope,sz=-std::cos(e.sunAzimuthRad)*invSlope;
-    double wx=std::sin(e.windDirRad),wz=std::cos(e.windDirRad);
-    double roots=0,direct=0,sky=0,wake=0;
+    CanopyExposure exposure;
+    double roots=0;
     for(const auto& p:f.plants){
         double dx=x-p.x,dz=z-p.z,r2=dx*dx+dz*dz;
         if(p.construction && r2<sq(1.35)) return site;
@@ -236,27 +235,13 @@ SeedSite sampleSeedSite(const FoliageSystem& f,const FoliageWeather& e,const See
         if(r2<16 && ++site.neighbors>=limits.maxNeighbors) return site;
 
         // Root competition is independent of the direction of sunlight.
-        double R2=std::max(0.09,p.crownArea/rd::kPi);
+        const double R2=CanopyExposure::crownRadius2(p);
         double root2=std::max(R2,0.5*p.rootArea);
         if(r2<8*root2) roots+=p.rootArea/(rd::kPi*root2)*std::exp(-r2/root2);
-        double height=p.y+0.65*p.height-site.bed;
-        if(height<=0 || p.leafArea<=0) continue;
-        double lai=p.leafArea/(rd::kPi*R2);
-        double shadow=sq(dx+height*sx)+sq(dz+height*sz);
-        if(shadow<8*R2)
-            direct+=0.58*lai*std::exp(-shadow/R2)/std::max(0.15,elevation);
-        if(r2<8*R2) sky+=0.58*lai*std::exp(-r2/R2);
-        double along=dx*wx+dz*wz;
-        if(along>0 && along<6*height){
-            double lateral=dx*wz-dz*wx;
-            double width2=R2+sq(0.16*along);
-            if(sq(lateral)<8*width2)
-                wake+=0.7*lai*(R2/width2)*std::exp(-sq(lateral)/width2-along/(3*height));
-        }
+        exposure.add(forcing,p,dx,dz,r2,R2,site.bed);
     }
-    double diffuse=0.19+0.45*unit(e.cloudCover);
-    site.sunlight=light*((1-diffuse)*std::exp(-direct)+diffuse*std::exp(-sky));
-    site.shelter=-std::expm1(-wake);
+    site.sunlight=light*exposure.transmission(forcing);
+    site.shelter=exposure.shelter();
     site.competition=roots/(1+roots);
     double wind=e.windSpeed*(1-site.shelter);
     double temperature=rise(h.coldC,h.coldC+10,site.temperatureC)*(1-rise(32,44,site.temperatureC));
