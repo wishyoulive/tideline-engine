@@ -11,6 +11,12 @@ float World::shoreZ(float x) const {
     float hL = std::exp(-((x + 52.0f) * (x + 52.0f)) / (13.0f * 13.0f));
     float hR = std::exp(-((x - 58.0f) * (x - 58.0f)) / (16.0f * 16.0f));
     float h2 = std::exp(-((x - 152.0f) * (x - 152.0f)) / (22.0f * 22.0f));
+    if(variation()){
+        // Low-frequency embayments plus smaller cusps, evaluated consistently
+        // by geometry placement and the simulation's heightfield.
+        bay += 12.0f * (fbm2(x * 0.013f, 3.41f, 3, variation()) - 0.5f)
+             +  1.7f * (fbm2(x * 0.099f, 0.24f, 2, variation() ^ 32u) - 0.5f);
+    }
     return base + bay - 17.0f * hL - 13.0f * hR - 9.0f * h2;
 }
 
@@ -30,33 +36,33 @@ float World::heightAtRaw(float x, float z) const {
         h = 0.043f*s + 0.00030f*s*s;
         // berm and dunes rising inland
         float duneMask = smoothstep(14.0f, 52.0f, s);
-        float dune = 0.5f + 1.8f*fbm2(x*0.017f + 3.1f, z*0.017f - 1.2f, 4, 11)
+        float dune = 0.5f + 1.8f*fbm2(x*0.017f + 3.1f, z*0.017f - 1.2f, 4, 11u ^ variation())
                    + 0.65f*std::sin(x*0.041f + z*0.033f + 1.4f);
         h += duneMask * std::max(0.0f, dune) * 1.55f;
         // rolling vegetated hills / cliffs inland: dramatic skyline instead of endless beach
         float hillMask = smoothstep(24.0f, 78.0f, s);
-        float hills = 2.5f + 10.5f*fbm2(x*0.012f + 1.7f, z*0.012f - 0.8f, 4, 31)
-                    + 4.0f*fbm2(x*0.034f + 7.0f, z*0.034f + 2.0f, 3, 32);
+        float hills = 2.5f + 10.5f*fbm2(x*0.012f + 1.7f, z*0.012f - 0.8f, 4, 31u ^ variation())
+                    + 4.0f*fbm2(x*0.034f + 7.0f, z*0.034f + 2.0f, 3, 32u ^ variation());
         h += hillMask * std::max(0.0f, hills) * (0.35f + 0.65f*smoothstep(36.0f, 125.0f, s));
         // rocky headland plateaus and cliff faces
-        float cliffRise = smoothstep(0.0f, 7.0f, s) * (4.5f + 3.2f*fbm2(x*0.055f + 4.0f, z*0.055f, 3, 33));
-        float cliffRough = 1.3f * (fbm2(x*0.17f, z*0.15f, 2, 34) - 0.5f);
+        float cliffRise = smoothstep(0.0f, 7.0f, s) * (4.5f + 3.2f*fbm2(x*0.055f + 4.0f, z*0.055f, 3, 33u ^ variation()));
+        float cliffRough = 1.3f * (fbm2(x*0.17f, z*0.15f, 2, 34u ^ variation()) - 0.5f);
         h += headMask * (cliffRise + cliffRough * smoothstep(1.0f, 8.0f, s));
         // dry beach undulation
-        h += 0.055f * (fbm2(x*0.075f + 9.0f, z*0.075f - 4.0f, 3, 17) - 0.5f) * smoothstep(0.0f, 9.0f, s);
+        h += 0.055f * (fbm2(x*0.075f + 9.0f, z*0.075f - 4.0f, 3, 17u ^ variation()) - 0.5f) * smoothstep(0.0f, 9.0f, s);
         // berm crest + runnel swale: real beaches have a raised storm berm and a trough landward
         float berm = std::exp(-((s - 15.0f)*(s - 15.0f)) / 34.0f) - 0.55f * std::exp(-((s - 8.5f)*(s - 8.5f)) / 11.0f);
-        h += 0.16f * berm * smoothstep(0.0f, 3.0f, s) * (0.75f + 0.5f * fbm2(x*0.021f, z*0.021f, 2, 36));
+        h += 0.16f * berm * smoothstep(0.0f, 3.0f, s) * (0.75f + 0.5f * fbm2(x*0.021f, z*0.021f, 2, 36u ^ variation()));
         // meso-scale dune hummocks / storm wrack ridges (resolved by the 1 m heightfield)
-        float meso = fbm2(x*0.058f + 2.3f, z*0.058f - 6.1f, 3, 37) - 0.5f;
+        float meso = fbm2(x*0.058f + 2.3f, z*0.058f - 6.1f, 3, 37u ^ variation()) - 0.5f;
         h += 0.20f * meso * smoothstep(2.0f, 18.0f, s) * (1.0f - 0.35f * smoothstep(40.0f, 80.0f, s));
         // beach cusps / runnel micro relief near waterline
-        float cusp = std::sin(x*0.31f + 2.4f*fbm2(x*0.045f, z*0.045f, 2, 3));
+        float cusp = std::sin(x*0.31f + 2.4f*fbm2(x*0.045f, z*0.045f, 2, 3u ^ variation()));
         h += 0.035f * cusp * std::exp(-(s*s)/(18.0f*18.0f)) * smoothstep(0.5f, 4.0f, s);
         // micro wind ripples (kept above the 1 m heightfield Nyquist so shading normals stay smooth)
-        h += 0.012f * (fbm2(x*0.21f, z*0.15f, 2, 29) - 0.5f) * smoothstep(1.0f, 6.0f, s);
+        h += 0.012f * (fbm2(x*0.21f, z*0.15f, 2, 29u ^ variation()) - 0.5f) * smoothstep(1.0f, 6.0f, s);
         // erosional drainage gullies carved into the vegetated hillside
-        float gullyN = ridged2(x*0.042f + 1.7f, z*0.042f - 2.6f, 3, 38);
+        float gullyN = ridged2(x*0.042f + 1.7f, z*0.042f - 2.6f, 3, 38u ^ variation());
         float gully = std::pow(std::max(0.0f, gullyN - 0.42f) / 0.58f, 2.0f);
         h -= 0.25f * gully * hillMask * smoothstep(34.0f, 96.0f, s);
         // rocky strata / outcrop ledges on the headlands
@@ -66,11 +72,11 @@ float World::heightAtRaw(float x, float z) const {
         // underwater bed: gentle shelf, sand bars, then drop-off
         h = 0.070f*s - 0.00025f*s*s;
         // shallow rock shelf around the headlands
-        h += headMask * 2.2f * smoothstep(-34.0f, -4.0f, s) * (0.55f + 0.45f*fbm2(x*0.12f + 3.0f, z*0.12f + 1.0f, 3, 35));
+        h += headMask * 2.2f * smoothstep(-34.0f, -4.0f, s) * (0.55f + 0.45f*fbm2(x*0.12f + 3.0f, z*0.12f + 1.0f, 3, 35u ^ variation()));
         float shelf = std::exp(-(s*s)/(70.0f*70.0f));
         float bar = std::sin(s*0.16f + 0.8f*std::sin(x*0.035f + 1.0f) + x*0.02f);
         h += 0.16f * bar * shelf * smoothstep(0.0f, -9.0f, s) * (1.0f-smoothstep(-6.0f,-1.0f,s));
-        h += 0.035f * (fbm2(x*0.09f + 2.0f, z*0.09f + 6.0f, 2, 23) - 0.5f) * smoothstep(0.0f, -6.0f, s);
+        h += 0.035f * (fbm2(x*0.09f + 2.0f, z*0.09f + 6.0f, 2, 23u ^ variation()) - 0.5f) * smoothstep(0.0f, -6.0f, s);
         // small trough right at shore for a clean waterline
         h -= 0.03f * std::exp(-((s+2.0f)*(s+2.0f))/(6.0f));
     }
@@ -112,6 +118,30 @@ void World::generate(uint32_t s){
         { -19.8f,-4.6f, 1.10f, 0.70f, 0.95f, 2.75f, 1616u, 4 },
         {  27.5f,-3.0f, 1.55f, 1.00f, 1.35f, 1.15f, 1717u, 4 },
     };
+    // Sample outcrops along the generated shore. Fragments are concentrated
+    // near their parent ledges, with smaller pieces farther down the beach.
+    // The same records drive collision, materials, acoustics and GPU geometry.
+    if(variation()){
+        boulders.clear();
+        RNG rocks(0xBA43D53C67819F29ull ^ variation());
+        for(int group = 0; group < 12; ++group){
+            float x = rocks.range(-62.0f, 62.0f);
+            float z = shoreZ(x) + rocks.range(-9.0f, 2.2f);
+            float parent = rocks.range(0.65f, 2.3f);
+            int count = 2 + (int)(rocks.u32() % 4);
+            for(int k = 0; k < count; ++k){
+                float angle = rocks.range(-3.14159f, 3.14159f);
+                float offset = k == 0 ? 0.0f : rocks.range(0.85f, 2.6f) * parent;
+                float cx = x + std::cos(angle) * offset;
+                float cz = z + std::sin(angle) * offset;
+                float radius = k == 0 ? parent : parent * rocks.range(0.19f, 0.62f) / (1.0f + 0.22f * offset);
+                float top = heightAt(cx, cz);
+                if(top < -1.65f * radius || slope(cx, cz) > 1.2f) continue;
+                boulders.push_back({cx, cz, radius, radius * rocks.range(0.45f, 0.88f),
+                    radius * rocks.range(0.59f, 1.05f), angle, rocks.u32() & 0xFFFFFFu, radius > 0.9f ? 4 : 3});
+            }
+        }
+    }
     presets = {
         // sun elevation in degrees: keep preset 1 as golden hour (sun above horizon enough for
         // readable water colour/translucency) and give presets 2-4 real daylight sea states.
@@ -120,6 +150,17 @@ void World::generate(uint32_t s){
         { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 32.0, -42.0, 12.0 },
         { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 18.0, -28.0, 10.0 },
     };
+    if(variation()){
+        // Preserve each camera's elevation relative to the beach and avoid
+        // placing the player inside a generated outcrop.
+        for(auto& c : presets){
+            c.z += shoreZ(c.x) - World{}.shoreZ(c.x);
+            for(const auto& b : boulders){
+                if(std::fabs(c.x-b.x) < 1.4f*b.rx+0.6f)
+                    c.z = std::max(c.z, b.z + b.rz * 1.5f + 1.0f);
+            }
+        }
+    }
     // Canonical multi-phase material/rock state shared by rendering, solver, swash init and audio.
     buildMaterialTable(materials);
     buildRockSpecs(*this);

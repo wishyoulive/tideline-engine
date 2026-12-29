@@ -1,14 +1,20 @@
 #include "core/params.h"
+#include "core/resolutions.h"
 #include "gpu/vk.h"
 #include "render/renderer.h"
 #include "world/world.h"
+#ifndef TL_HEADLESS
 #include "app/interactive.h"
+#endif
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 #include <sstream>
 #include <chrono>
+#include <algorithm>
+#include <charconv>
+#include <cstdlib>
 
 using namespace tl;
 
@@ -22,13 +28,14 @@ static void defineParams(){
     P.define("sun.color.b", 1.0, "1", "Solar spectrum tint blue (top of atmosphere; default white)", 0.0, 4.0);
     P.define("sky.haze", 0.55, "1", "Aerosol/haze multiplier for sky scattering and horizon glow", 0.0, 5.0);
     P.define("sky.clouds", 0.16, "1", "Cloud cover 0..1 (cumulus deck + high cirrus, physically lit)", 0.0, 1.0);
+    P.define("ocean.salinity", 35.0, "g/kg", "Dissolved salt in sea spray for rock efflorescence (0 fresh water)", 0.0, 250.0);
     P.define("ocean.tide", 0.0, "m", "Sea level relative to the heightfield datum", -5.0, 5.0);
     P.define("ocean.swell", 1.0, "1", "Primary swell amplitude multiplier", 0.0, 4.0);
     P.define("ocean.choppiness", 0.6, "1", "Wave crest sharpness / chop", 0.0, 2.0);
     P.define("ocean.foam", 0.85, "1", "Whitewater / foam amount", 0.0, 2.0);
     P.define("ocean.roughness", 0.09, "1", "Microfacet roughness of water surface", 0.01, 0.5);
     P.define("sand.wetness", 1.0, "1", "Wet-sand and swash film strength", 0.0, 2.0);
-    P.define("sand.ripples", 1.0, "1", "Sand ripple strength (planned hook to shader)", 0.0, 2.0);
+    P.define("sand.ripples", 1.0, "1", "Sand ripple strength", 0.0, 2.0);
     P.define("wind.speed", 4.5, "m/s", "Wind speed driving waves, dust, spray and vegetation", 0.0, 80.0);
     P.define("wind.fetch", 15000.0, "m", "Wind fetch for the JONSWAP wind-sea spectrum (onshore component scales it)", 50.0, 200000.0);
     P.define("post.exposure", 1.0, "1", "Manual exposure multiplier", 0.05, 10.0);
@@ -49,13 +56,14 @@ static void defineParams(){
     P.define("sky.cloud.windX", 5.0, "m/s", "Cloud drift velocity X", -100.0, 100.0);
     P.define("sky.cloud.windZ", 1.8, "m/s", "Cloud drift velocity Z", -100.0, 100.0);
     P.define("render.quality", 1.0, "1", "Render quality tier: 0 low, 1 medium, 2 high (cloud steps/flare taps)", 0.0, 2.0);
+    P.define("render.sharpness", 0.35, "1", "Local contrast recovery when upscaling the scene (0 = off)", 0.0, 1.0);
     P.define("render.scale", 1.0, "1", "3D scene render resolution scale (0.25..1.0); post/UI stay at full output resolution", 0.25, 1.0);
     P.define("perf.log", 1.0, "1", "Log per-pass GPU timestamp diagnostics (1 = on)", 0.0, 1.0);
     P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);
     P.define("post.vignette", 1.0, "1", "Vignette strength", 0.0, 2.0);
-    P.define("shadow.bias", 0.0012, "1", "Shadow depth bias", 0.0, 0.05);
+    P.define("shadow.bias", 0.00008, "1", "Shadow depth bias", 0.0, 0.05);
     P.define("shadow.strength", 1.0, "1", "Shadow strength 0..1", 0.0, 1.0);
-    P.define("shadow.size", 2048.0, "px", "Shadow map size (power of two; up to 32768 virtual/tiled; huge maps need VRAM)", 512.0, 32768.0);
+    P.define("shadow.size", 2048.0, "px", "Requested D32 shadow width (power of two, limited by GPU dimensions and memory)", 512.0, 32768.0);
     P.define("particles.dustDensity", 1.0, "1", "Ambient dust/salt mote density multiplier (applied at world start)", 0.0, 3.0);
     P.define("render.fov", 56.0, "deg", "Vertical field of view", 20.0, 110.0);
     P.define("refl.enabled", 1.0, "1", "Planar water/wet-sand reflections (0 = sky reflection only)", 0.0, 1.0);
@@ -63,6 +71,9 @@ static void defineParams(){
     P.define("foliage.density", 1.0, "1", "Foliage placement density multiplier (applied at world start)", 0.0, 3.0);
     P.define("foliage.growth", 1.0, "1", "Live foliage growth rate multiplier (meristem division/carbon allocation)", 0.0, 5000.0);
     P.define("foliage.windResponse", 1.0, "1", "Foliage mechanical wind response gain", 0.0, 3.0);
+    P.define("weather.precipitation", -1.0, "1", "Precipitation intensity (-1 live, 0 dry, 1 heavy)", -1.0, 1.0);
+    P.define("weather.lightning", 0.0, "1", "Enable storm flashes and delayed thunder (0 off, 1 on)", 0.0, 1.0);
+    P.define("weather.airTempC", -100.0, "C", "Air temperature (-100 live, snow below -1, rain above 2)", -100.0, 60.0);
     P.define("weather.timeScale", 60.0, "1", "Weather model time acceleration relative to wall clock (0 = real time, 60 = 1 min/s)", 0.0, 3600.0);
     P.define("weather.variability", 1.0, "1", "Synoptic maritime front amplitude (wind gusts, cloud cover, rain, cooling)", 0.0, 2.0);
     P.define("weather.frontPeriod", 60.0, "s", "Front passage cycle period (wall-clock seconds; front peaks at 1/4 period)", 10.0, 3600.0);
@@ -177,46 +188,87 @@ static bool splitCommands(const std::string& s, std::vector<std::string>& out){
 
 static void printHelp(){
     printf("Tideline Engine\n");
-    printf("  (no --shot)            open the interactive window (live sim, WASD + mouse look, ~ console)\n");
+    printf("  --bench N              measure N headless frames after priming (1/60 s steps, optional --shot)\n");
     printf("  --shot <path.png>      render a still (headless HDR->PNG)\n");
+#ifndef TL_HEADLESS
+    printf("  (no --shot or --bench) open the interactive window (live sim, WASD + mouse look, ~ console)\n");
     printf("  --selftest [dir]       scripted real-window selftest (default dir shots/selftest)\n");
+#endif
     printf("  --preset <1..4>        camera/light preset\n");
-    printf("  --width W --height H   window / output resolution (default 1600x900)\n");
+    printf("  --seed N               generate a repeatable shoreline (uint32, default 1337)\n");
+    printf("  --resolution PRESET    540p, 720p, 1080p, 1440p or 2160p (16:9)\n");
+    printf("  --width W --height H   window / output resolution (default 3840x2160)\n");
     printf("  --warmup N             warmup steps at 1/30 s for particles AND swash sim (default 100)\n");
     printf("  --sim-init <mode>      swash initial state: beach|dry|bowl|channel (default beach)\n");
-    printf("  --dump-sim <prefix>    read back swash state/bed after frame; writes <prefix>depth/speed/foam/wetness.png + [sim] stats\n");
+    printf("  --dump-sim <prefix>    write depth, speed, foam, wetness and shore PNGs plus [sim] stats\n");
     printf("  --dump-refl <png>      dump planar reflection debug image (headless)\n");
     printf("  --exec \"cmd; cmd\"      run console commands before rendering / sim init\n");
+#ifndef TL_HEADLESS
     printf("  --frames N             interactive: stop after N frames (0 = unlimited)\n");
     printf("  --fixed-dt <sec>       interactive: force simulation dt per frame\n");
     printf("  --novsync              interactive: prefer mailbox/immediate present\n");
     printf("  --no-capture           interactive: do not capture the mouse on click\n");
+#endif
     printf("  --gpu <substr>         pick a Vulkan device whose name contains substr (e.g. nvidia, intel)\n");
     printf("  --camera x y z yaw pitch  override camera pose (e.g. underwater: 0 -1.5 -20 0 8)\n");
     printf("  --validate             enable Vulkan validation layer if installed\n");
     printf("  --list-params          print parameter registry\n");
     printf("  --help\n");
+#ifndef TL_HEADLESS
     printf("Controls: click/Tab capture mouse, WASD + Space/Ctrl fly, Shift boost, wheel/+- FOV, F walk, 1-4 presets,\n");
-    printf("          ~ console (set/get/list/help/quit), F12 PNG screenshot, R reset velocity, Esc release/quit\n");
+    printf("          E harvest, G pick up/drop, X eat while walking, ~ console, F12 PNG screenshot, R reset velocity, Esc release/quit\n");
+#endif
 }
 
 int main(int argc, char** argv){
     std::string shot;
     int presetIdx = 1, width = 3840, height = 2160, warmup = 100;
     std::string execCmds, dumpRefl, dumpSimPrefix, simInit = "beach";
-    bool listParams = false;
-    // interactive options
+    uint32_t sceneSeed = 1337;
+    int benchFrames = 0;
+    bool listParams = false, validate = false;
+    std::string gpuFilter;
+#ifndef TL_HEADLESS
     int maxFrames = 0;
     double fixedDt = 0.0;
-    bool noVsync = false, noCapture = false, validate = false;
-    std::string gpuFilter, selftestDir;
+    bool noVsync = false, noCapture = false;
+    std::string selftestDir;
     bool selftestRequested = false;
+#endif
     bool camOverride = false;
     V3 camPos{}; float camYaw = 0.0f, camPitch = 0.0f;
     for(int i=1;i<argc;i++){
         std::string a = argv[i];
-        if(a=="--shot" && i+1<argc) shot = argv[++i];
+        if(a=="--seed"){
+            const char* arg = i+1 < argc ? argv[++i] : "";
+            const char* end = arg + strlen(arg);
+            auto result = std::from_chars(arg, end, sceneSeed);
+            if(result.ec != std::errc{} || result.ptr != end){
+                fprintf(stderr, "--seed requires an integer from 0 to 4294967295.\n");
+                return 1;
+            }
+        }
+        else if(a=="--bench"){
+            const char* arg = i+1 < argc ? argv[++i] : "";
+            const char* end = arg + strlen(arg);
+            auto result = std::from_chars(arg, end, benchFrames);
+            if(result.ec != std::errc{} || result.ptr != end || benchFrames < 1 || benchFrames > 1000000){
+                fprintf(stderr, "--bench requires a frame count from 1 to 1000000.\n");
+                return 1;
+            }
+        }
+        else if(a=="--shot" && i+1<argc) shot = argv[++i];
         else if(a=="--preset" && i+1<argc) presetIdx = atoi(argv[++i]);
+        else if(a=="--resolution"){
+            const char* value = i+1<argc ? argv[++i] : "";
+            auto it = std::find_if(resolutions.begin(), resolutions.end(),
+                [value](const Resolution& r){ return !strcmp(value, r.name); });
+            if(it == resolutions.end()){
+                fprintf(stderr, "Invalid --resolution '%s'. Expected 540p, 720p, 1080p, 1440p or 2160p.\n", value);
+                return 1;
+            }
+            width = it->width; height = it->height;
+        }
         else if(a=="--width" && i+1<argc) width = atoi(argv[++i]);
         else if(a=="--height" && i+1<argc) height = atoi(argv[++i]);
         else if(a=="--warmup" && i+1<argc) warmup = atoi(argv[++i]);
@@ -224,10 +276,6 @@ int main(int argc, char** argv){
         else if(a=="--dump-refl" && i+1<argc) dumpRefl = argv[++i];
         else if(a=="--dump-sim" && i+1<argc) dumpSimPrefix = argv[++i];
         else if(a=="--sim-init" && i+1<argc) simInit = argv[++i];
-        else if(a=="--frames" && i+1<argc) maxFrames = atoi(argv[++i]);
-        else if(a=="--fixed-dt" && i+1<argc) fixedDt = atof(argv[++i]);
-        else if(a=="--novsync") noVsync = true;
-        else if(a=="--no-capture") noCapture = true;
         else if(a=="--validate") validate = true;
         else if(a=="--gpu" && i+1<argc) gpuFilter = argv[++i];
         else if(a=="--camera" && i+5<argc){
@@ -235,12 +283,24 @@ int main(int argc, char** argv){
             camPos.x = (float)atof(argv[++i]); camPos.y = (float)atof(argv[++i]); camPos.z = (float)atof(argv[++i]);
             camYaw = (float)atof(argv[++i]); camPitch = (float)atof(argv[++i]);
         }
+#ifndef TL_HEADLESS
+        else if(a=="--frames" && i+1<argc) maxFrames = atoi(argv[++i]);
+        else if(a=="--fixed-dt" && i+1<argc) fixedDt = atof(argv[++i]);
+        else if(a=="--novsync") noVsync = true;
+        else if(a=="--no-capture") noCapture = true;
         else if(a=="--selftest"){
             selftestRequested = true;
             if(i+1<argc && argv[i+1][0] != '-') selftestDir = argv[++i];
             else selftestDir = "shots/selftest";
         }
-        else if(a=="--interactive"){ /* default when no --shot */ }
+        else if(a=="--interactive"){ /* default when no --shot or --bench */ }
+#else
+        else if(a=="--selftest" || a=="--interactive" || a=="--frames" || a=="--fixed-dt" ||
+                a=="--novsync" || a=="--no-capture"){
+            fprintf(stderr, "%s requires an interactive build.\n", a.c_str());
+            return 1;
+        }
+#endif
         else if(a=="--list-params") listParams = true;
         else if(a=="--help" || a=="-h"){ printHelp(); return 0; }
     }
@@ -250,9 +310,20 @@ int main(int argc, char** argv){
         for(auto p : v) printf("%s = %g %s\n", p->path.c_str(), p->value, p->unit.c_str());
         return 0;
     }
+#ifdef TL_HEADLESS
+    if(shot.empty() && !benchFrames){
+        fprintf(stderr, "This headless build requires --shot <path.png> or --bench N. Use --help for options.\n");
+        return 1;
+    }
+#endif
+    if(width <= 0 || height <= 0 || warmup < 0){
+        fprintf(stderr, "Width and height must be positive and warmup must be non-negative.\n");
+        return 1;
+    }
     fprintf(stderr,"[dbg] world gen...\n");
     World world;
-    world.generate(1337);
+    world.generate(sceneSeed);
+    fprintf(stderr, "[world] seed=%u rocks=%zu\n", sceneSeed, world.rocks.size());
     fprintf(stderr,"[dbg] world done\n");
     if(presetIdx < 1 || presetIdx > (int)world.presets.size()) presetIdx = 1;
     const auto& pre = world.presets[presetIdx-1];
@@ -264,7 +335,8 @@ int main(int argc, char** argv){
     cam.yawDeg = pre.yawDeg; cam.pitchDeg = pre.pitchDeg; cam.fovDeg = pre.fovDeg;
     if(camOverride){ cam.pos = camPos; cam.yawDeg = camYaw; cam.pitchDeg = camPitch; }
 
-    if(shot.empty()){
+#ifndef TL_HEADLESS
+    if(shot.empty() && !benchFrames){
         AppOptions opt;
         opt.width = width; opt.height = height; opt.preset = presetIdx; opt.warmup = warmup;
         opt.simInit = simInit; opt.execCmds = execCmds; opt.gpuFilter = gpuFilter;
@@ -274,6 +346,7 @@ int main(int argc, char** argv){
         opt.camOverride = camOverride; opt.camPos = camPos; opt.camYaw = camYaw; opt.camPitch = camPitch;
         return runInteractive(world, presetIdx, opt);
     }
+#endif
 
     if(!execCmds.empty()){
         std::vector<std::string> cmds; splitCommands(execCmds, cmds);
@@ -283,9 +356,12 @@ int main(int argc, char** argv){
         }
     }
     Gpu gpu;
-    if(!gpu.init(false)) return 2;
+    if(!gpu.init(false, nullptr, gpuFilter.c_str(), validate)) return 2;
     Renderer renderer;
-    if(!renderer.init(gpu, world, width, height, shot, true)) return 3;
+    if(!renderer.init(gpu, world, width, height, shot, true)){
+        gpu.shutdown();
+        return 3;
+    }
     P.onSet([&](const std::string& path, double){
         if(path.rfind("sun.",0)==0 || path.rfind("sky.",0)==0) renderer.skyDirty = true;
     });
@@ -299,17 +375,39 @@ int main(int argc, char** argv){
         renderer.stepSwash(tw, 1.0f/30.0f);
     }
     double tFinal = tBase - 3.0 + warmup*(1.0/30.0) + 0.016;
-    auto t0 = std::chrono::high_resolution_clock::now();
-    renderer.renderFrame(cam, tFinal, 1.0f/60.0f, true);
-    gpu.waitIdle();
-    auto t1 = std::chrono::high_resolution_clock::now();
-    renderer.saveLdrPng(shot);
-    if(!dumpRefl.empty()) renderer.saveReflDebugPng(dumpRefl);
-    if(!dumpSimPrefix.empty()) renderer.dumpSim(dumpSimPrefix);
-    fprintf(stderr, "[tideline] frame time %.2f ms (%.1f fps)\n",
-            std::chrono::duration<double, std::milli>(t1-t0).count(),
-            1000.0/std::max(0.001, std::chrono::duration<double, std::milli>(t1-t0).count()));
+    // Prime pipelines, the atmosphere LUT and the shadow cache before measuring.
+    // Headless renderFrame waits for queue completion. Exclude PNG readback and encoding.
+    using Clock = std::chrono::steady_clock;
+    std::vector<double> samples;
+    samples.reserve(benchFrames);
+    double totalMs = 0;
+    for(int frame = 0; frame <= benchFrames; ++frame){
+        auto start = Clock::now();
+        if(!renderer.renderFrame(cam, tFinal + frame / 60.0, 1.0f/60.0f, true)){
+            renderer.shutdown();
+            gpu.shutdown();
+            return 3;
+        }
+        double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        if(frame == 0){
+            fprintf(stderr, "[tideline] frame time %.2f ms (%.1f fps)\n", ms, 1000.0/std::max(0.001, ms));
+        } else {
+            samples.push_back(ms);
+            totalMs += ms;
+        }
+    }
+    if(benchFrames){
+        std::sort(samples.begin(), samples.end());
+        double median = (samples[(benchFrames-1)/2] + samples[benchFrames/2]) * 0.5;
+        double p95 = samples[(benchFrames*95 - 1)/100];
+        fprintf(stderr, "[bench] %dx%d frames=%d mean_ms=%.3f median_ms=%.3f p95_ms=%.3f fps=%.2f\n",
+                width, height, benchFrames, totalMs/benchFrames, median, p95,
+                1000.0*benchFrames/std::max(0.001, totalMs));
+    }
+    bool saved = shot.empty() || renderer.saveLdrPng(shot);
+    if(!dumpRefl.empty() && !renderer.saveReflDebugPng(dumpRefl)) saved = false;
+    if(!dumpSimPrefix.empty() && !renderer.dumpSim(dumpSimPrefix)) saved = false;
     renderer.shutdown();
     gpu.shutdown();
-    return 0;
+    return saved ? 0 : 4;
 }

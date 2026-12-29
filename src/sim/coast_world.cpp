@@ -166,7 +166,7 @@ void CoastWorldSim::applyInitialWaveField(const float waveUbo[23][4]) {
 
 void CoastWorldSim::step(double time, float dt, const float waveUbo[23][4],
                          bool wading, float playerX, float playerZ, float playerVX, float playerVZ,
-                         float playerFootImpulse) {
+                         float playerFootImpulse, double rainFlux) {
     if (!sim.grid) return;
     readParams();
     sim.seaLevel = Params::I().getf("ocean.tide", 0.0f);
@@ -190,6 +190,7 @@ void CoastWorldSim::step(double time, float dt, const float waveUbo[23][4],
     }
     sim.waves = wf;
     auto& p = sim.params;
+    p.rainFlux = rainFlux;
     p.wadeActive = wading;
     p.playerX = playerX; p.playerZ = playerZ;
     p.playerVX = playerVX; p.playerVZ = playerVZ;

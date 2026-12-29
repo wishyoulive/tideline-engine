@@ -1,4 +1,5 @@
 #include "ui/settings.h"
+#include "core/resolutions.h"
 #include "ui/ui.h"
 #include "core/params.h"
 #include "platform/window.h"
@@ -20,7 +21,9 @@ struct Item { const char* path; const char* label; };
 
 const Item kGraphics[] = {
     {"render.quality", "Render quality tier"},
+    {"window.resolution", "Window size"},
     {"render.scale", "Render scale (upscaled output)"},
+    {"render.sharpness", "Upscale sharpness"},
     {"render.fov", "Field of view"},
     {"window.vsync", "VSync (0/1, next resize)"},
     {"post.exposure", "Exposure"},
@@ -65,11 +68,11 @@ const Item kWater[] = {
     {"wind.angle", "Wind angle (rad)"},
     {"swash.enabled", "Swash sim on/off"},
     {"swash.inflow.mean", "Swash mean level"},
-    {"swash.inflow.amp", "Primary swell amp"},
-    {"swash.inflow.period", "Primary swell period"},
-    {"swash.inflow.amp2", "Secondary swell amp"},
-    {"swash.inflow.period2", "Secondary period"},
-    {"swash.inflow.angle", "Inflow angle (rad)"},
+    {"wind.fetch", "Wind fetch"},
+    {"ocean.salinity", "Sea spray salinity"},
+    {"weather.precipitation", "Precipitation (-1 live)"},
+    {"weather.airTempC", "Temperature (-100 live)"},
+    {"weather.lightning", "Lightning and thunder"},
     {"swash.friction", "Manning friction n"},
 };
 const Item kSim[] = {
@@ -77,11 +80,14 @@ const Item kSim[] = {
     {"swash.evaporation", "Evaporation"},
     {"swash.drainage", "Drainage"},
     {"swash.foamGen", "Foam generation"},
-    {"swash.foamDecay", "Foam decay"},
+    {"swash.foam.population", "Layered foam"},
+    {"swash.foam.kThick0", "Thick foam decay"},
+    {"swash.foam.kRaft", "Raft decay"},
+    {"swash.foamDecay", "Scalar foam decay"},
     {"swash.foamStrand", "Foam stranding"},
     {"swash.foamMinDepth", "Foam strand depth"},
-    {"swash.sediment.erode", "Sediment erosion"},
-    {"swash.sediment.deposit", "Sediment deposit"},
+    {"shore.exner.erode", "Sediment erosion"},
+    {"shore.exner.deposit", "Sediment deposit"},
     {"swash.turb.cs", "Turbulence (Smagorinsky)"},
     {"swash.turb.damp", "TKE damping"},
     {"swash.maxSpeed", "Max flow speed"},
@@ -158,10 +164,15 @@ Layout computeLayout(const UiImage& ui){
 bool hasSlider(const Param* p){
     if(!p) return false;
     double r = p->softMax - p->softMin;
-    return r > 1e-9 && r < 1e12 && !(p->softMin == 0.0 && p->softMax == 1.0);
+    return r > 1e-9 && r < 1e12;
 }
 bool isToggle(const Param* p){
-    return p && p->softMin == 0.0 && p->softMax == 1.0;
+    // Several continuous physical parameters also happen to span [0, 1].
+    if(!p) return false;
+    const auto& key = p->path;
+    return key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
+           key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
+           key == "camera.walkMode";
 }
 bool inRect(int x, int y, int rx, int ry, int rw, int rh){
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
@@ -230,12 +241,18 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
 
     for(int i = 0; i < count; ++i){
         const Param* p = P.find(items[i].path);
-        if(!p) continue;
+        const bool sizeRow = !std::strcmp(items[i].path, "window.resolution");
+        if(!p && !sizeRow) continue;
         int y = L.contentY + i * L.rowH - (int)g.scroll;
         if(y + L.rowH < L.contentY || y > L.contentBottom) continue;
         bool rowHover = inRect(mx, my, L.px, L.contentY, L.pw, contentH) && g.hoverRow == i;
 
-        if(isToggle(p)){
+        if(sizeRow){
+            if(clickEdge && rowHover && inRect(mx, my, L.trackX, y, L.trackW, L.rowH)){
+                g.requestedPreset = (mx - L.trackX) * (int)resolutions.size() / L.trackW;
+                g.dirty = changed = true;
+            }
+        } else if(isToggle(p)){
             int bx = L.trackX, by = y + (L.rowH - L.lineH) / 2;
             int bs = L.lineH;
             if(clickEdge && inRect(mx, my, bx - 4, y, bs + 24, L.rowH)){
@@ -244,19 +261,19 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
                 changed = true; g.dirty = true;
             }
         } else if(hasSlider(p)){
-            int ty = y + L.rowH / 2 - 3;
             bool inTrack = inRect(mx, my, L.trackX - 6, y, L.trackW + 12, L.rowH);
             if(clickEdge && inTrack) g.dragIndex = i;
             if(g.dragIndex == i && down){
                 float frac = clampf((float)(mx - L.trackX) / (float)std::max(1, L.trackW), 0.0f, 1.0f);
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
+                if(p->path == "render.quality" || p->path == "swash.substeps") nv = std::round(nv);
+                if(p->path == "shadow.size") nv = 512 << (int)std::round(frac * 6.0f);
                 if(std::fabs(nv - p->value) > 1e-9){
                     P.set(p->path, nv, true);
                     changed = true; g.dirty = true;
                 }
             }
         }
-        (void)rowHover;
     }
     if(!down) g.dragIndex = -1;
     if(g.dragIndex >= 0) g.dirty = true;
@@ -325,7 +342,8 @@ void settingsDraw(UiImage& ui, SettingsGui& g){
     float maxScroll = std::max(0.0f, (float)(count * L.rowH - contentH + L.pad));
     for(int i = 0; i < count; ++i){
         const Param* p = P.find(items[i].path);
-        if(!p) continue;
+        const bool sizeRow = !std::strcmp(items[i].path, "window.resolution");
+        if(!p && !sizeRow) continue;
         int y = L.contentY + i * L.rowH - (int)g.scroll;
         if(y < L.contentY || y + L.rowH > L.contentBottom) continue;
         bool hover = (g.hoverRow == i) || (g.dragIndex == i);
@@ -333,7 +351,19 @@ void settingsDraw(UiImage& ui, SettingsGui& g){
         int ty = y + (L.rowH - L.lineH) / 2;
         cv.text(L.labelX, ty, L.ts, items[i].label, hover ? 238 : 200, hover ? 242 : 208, hover ? 246 : 216, 245);
 
-        if(isToggle(p)){
+        if(sizeRow){
+            for(int k = 0; k < (int)resolutions.size(); ++k){
+                const auto& size = resolutions[k];
+                bool active = ui.w == size.width && ui.h == size.height;
+                int x = L.trackX + k * L.trackW / (int)resolutions.size();
+                int w = L.trackW / (int)resolutions.size();
+                cv.rect(x, y + 2, w - 2, L.rowH - 5, active ? 40 : 32, active ? 129 : 44, active ? 154 : 56, 240);
+                int ts = std::max(1, std::min(L.ts, (w-2)/30));
+                cv.text(x + (w - cv.textW(ts, size.name))/2, y + (L.rowH-7*ts)/2, ts, size.name, 235, 240, 245, 245);
+            }
+            char dims[32]; std::snprintf(dims, sizeof(dims), "%dx%d", ui.w, ui.h);
+            cv.text(L.valueX, ty, L.ts, dims, 232, 236, 240, 240);
+        } else if(isToggle(p)){
             int bx = L.trackX, by = y + (L.rowH - L.lineH) / 2;
             int bs = L.lineH;
             cv.rect(bx, by, bs, bs, 22, 26, 32, 240);
@@ -347,6 +377,7 @@ void settingsDraw(UiImage& ui, SettingsGui& g){
         } else if(hasSlider(p)){
             int tty = y + L.rowH / 2 - 3;
             float frac = (float)((p->value - p->softMin) / std::max(1e-9, p->softMax - p->softMin));
+            if(p->path == "shadow.size") frac = (float)std::log2(std::max(512.0, p->value) / 512.0) / 6.0f;
             frac = clampf(frac, 0.0f, 1.0f);
             cv.rect(L.trackX, tty, L.trackW, 6, 36, 43, 51, 245);
             int fw = (int)(L.trackW * frac);
@@ -355,6 +386,11 @@ void settingsDraw(UiImage& ui, SettingsGui& g){
             hx = std::max(L.trackX - 4, std::min(L.trackX + L.trackW - 4, hx));
             cv.rect(hx, tty - 5, 8, 16, hover ? 240 : 210, hover ? 246 : 224, hover ? 250 : 236, 255);
             char vb[48]; fmtVal(vb, sizeof(vb), p->value);
+            if(p->path == "shadow.size" && p->value >= 8192.0){
+                std::snprintf(vb, sizeof(vb), "%.0f / %.0f MiB", p->value, p->value * p->value / 262144.0);
+                cv.text(L.valueX, ty, L.ts, vb, 255, 183, 75, 255);
+                continue;
+            }
             cv.text(L.valueX, ty, L.ts, vb, 232, 236, 240, 240);
             if(!p->unit.empty() && std::strcmp(p->unit.c_str(), "1") != 0){
                 int vw = cv.textW(L.ts, vb);

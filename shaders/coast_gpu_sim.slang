@@ -1011,10 +1011,14 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         float vL2 = cL1.h > minDepth ? cL1.v : v;
         float vU2 = cU1.h > minDepth ? cU1.v : v;
         float vD2 = cD1.h > minDepth ? cD1.v : v;
-        float lapU = (0.5 * (h + hR) * (uR2 - u) - 0.5 * (h + hL) * (u - uL2)
-                    + 0.5 * (h + hU) * (uU2 - u) - 0.5 * (h + hD) * (u - uD2)) * invDx2;
-        float lapV = (0.5 * (h + hR) * (vR2 - v) - 0.5 * (h + hL) * (v - vL2)
-                    + 0.5 * (h + hU) * (vU2 - v) - 0.5 * (h + hD) * (v - vD2)) * invDx2;
+        // Cap the mean face depth at the harmonic mean's upper bound. This
+        // prevents deep neighbors from driving unbounded shear in thin films.
+        float4 hn = float4(hR, hL, hU, hD);
+        float4 hf = min(0.5 * (h + hn), 2.0 * min(h, hn));
+        float lapU = (hf.x * (uR2 - u) - hf.y * (u - uL2)
+                    + hf.z * (uU2 - u) - hf.w * (u - uD2)) * invDx2;
+        float lapV = (hf.x * (vR2 - v) - hf.y * (v - vL2)
+                    + hf.z * (vU2 - v) - hf.w * (v - vD2)) * invDx2;
         qx += dt * nuT * lapU;
         qy += dt * nuT * lapV;
 
@@ -1048,6 +1052,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     // (h is already floored; tiny depths become dry)
 
     // ---- infiltration into bed wetness + drainage / evaporation ----
+    float beforeSinks = h;
     float wetNew = wetC;
     if (h > minDepth) {
         float infRate = infiltrationCell * saturate(h / INF_HREF);
@@ -1060,7 +1065,9 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     }
     // Capillary film drainage: after backwash a millimetre-to-centimetre sheet must soak in or
     // drain away within seconds instead of lingering as a permanent thin flood.
-    if (h > 0.0 && h < 0.05) {
+    // Match the CPU closed-basin control when all water sinks are disabled.
+    bool sinksEnabled = infiltration > 0.0 || drainage > 0.0 || evaporation > 0.0;
+    if (sinksEnabled && h > 0.0 && h < 0.05) {
         float filmK = 0.70 * saturate(1.0 - h / 0.05);
         float drain = h * (1.0 - exp(-filmK * dt));
         float room = max(0.0, 1.0 - wetNew) * WET_CAP;
@@ -1068,6 +1075,13 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         h -= drain; // excess beyond bed storage percolates deeper/returns to groundwater
         wetNew = min(1.0, wetNew + sink / WET_CAP);
         if (h < 2e-4) h = 0.0;
+    }
+    // Infiltrated water takes its share of momentum. Keeping q fixed while
+    // reducing h would accelerate the remaining film above the CFL bound.
+    if (h < beforeSinks) {
+        float retained = h / beforeSinks;
+        qx *= retained;
+        qy *= retained;
     }
     if (!(wetNew == wetNew)) wetNew = 0.0;
     wetNew = clamp(wetNew * exp(-(drainage + evaporation) * dt), 0.0, 1.0);

@@ -28,7 +28,7 @@ struct FrameUB {
     float4 camUp;        // xyz = up, w = aspect
     float4 camFwd;       // xyz = forward, w = passMode
     float4 sunDir;       // xyz = direction toward sun, w = sun intensity
-    float4 sunColor;     // rgb = sun color, w = unused
+    float4 sunColor;     // rgb = sun color, w = lightning flash
     float4 sunVP_R0;
     float4 sunVP_R1;
     float4 sunVP_R2;
@@ -42,7 +42,7 @@ struct FrameUB {
     float4 p6;           // x=near, y=far, z=?, w=?
     float4 p7;           // x=shadowBias, y=shadowTexel, z=?, w=?
     float4 p8;           // x=particles.dust, y=particles.spray, z=?, w=?
-    float4 p9;           // x=sunEl, y=sunAz, z=mirrorY, w=?
+    float4 p9;           // scene xy=strike XZ, z=mirrorY; post and compute reuse this slot
     float4 p10;          // xyz=player feet world pos, w=player speed m/s
     float4 p11;          // xyz=player velocity, w=footstep impulse 0..1
     float4 p12;          // x,y=wind direction xz, z=shore.canonical flag (0/1), w=gravity
@@ -50,13 +50,13 @@ struct FrameUB {
     float4 p14;          // W5: x=flare strength, y=godray strength, z=bloom threshold, w=bloom knee
     float4 p15;          // W5: x=cloud base alt, y=cloud top alt, z,w=cloud wind xz [m/s]
     float4 p16;          // W5: x=cloud extinction sigma [1/m], y=cloud phase g, z=post saturation, w=cloud ambient
-    float4 p17;          // W5: x=renderScale, y=ocean lod, z=terrain detail, w=perf log flag
+    float4 p17;          // W5: x=renderScale, y=ocean lod, z=terrain detail, w=upscale sharpness
     float4 reflVP_R0;    // W1: reflection camera view-projection rows (mirrored about sea level)
     float4 reflVP_R1;
     float4 reflVP_R2;
     float4 reflVP_R3;
     WaveUB wave;         // W1: shared WaveUB (23 float4 = 368 B)
-    float4 p18;          // W1: x=water clarity (default 0.35), yzw spare
+    float4 p18;          // x=water clarity, y=planar reflections, z=precipitation, w=snow fraction
 };
 
 struct Particle {
@@ -146,11 +146,12 @@ float noiseAA(float pix, float freq) {
     float t = pix * freq * 1.7;
     return exp(-t * t);
 }
-float noiseGrad2(float2 p, uint seed, out float2 g) {
-    float e = 0.05;
-    float c = vnoise2(p, seed);
-    g = float2(vnoise2(p + float2(e,0), seed) - c, vnoise2(p + float2(0,e), seed) - c) / e;
-    return c;
+void noiseGrad2(float2 p, uint seed, out float2 g) {
+    float2 ip = floor(p), f = p - ip;
+    float2 w = f*f*(3.0-2.0*f);
+    float a = hash21(ip, seed), b = hash21(ip + float2(1,0), seed);
+    float c = hash21(ip + float2(0,1), seed), d = hash21(ip + float2(1,1), seed);
+    g = 6.0*f*(1.0-f) * float2(lerp(b-a,d-c,w.y), lerp(c-a,d-b,w.x));
 }
 
 // ---------------------------------------------------------------- sky mapping
@@ -166,7 +167,10 @@ float3 equirectToDir(float2 uv) {
 }
 float3 sampleSky(Texture2D<float4> skyTex, SamplerState smp, float3 dir) {
     float2 uv = dirToEquirect(dir);
-    return skyTex.SampleLevel(smp, float2(frac(uv.x), clamp(uv.y, 0.0015, 0.9985)), 0.0).rgb;
+    // Diffuse sheet lightning also lights materials and reflections. Keep
+    // transient radiance out of the cached atmospheric scattering LUT.
+    float3 sky = skyTex.SampleLevel(smp, float2(frac(uv.x), clamp(uv.y, 0.0015, 0.9985)), 0.0).rgb;
+    return sky + float3(0.11, 0.14, 0.20) * u.sunColor.w;
 }
 float sampleSkyCloudT(Texture2D<float4> skyTex, SamplerState smp, float3 dir) {
     float2 uv = dirToEquirect(dir);
@@ -349,6 +353,18 @@ float4 footprintSample(Texture2D<float4> tex, float2 xz, out float inside) {
     float4 v11 = tex.Load(int3(d.x, d.y, 0));
     return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
 }
+// Advect fine ripples over a short time interval. A continuous crossfade
+// between two phases bounds stretching where the flow changes direction.
+float2 flowRipples(float2 p, float2 velocity, float time, float depth, float footprint) {
+    float speed = saturate(length(velocity) * 0.5);
+    float t0 = frac(time * 0.5), t1 = frac(t0 + 0.5);
+    float2 g0, g1;
+    noiseGrad2((p - velocity * (2.0*t0-1.0)) * 3.1, 611u, g0);
+    noiseGrad2((p - velocity * (2.0*t1-1.0)) * 3.1, 611u, g1);
+    float fade = 1.0 - smoothstep(0.04, 0.24, footprint);
+    return lerp(g0, g1, abs(2.0*t0-1.0)) * (0.012 + 0.05*speed) * fade * saturate(depth/0.04);
+}
+
 float2 swashHeightGrad(Texture2D<float4> tex, float2 xz, float e) {
     float hx = swashDepthAt(tex, xz + float2(e, 0.0)) - swashDepthAt(tex, xz - float2(e, 0.0));
     float hz = swashDepthAt(tex, xz + float2(0.0, e)) - swashDepthAt(tex, xz - float2(0.0, e));
@@ -369,7 +385,12 @@ float4 swashDebugView(float view, float4 sw, float4 bd, float inside, float bedZ
     float eta = bedZ + h;
     float spd = h > 1e-4 ? sqrt(qx * qx + qy * qy) / h : 0.0;
     if (view < 10.5) return float4(saturate(h / 2.0).xxx, 1.0);
-    if (view < 11.5) return float4(saturate(spd / 5.0).xxx, 1.0);
+    if (view < 11.5) {
+        // Expand slow currents without losing the 5 m/s upper limit. The
+        // exported speed map stays linear for quantitative analysis.
+        float v = sqrt(saturate(spd / 5.0));
+        return float4(v * v, v, 4.0 * v * (1.0 - v), 1.0);
+    }
     if (view < 12.5) return float4(saturate(F), saturate(str), saturate(sed * 5.0), 1.0);
     if (view < 13.5) return float4(wet, saturate(sed * 5.0), 0.0, 1.0);
     return float4(saturate(h / 0.004), inside, saturate((eta - seaLevel + 4.0) / 8.0), 1.0);
@@ -499,23 +520,29 @@ float oceanWaveHeight(float2 p, float t, float swell, float depth,
 }
 
 // ---------------------------------------------------------------- shadow map
-float shadowFactor(float3 wp, float ndl, Texture2D<float> shadowTex, SamplerState smp) {
+[[vk::binding(30, 0)]] SamplerComparisonState shadowSampler;
+
+float shadowFactor(float3 wp, float ndl, Texture2D<float> shadowTex) {
     float4 sp = sunWorldToClip(wp);
     float3 ndc = sp.xyz / sp.w;
     float2 uv = ndc.xy * 0.5 + 0.5;
-    if (uv.x <= 0.002 || uv.x >= 0.998 || uv.y <= 0.002 || uv.y >= 0.998 || ndc.z <= 0.0 || ndc.z >= 1.0) return 1.0;
-    float bias = u.p7.x + u.p7.z * (1.0 - saturate(ndl));
-    float texel = u.p7.y;
-    float z = ndc.z - bias;
-    float lit = (z <= shadowTex.SampleLevel(smp, uv, 0.0).x) ? 1.0 : 0.0;
-    // 5-tap rotated PCF kernel
-    float2 tx = texel * 1.45;
-    lit += (z <= shadowTex.SampleLevel(smp, uv + float2(tx.x, tx.y), 0.0).x) ? 1.0 : 0.0;
-    lit += (z <= shadowTex.SampleLevel(smp, uv + float2(-tx.x, tx.y), 0.0).x) ? 1.0 : 0.0;
-    lit += (z <= shadowTex.SampleLevel(smp, uv + float2(tx.x, -tx.y), 0.0).x) ? 1.0 : 0.0;
-    lit += (z <= shadowTex.SampleLevel(smp, uv + float2(-tx.x, -tx.y), 0.0).x) ? 1.0 : 0.0;
-    lit /= 5.0;
-    return lerp(1.0, lit, u.p5.w);
+    float2 edge = min(uv, 1.0 - uv);
+    float strength = u.p5.w * smoothstep(0.0, 0.04, min(edge.x, edge.y));
+    if (strength <= 0.0 || ndc.z <= 0.0 || ndc.z >= 1.0) return 1.0;
+    // At grazing angles one texel on a receiver spans several texels
+    // in light-space depth. Bound tan(theta) at silhouettes.
+    float cosine = saturate(ndl);
+    float slope = sqrt(max(0.0, 1.0 - cosine * cosine)) / max(cosine, 0.10);
+    float z = ndc.z - u.p7.x - u.p7.z * slope;
+    // Four bilinear comparison taps. Compare depths before filtering for
+    // smooth sub-texel coverage at silhouettes, including shallow sun angles.
+    float2 d = float2(0.75, 0.75) * u.p7.y;
+    float lit = shadowTex.SampleCmpLevelZero(shadowSampler, uv + d, z);
+    lit += shadowTex.SampleCmpLevelZero(shadowSampler, uv - d, z);
+    d.x = -d.x;
+    lit += shadowTex.SampleCmpLevelZero(shadowSampler, uv + d, z);
+    lit += shadowTex.SampleCmpLevelZero(shadowSampler, uv - d, z);
+    return lerp(1.0, 0.25 * lit, strength);
 }
 
 // ---------------------------------------------------------------- misc shading
@@ -698,10 +725,14 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     R = normalize(R);
     float3 skyRefl = sampleSky(skyTex, sampSky, R);
     float tPlane = (u.p1.z - wp.y) / max(R.y, 0.02);
-    float3 hit = wp + R * tPlane;
+    // Displace the reflected ray even at mean sea level. Intersecting the
+    // tide plane alone yields t=0 there, leaving perfectly flat reflections.
+    float3 flatR = float3(-V.x, V.y, -V.z);
+    float3 hit = wp + R * clamp(tPlane, -0.2 * dist, 0.2 * dist)
+                    + (R - flatR) * min(0.36 * dist, 4.0);
     float4 cq = reflWorldToClip(hit);
     float3 pl = skyRefl;
-    if (cq.w > 1e-4) {
+    if (cq.w > 1e-4 && u.p18.y > 0.0) {
         float2 ndc = cq.xy / cq.w;
         float2 base = ndc * 0.5 + 0.5;
         if (base.x > 0.003 && base.x < 0.997 && base.y > 0.003 && base.y < 0.997) {

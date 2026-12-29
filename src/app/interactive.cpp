@@ -3,14 +3,18 @@
 
 #include "app/interactive.h"
 #include "app/camera.h"
+#include "physics/engine/player.h"
 #include "core/params.h"
+#include "core/precipitation.h"
 #include "platform/window.h"
 #include "render/renderer.h"
 #include "ui/ui.h"
 #include "ui/console.h"
 #include "ui/settings.h"
+#include "core/resolutions.h"
 #include "world/world.h"
 #include "audio/audio.h"
+#include "audio/shore_events.h"
 #include "app/live_physics.h"
 
 #include <algorithm>
@@ -82,6 +86,18 @@ bool logContains(const Console& c, const std::string& needle, int fromLine = 0){
         if(c.log[(size_t)i].find(needle) != std::string::npos) return true;
     }
     return false;
+}
+
+// Labels are UI only. The physics uses mass, cell composition and contact state.
+static const char* organName(int shape){
+    using Shape = phys::fol::LeafShape;
+    switch(Shape(shape)){
+        case Shape::FlowerCluster: return "flowers";
+        case Shape::SeedHead: return "seed head";
+        case Shape::CoconutCluster: return "coconuts";
+        case Shape::PineCone: return "pine cone";
+        default: return "plant matter";
+    }
 }
 
 static uint8_t acousticSurfaceKindCb(void* user, float x, float z) {
@@ -242,7 +258,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     }
 
     Gpu gpu;
-    if(!gpu.init(true, windowNativeHandle(win), opt.gpuFilter.empty() ? nullptr : opt.gpuFilter.c_str())){
+    if(!gpu.init(true, windowNativeHandle(win), opt.gpuFilter.empty() ? nullptr : opt.gpuFilter.c_str(), opt.validate)){
         fprintf(stderr, "[tideline] GPU init failed (surface/window)\n");
         windowDestroy(win);
         return 2;
@@ -309,11 +325,12 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         }
     }
     double tSim = world.presets[(size_t)presetIdx - 1].time - 3.0 + opt.warmup / 30.0 + 0.016;
-    windowSetTitle(win, "Tideline Engine — new physics engine");
+    windowSetTitle(win, "Tideline Engine");
     consoleAppend(console, "physics: PhysicsEngine/CoastalSim (384x240, engine-owned) drives live scene snapshots", consoleCols(ui));
 
     // Procedural audio pillar: math-synthesized runtime sound fed by wind/camera/swash stats.
     AudioEngine audio;
+    double lastThunderTime = -1e30;
     bool audioOk = audio.init(48000u);
     if(audioOk){
         audio.start();
@@ -326,20 +343,11 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         fprintf(stderr, "[audio] init failed - running silent");
         fputc(10, stderr);
     }
-    // Spatial acoustics scene: real terrain heightfield + rock ellipsoids + shoreline surf sources.
-    std::vector<AcousticObstacle> acObstacles;
-    acObstacles.reserve(world.boulders.size());
-    for(const auto& b : world.boulders){
-        AcousticObstacle o;
-        o.x = b.x; o.y = world.heightAt(b.x, b.z) + b.ry * 0.26f; o.z = b.z;
-        o.rx = b.rx * 0.92f; o.ry = b.ry * 0.92f; o.rz = b.rz * 0.92f;
-        acObstacles.push_back(o);
-    }
+    // The BVH uses the same triangles and material IDs as the uploaded rocks.
     AcousticScene acScene;
     acScene.heightUser = &world;
     acScene.heightAt = acousticHeightCb;
-    acScene.obstacles = acObstacles.empty() ? nullptr : acObstacles.data();
-    acScene.obstacleCount = (int)acObstacles.size();
+    acScene.rockMesh = &renderer.rockAudioMesh;
     acScene.surfaceKindAt = acousticSurfaceKindCb;
     acScene.surfaceUser = &world;
     double acousticTimer = 0.0;
@@ -359,7 +367,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         const float tide = P.getf("ocean.tide", 0.0f);
         acScene.seaLevel = tide;
         acScene.airTempC = liveOk ? livePhysics.airTempC : 20.0f;
-        acScene.humidity = liveOk ? livePhysics.humidity : 0.60f;
+        acScene.humidity = liveOk ? 100.0f * livePhysics.humidity : 60.0f;
         float swell = std::max(0.0f, P.getf("ocean.swell", 1.0f));
         float amp = std::max(0.0f, P.getf("swash.inflow.amp", 0.235f));
         float windSpeed = acousticWindProxy;
@@ -392,6 +400,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                         SurfSource ss; ss.x = x; ss.y = tide; ss.z = zs;
                         // nearer breakers slightly stronger; outer sources weight down
                         ss.strength = strength * (0.65f + 0.35f / (1.0f + std::sqrt(d2) * 0.02f));
+                        ss.activity = sampleShoreAudio(renderer.shoreAudioTiles(), x, zs).activity;
+                        if(ss.activity >= 0) ss.strength *= 0.8f + 0.5f * ss.activity;
                         cands[nc].d2 = d2; cands[nc].s = ss; ++nc;
                     }
                     break;
@@ -451,14 +461,23 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     double fpsEma = 60.0, fpsDisplay = 60.0, msDisplay = 16.7;
     double titleT = 0.0, statT = 0.0, frameTimeSumMs = 0.0;
     std::string pendingShot;
-    std::string lastHudLine, lastConsoleSig;
+    std::string lastHudLine, lastConsoleSig, lastConsoleInput;
+    bool lastHudOnly = false, lastCaptured = false;
     bool fatal = false;
     bool audioStatusLogged = false;
     double lastEscTime = -10.0;
 
-    auto redrawUi = [&](){
+    phys::Player player;
+    std::string walkHint;
+    auto hudStatus = [&]() {
+        return console.status.empty() && ctl.walkMode && !gui.open && !console.open
+            ? walkHint.c_str() : console.status.c_str();
+    };
+    auto redrawUi = [&](bool hudOnly){
         UiCanvas cv;
-        cv.begin(ui);
+        cv.begin(ui, !ui.dirty && hudOnly && lastHudOnly && lastCaptured == in.mouseCaptured);
+        lastHudOnly = hudOnly;
+        lastCaptured = in.mouseCaptured;
         if(console.open) consoleDraw(ui, console);
         HudInfo hud;
         hud.fps = (float)fpsDisplay;
@@ -469,7 +488,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         hud.walkMode = ctl.walkMode; hud.captured = in.mouseCaptured;
         hud.W = ui.w; hud.H = ui.h;
         hud.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
-        hud.status = console.status.empty() ? nullptr : console.status.c_str();
+        hud.status = hudStatus();
         drawHud(ui, hud);
         if(gui.open) settingsDraw(ui, gui);
         ui.dirty = true;
@@ -607,11 +626,18 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
 
         if(in.keyPressed[VK_F12]) pendingShot = nextShotPath();
 
+        const auto precip = precipitation(P, liveOk ? livePhysics.rainIntensity : 0.0f,
+                                          liveOk ? livePhysics.airTempC : 22.0f);
         float footImp = 0.0f;
         if(gui.open){
             if(in.keyPressed[VK_ESCAPE]){ settingsOpen(gui, false, in); in.clearAll(); }
             else {
                 bool gch = settingsUpdate(gui, in, ui, dtReal);
+                if(gui.requestedPreset >= 0){
+                    const auto& size = resolutions[gui.requestedPreset];
+                    windowResizeClient(win, size.width, size.height);
+                    gui.requestedPreset = -1;
+                }
                 if(gch){ renderer.skyDirty = true; }
                 if(gui.requestScreenshot){ pendingShot = nextShotPath(); gui.requestScreenshot = false; }
                 if(gui.requestQuit){ in.quitRequested = true; gui.requestQuit = false; }
@@ -644,8 +670,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
             if(in.keyPressed[0x45]){ // E: harvest nearby flower / seed head / coconut / pine cone
                 int hv = renderer.harvestNear(cam.pos.x, cam.pos.z, ctl.vel.x, ctl.vel.z);
-                const char* nm = (hv == 4) ? "flower" : (hv == 5) ? "seed head" : (hv == 6) ? "coconut" : (hv == 7) ? "pine cone" : nullptr;
-                if(nm) consoleSetStatus(console, std::string("harvested ") + nm);
+                if(hv >= 0) consoleSetStatus(console, std::string("Detached ") + organName(hv) +
+                    (ctl.walkMode ? "  |  G to lift after landing" : "  |  F walk, then G to lift"));
                 else consoleSetStatus(console, "nothing ripe within reach");
             }
             for(int k = 0; k < 4; ++k){
@@ -655,8 +681,74 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     consoleSetStatus(console, std::string("preset: ") + ctx.presetName);
                 }
             }
-            ctl.update(in, dtSim, world, cam, P);
+            // Use actual displacement after camera clamping. Preset changes and
+            // free flight do not spend reserves or advance the walk simulation.
+            using Player = phys::Player;
+            auto& parts = renderer.harvestedParts();
+            auto* held = Player::held(parts);
+            V3 start = cam.pos;
+            float bed = world.heightAt(start.x,start.z);
+            float sea = P.getf("ocean.tide",0.0f);
+            float factor = float(player.speedFactor(held ? held->massKg : 0, sea-bed));
+            ctl.update(in, dtSim, world, cam, P, factor);
+            if(!ctl.walkMode && held){
+                Player::release(*held,0,0);
+                renderer.shadowDirty = true;
+            }
             if(ctl.walkMode){
+                float ground = world.heightAt(cam.pos.x,cam.pos.z);
+                phys::PlayerEnvironment env;
+                env.airTempC = precip.airTempC;
+                env.humidity = liveOk ? livePhysics.humidity : 0.62;
+                env.windSpeed = P.getf("wind.speed",4.5f);
+                env.rain = precip.liquid();
+                env.depth = std::max(0.0f,sea-ground);
+                env.gravity = P.getf("core.gravity",9.81f);
+                player.advance(dtSim, std::hypot(cam.pos.x-start.x,cam.pos.z-start.z),
+                    std::max(ground,sea)-std::max(bed,sea), held ? held->massKg : 0, env);
+
+                V3 forward,right,up;
+                World::cameraBasis(cam.yawDeg,cam.pitchDeg,forward,right,up);
+                float halfH = std::tan(radians(cam.fovDeg)*0.5f)*0.72f;
+                float side = std::min(0.34f,0.55f*halfH*ui.w/std::max(1,ui.h));
+                V3 hand = cam.pos + forward*0.72f + right*side - up*(0.62f*halfH);
+                auto* nearPart = held ? nullptr : Player::reachable(parts, cam.pos.x, cam.pos.y-ctl.eyeHeight*0.58f,cam.pos.z);
+                if(in.keyPressed['G']){
+                    if(held){
+                        Player::release(*held, ctl.vel.x + forward.x, ctl.vel.z + forward.z);
+                        held = nullptr;
+                    } else if(nearPart){
+                        held = nearPart;
+                    } else consoleSetStatus(console, "Step closer to a loose object");
+                    renderer.shadowDirty = true;
+                }
+                if(held){
+                    hand.y = std::max(hand.y, world.heightAt(hand.x,hand.z)+float(held->radius));
+                    Player::grip(*held,hand.x,hand.y,hand.z);
+                }
+                if(in.keyPressed['X']){
+                    if(!held) consoleSetStatus(console, "G to lift a fallen fruit first");
+                    else switch(player.eat(*held)){
+                        case Player::Bite::Empty: consoleSetStatus(console, "Only fibre remains  |  G drop"); break;
+                        case Player::Bite::Full: consoleSetStatus(console, "Too full to eat"); break;
+                        case Player::Bite::Chewing: consoleSetStatus(console, "Still chewing"); break;
+                        case Player::Bite::Salty: consoleSetStatus(console, "A salty mouthful"); break;
+                        case Player::Bite::Ate: consoleSetStatus(console, "Ate a mouthful"); break;
+                    }
+                }
+                walkHint.clear();
+                if(player.chill > 0.55) walkHint += "Shivering  |  ";
+                else if(player.wetness > 0.55) walkHint += "Soaked  |  ";
+                if(player.fatigue > 0.46) walkHint += "Out of breath  |  ";
+                if(player.waterKg < 0.7) walkHint += "Thirsty  |  ";
+                if(player.energyJ < 1.2e6) walkHint += "Hungry  |  ";
+                if(held){
+                    walkHint += organName(held->shape);
+                    walkHint += held->servingKg() > 1e-8 ? "  |  X eat  G drop" : "  |  G drop";
+                } else if(nearPart) {
+                    walkHint += "G lift ";
+                    walkHint += organName(nearPart->shape);
+                } else walkHint += "E harvest  G lift  Shift run";
                 float hs = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
                 if(hs > 0.35f && dtSim > 0.0f){
                     // Human step cadence: stride length grows with speed; cap at ~3.3 steps/s.
@@ -714,26 +806,16 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     fc.impactSpeed = std::sqrt(2.0f * grav * 0.085f) * (0.55f + 0.45f * cadence);
                     fc.effectiveMassKg = 1.1f;
                     fc.contactAreaM2 = 0.009f;
-                    fc.grainDiameterM = 0.00035f;
-                    fc.grainDensityKgM3 = 2650.0f;
-                    fc.moisture = clampf(1.0f - (ground - sea) / 0.12f, 0.0f, 1.0f);
-                    fc.waterDepthM = std::max(0.0f, sea - ground);
-                    fc.compaction = clampf(0.15f + 0.55f * fc.moisture, 0.0f, 1.0f);
                     fc.pan = stepFoot ? 0.22f : -0.22f;
-                    // Rock/stone contact estimate: steep terrain or intertidal boulder footprint.
-                    float rock = 0.0f;
-                    float sl = world.slope(feet.x, feet.z);
-                    rock = std::max(rock, (sl - 0.42f) / 0.35f);
-                    for(const auto& b : world.boulders){
-                        float ex = (feet.x - b.x) / std::max(b.rx, 0.05f);
-                        float ez = (feet.z - b.z) / std::max(b.rz, 0.05f);
-                        float rr = ex * ex + ez * ez;
-                        if(rr < 0.55f && ground > sea - 0.35f){
-                            float w = (1.0f - rr / 0.55f) * clampf(1.4f - b.ry * 0.35f, 0.25f, 1.0f);
-                            rock = std::max(rock, 0.75f * w);
-                        }
+                    int material = world.materialIndexAt(feet.x, feet.z);
+                    AcousticRockMesh::Hit rock;
+                    float top = renderer.rockAudioMesh.top() + 0.1f;
+                    if(renderer.rockAudioMesh.intersect({feet.x,top,feet.z}, {0,-1,0}, top-ground, rock)){
+                        material = rock.material;
+                        ground = top - rock.t;
                     }
-                    fc.rockiness = clampf(rock, 0.0f, 1.0f);
+                    auto tile = sampleShoreAudio(renderer.shoreAudioTiles(), feet.x, feet.z);
+                    applyShoreContact(fc, world.materialRec(material), tile, ground, sea);
                     audio.triggerFootstep(fc, 0.72f);
                 }
             }
@@ -745,16 +827,16 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             auto& FP = Params::I();
             fw.windSpeed = FP.get("wind.speed", 4.5);
             fw.windDirRad = FP.get("wind.angle", 0.0);
-            fw.airTempC = liveOk ? (double)livePhysics.airTempC : 22.0;
+            fw.airTempC = precip.airTempC;
             fw.humidity = liveOk ? (double)livePhysics.humidity : 0.62;
-            fw.rainRate = liveOk ? (double)livePhysics.rainIntensity * 0.008 : 0.0;
+            fw.rainRate = precip.intensity * Precipitation::maxFlux;
             fw.cloudCover = FP.get("sky.clouds", 0.16);
             fw.sunElevationRad = FP.get("sun.elevation", 12.0) * 3.14159265358979323846 / 180.0;
             fw.sunAzimuthRad = FP.get("sun.azimuth", 0.0) * 3.14159265358979323846 / 180.0;
             fw.sunIntensity = FP.get("sun.intensity", 1.0);
             fw.seaLevel = FP.get("ocean.tide", 0.0);
             double hum = fw.humidity;
-            fw.soilMoisture = clampf(0.42 + 0.30 * fw.rainRate / 0.008 + 0.18 * hum, 0.06, 1.0);
+            fw.soilMoisture = clampf(0.42 + 0.30 * precip.liquid() + 0.18 * hum, 0.06, 1.0);
             fw.saltSpray = clampf(0.035 + 0.010 * fw.windSpeed + 0.05 * std::max(0.0, fw.seaLevel), 0.0, 0.8);
             fw.playerX = cam.pos.x; fw.playerZ = cam.pos.z;
             fw.playerRadius = 0.60;
@@ -822,7 +904,17 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             ap.camVelZ = ctl.vel.x * fwdX + ctl.vel.z * fwdZ;
             float mv = P.getf("audio.master", 0.8f) * (P.getf("audio.enabled", 1.0f) >= 0.5f ? 1.0f : 0.0f);
             ap.masterVolume = clampf(mv, 0.0f, 1.0f);
-            ap.rainIntensity = liveOk ? clampf(livePhysics.rainIntensity, 0.0f, 1.0f) : 0.0f;
+            ap.rainIntensity = precip.liquid();
+            const auto strike = lightningAt(P, precip, tSim + dtSim);
+            if(strike.strength > 0 && strike.time != lastThunderTime){
+                lastThunderTime = strike.time;
+                const float dx = strike.x - cam.pos.x, dz = strike.z - cam.pos.z;
+                const float range = std::max(1.0f, std::hypot(dx, dz));
+                const float soundSpeed = 331.3f + 0.606f * precip.airTempC;
+                const float delay = range / soundSpeed - float(tSim + dtSim - strike.time);
+                audio.triggerThunder(delay, strike.strength * std::min(1.0f, 850.0f / range),
+                                     (dx * rgtX + dz * rgtZ) / range);
+            }
             audio.updateParams(ap);
             acousticFoamProxy = liveOk ? clampf(0.5f * (ap.foam + livePhysics.acousticFoamCoupling), 0.0f, 1.5f) : ap.foam;
             acousticWindProxy = windSpeed;
@@ -843,14 +935,17 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                      (int)ctl.walkMode, (int)in.mouseCaptured,
                      (double)cam.pos.x, (double)cam.pos.y, (double)cam.pos.z,
                      (double)cam.yawDeg, (double)cam.pitchDeg, (double)cam.fovDeg,
-                     console.status.c_str(), console.open ? "C" : "N");
+                     hudStatus(), console.open ? "C" : "N");
             char sig[256];
             snprintf(sig, sizeof(sig), "%d|%zu|%zu|%d|%zu|%s", (int)console.open, console.input.size(), console.cursor,
                      (int)console.blinkOn, console.log.size(), console.status.c_str());
-            if(ui.dirty || gui.open || lastHudLine != hudLine || lastConsoleSig != sig){
-                redrawUi();
+            bool hudOnly = !gui.open && !console.open;
+            if(ui.dirty || gui.open || lastHudOnly != hudOnly ||
+               lastHudLine != hudLine || lastConsoleSig != sig || lastConsoleInput != console.input){
+                redrawUi(hudOnly);
                 lastHudLine = hudLine;
                 lastConsoleSig = sig;
+                lastConsoleInput = console.input;
             }
         }
 

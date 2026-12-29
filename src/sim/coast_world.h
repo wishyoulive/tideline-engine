@@ -24,7 +24,7 @@ public:
     void readParams();
     void step(double time, float dt, const float waveUbo[23][4],
               bool wading, float playerX, float playerZ, float playerVX, float playerVZ,
-              float playerFootImpulse);
+              float playerFootImpulse, double rainFlux);
 
     const std::vector<double>& stateH() const { return sim.grid->h; }
     double volume() const { return sim.volume(); }

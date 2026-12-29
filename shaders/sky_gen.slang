@@ -1,14 +1,13 @@
 // Sky equirectangular HDR LUT generator.
-// Layered, spectral atmosphere: 6 wavelength bands (440..690 nm) converted to linear sRGB
+// Layered, spectral atmosphere: 10 wavelength bands (400..760 nm) converted to linear sRGB
 // through CIE 1931 colour matching weights.  Altitude-resolved gas/aerosol populations:
 //   - N2/O2 molecular Rayleigh scattering (lambda^-4, scale height 8 km)
 //   - marine/continental aerosol particles (boundary layer 1.2 km with hygroscopic water-vapour
 //     growth, free-troposphere 5 km tail, stratospheric Junge layer at 20 km; Mie lambda^-1.3)
 //   - ozone Chappuis absorption layer (tent profile 10..36 km, peak 23 km)
 //   - multiple scattering approximation (second-order Rayleigh-weighted ambient)
-// Clouds: ray-marched liquid-water droplet deck (Beer-Lambert self-shadowing, droplet HG phase
-// with forward silver lining, multi-scatter ambient, spectral sun transmission) + high ice
-// cirrus veil.  LUT alpha = cloud transmittance for occluding the analytic solar disc.
+// The cached LUT contains atmosphere only. Animated clouds and their solar
+// transmittance are evaluated at native resolution in sky.slang.
 #include "common.slang"
 
 [[vk::binding(1, 0)]] RWTexture2D<float4> skyOut;
@@ -82,18 +81,6 @@ float4 lightColumns(float3 pos, float3 sd) {
     return float4(acc, 0.0);
 }
 
-// Smooth 2D-projected volumetric cloud density field (feature scale ~1 unit = 1800 m).
-float cloudField2D(float2 q, float cover) {
-    float w1 = fbm2(q * 0.42 + float2(1.7, 4.2), 3, 921u);
-    float w2 = fbm2(q * 0.42 + float2(8.3, 2.1), 3, 922u);
-    float2 qw = q + float2(w1 - 0.5, w2 - 0.5) * 0.62;
-    float base = fbm2(qw * 0.56 + float2(0.3, 1.1), 4, 901u);
-    float det = fbm2(qw * 2.05 + float2(4.0, 7.0), 3, 902u);
-    float bill = base * 0.68 + det * 0.32;
-    float thresh = 0.615 - 0.285 * cover;
-    return smoothstep(thresh, thresh + 0.115, bill);
-}
-
 float3 spectralToRgb10(float l[10]) {
     float3 rgb = float3(0.0, 0.0, 0.0);
     for (int b = 0; b < 10; b++) {
@@ -104,10 +91,7 @@ float3 spectralToRgb10(float l[10]) {
     return rgb;
 }
 
-float4 atmosphere(float3 dirIn, float3 sunDir, float3 sunColorTop, float sunI, float cloudCover, float hazeMul) {
-    float3 dir = dirIn;
-    bool belowHorizon = dir.y < 0.0;
-    if (belowHorizon) dir = normalize(float3(dir.x, 0.0015, dir.z));
+float3 atmosphere(float3 dir, float3 sunDir, float3 sunColorTop, float sunI, float hazeMul) {
     float3 ro = float3(0.0, 4.0, 0.0);
     float3 roc = float3(0.0, R_PLANET + ro.y, 0.0);
     float3 sd = sunDir;
@@ -170,82 +154,7 @@ float4 atmosphere(float3 dirIn, float3 sunDir, float3 sunColorTop, float sunI, f
         Lb[b6] = sunI * SKY_SCALE * (single + ms);
     }
     float3 rgb = spectralToRgb10(Lb);
-    float3 col = max(rgb * sunColorTop, float3(0.0, 0.0, 0.0));
-
-    if (belowHorizon) {
-        col *= 0.82;
-        return float4(clamp(col, float3(0.0, 0.0, 0.0), float3(30000.0, 30000.0, 30000.0)), 1.0);
-    }
-
-    float cloudT = 1.0;
-    if (up > 0.004) {
-        float3 sunCloud = sunColorTop * sunI * pow(max(u.p8.yzw, float3(0.001, 0.001, 0.001)), 0.80) * 1.05;
-        float3 skyAmbC = sunColorTop * sunI * SKY_SCALE * float3(0.050, 0.085, 0.160) * (0.45 + 0.55 * saturate(sunDir.y * 3.0 + 0.25));
-        float2 sunProj = normalize(sunDir.xz + float2(1e-4, 0.0));
-        float cosS = dot(dir, sunDir);
-
-        // ---- cumulus deck: multi-layer projected density with gradient-derived puff normals,
-        // directional shadow rays toward the low sun, cool self-shadowed undersides and sunlit tops.
-        if (cloudCover > 0.002 && up > 0.018) {
-            float H = 1700.0;
-            float tB = (H - 4.0) / max(up, 0.020);
-            if (tB < 40000.0) {
-                float2 q = dir.xz * tB * (1.0 / 2350.0);
-                float f0 = cloudField2D(q, cloudCover);
-                float f1 = cloudField2D(q * 1.24 + float2(0.11, 0.05), cloudCover);
-                float f2 = cloudField2D(q * 1.56 + float2(0.22, 0.11), cloudCover);
-                float dens = saturate(f0 * 0.46 + f1 * 0.33 + f2 * 0.21);
-                if (dens > 0.002) {
-                    // puff dome normal from the horizontal density gradient
-                    float e = 0.085;
-                    float gx = cloudField2D(q + float2(e, 0.0), cloudCover) - cloudField2D(q - float2(e, 0.0), cloudCover);
-                    float gz = cloudField2D(q + float2(0.0, e), cloudCover) - cloudField2D(q - float2(0.0, e), cloudCover);
-                    float3 nC = normalize(float3(-gx * 2.6, 0.42, -gz * 2.6));
-                    float ndlC = saturate(dot(nC, sunDir) * 0.5 + 0.5);
-                    // upwind shadow samples: sunlight blocked by neighbouring towers
-                    float sh1 = cloudField2D(q + sunProj * 0.16, cloudCover);
-                    float sh2 = cloudField2D(q + sunProj * 0.38, cloudCover);
-                    float sh3 = cloudField2D(q + sunProj * 0.78, cloudCover);
-                    float sh = sh1 * 0.46 + sh2 * 0.34 + sh3 * 0.20;
-                    float tauS = sh * (2.8 + 6.0 * dens) + dens * (1.6 + 1.2 * (1.0 - ndlC));
-                    float sunT = exp(-tauS);
-                    float phase = 0.30 + 0.70 * phaseMie(cosS, 0.72);
-                    float silver = pow(saturate(cosS), 12.0) * (1.0 - dens * 0.5) * 1.5;
-                    float3 lit = sunCloud * (sunT * (0.06 + 1.35 * ndlC * ndlC) + 0.015 + silver * 0.5) * phase;
-                    float3 ambC = skyAmbC * (0.35 + 0.85 * nC.y) * (0.50 + 0.50 * (1.0 - dens * 0.6));
-                    float3 ccol = lit * 0.62 + ambC * 0.38;
-                    // deep shadowed base: cool blue-gray, never pure black
-                    float shadowed = saturate((1.0 - sunT) * 0.75 + (1.0 - ndlC) * 0.35);
-                    float3 cool = sunCloud * float3(0.030, 0.048, 0.080) * 0.35 + skyAmbC * float3(0.42, 0.56, 0.85);
-                    ccol = lerp(ccol, cool, shadowed * 0.62);
-                    // core self-occlusion at low ndlC / high density
-                    ccol *= 0.72 + 0.34 * ndlC;
-                    float alpha = (1.0 - exp(-dens * (2.30 + 1.10 * cloudCover))) * smoothstep(0.040, 0.125, up) * smoothstep(40000.0, 23000.0, tB);
-                    col = lerp(col, ccol, saturate(alpha) * 0.97);
-                    cloudT *= 1.0 - saturate(alpha) * 0.97;
-                }
-            }
-        }
-
-        // ---- high ice-crystal cirrus veil (wind-stretched wisps)
-        if (cloudCover > 0.002 && up > 0.020) {
-            float tc = 8200.0 / max(up, 0.020);
-            float2 qc = dir.xz * tc * (1.0 / 15000.0);
-            float2 qw = qc * float2(0.42, 2.35) + float2(0.8, 2.3);
-            float w1 = fbm2(qw * 1.6 + float2(3.1, 0.2), 5, 911u);
-            float w2 = fbm2(qw * 6.2 + float2(0.4, 5.2), 3, 912u);
-            float circ = smoothstep(0.54, 0.80, w1 * 0.70 + w2 * 0.30);
-            circ *= smoothstep(0.025, 0.11, up) * (1.0 - 0.55 * smoothstep(0.45, 0.95, up));
-            float aC = saturate(circ * (0.035 + 0.26 * cloudCover) * 0.30);
-            float3 sunC = sunColorTop * sunI * u.p8.yzw * 1.05;
-            float3 ccol = sunC * (0.07 + 0.26 * phaseMie(cosS, 0.55)) * 1.35
-                        + sunColorTop * sunI * SKY_SCALE * float3(0.040, 0.062, 0.10);
-            col = col * (1.0 - aC) + ccol * aC;
-            cloudT *= (1.0 - aC);
-        }
-    }
-
-    return float4(clamp(col, float3(0.0, 0.0, 0.0), float3(30000.0, 30000.0, 30000.0)), saturate(cloudT));
+    return max(rgb * sunColorTop, float3(0.0, 0.0, 0.0));
 }
 
 [shader("compute")]
@@ -253,9 +162,19 @@ float4 atmosphere(float3 dirIn, float3 sunDir, float3 sunColorTop, float sunI, f
 void sky_gen_main(uint3 id : SV_DispatchThreadID) {
     uint W = uint(u.p9.x);
     uint H = uint(u.p9.y);
-    if (id.x >= W || id.y >= H) return;
+    // The lower hemisphere is an attenuated horizon fallback. Evaluate its
+    // spectrum once per longitude, keeping a fixed elevation even near nadir.
+    uint firstLower = (H + 1u) / 2u;
+    if (id.x >= W || id.y >= H || id.y > firstLower) return;
     float2 uv = (float2(id.xy) + 0.5) / float2(float(W), float(H));
+    bool lower = id.y == firstLower;
+    if (lower) uv.y = 0.5 - 0.0015 / PI;
     float3 dir = equirectToDir(uv);
-    float4 col = atmosphere(dir, u.sunDir.xyz, u.sunColor.rgb, u.sunDir.w, u.p3.w, u.p3.z);
-    skyOut[id.xy] = col;
+    float3 col = atmosphere(dir, u.sunDir.xyz, u.sunColor.rgb, u.sunDir.w, u.p3.z);
+    if (lower) {
+        float4 horizon = float4(min(col * 0.82, 30000.0), 1.0);
+        for (uint y = firstLower; y < H; ++y) skyOut[uint2(id.x, y)] = horizon;
+    } else {
+        skyOut[id.xy] = float4(min(col, 30000.0), 1.0);
+    }
 }

@@ -9,3 +9,6 @@ shots/
 _screens/
 *.tmp
 tools/audio/out/
+
+__pycache__/
+*.py[cod]

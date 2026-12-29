@@ -18,6 +18,19 @@
 
 namespace tl::phys {
 
+ShoreFilmStep shoreFilmStep(double dt, double dryTau, double rainFlux) {
+    // Effective surface storage of one grain layer (0.25 mm water equivalent).
+    // This is a coverage fraction, separate from the flowing shallow-water depth.
+    // Exact solution for dw/dt = rain / capacity * (1 - w) - w / dryTau.
+    constexpr double filmCapacity = 0.25; // kg/m^2
+    dryTau = std::max(dryTau, 1e-3);
+    if (!(rainFlux > 0.0)) return {std::exp(-dt / dryTau), 0.0};
+    const double source = rainFlux / filmCapacity;
+    const double rate = source + 1.0 / dryTau;
+    const double change = -std::expm1(-rate * dt);
+    return {1.0 - change, change * source / rate};
+}
+
 namespace {
 constexpr double PI = 3.14159265358979323846;
 constexpr double SED_CAP = 0.20;
@@ -627,10 +640,14 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 const double vL2 = hL > params.minDepth ? vL : vBase;
                 const double vU2 = hU > params.minDepth ? vU : vBase;
                 const double vD2 = hD > params.minDepth ? vD : vBase;
-                const double lapU = (0.5 * (hc + hR) * (uR2 - uBase) - 0.5 * (hc + hL) * (uBase - uL2)
-                                   + 0.5 * (hc + hU) * (uU2 - uBase) - 0.5 * (hc + hD) * (uBase - uD2)) * invDx2;
-                const double lapV = (0.5 * (hc + hR) * (vR2 - vBase) - 0.5 * (hc + hL) * (vBase - vL2)
-                                   + 0.5 * (hc + hU) * (vU2 - vBase) - 0.5 * (hc + hD) * (vBase - vD2)) * invDx2;
+                // Same bounded face depth as the GPU near the wet/dry front.
+                auto faceDepth = [hc](double hn) {
+                    return std::min(0.5 * (hc + hn), 2.0 * std::min(hc, hn));
+                };
+                const double lapU = (faceDepth(hR) * (uR2 - uBase) - faceDepth(hL) * (uBase - uL2)
+                                   + faceDepth(hU) * (uU2 - uBase) - faceDepth(hD) * (uBase - uD2)) * invDx2;
+                const double lapV = (faceDepth(hR) * (vR2 - vBase) - faceDepth(hL) * (vBase - vL2)
+                                   + faceDepth(hU) * (vU2 - vBase) - faceDepth(hD) * (vBase - vD2)) * invDx2;
                 qxn += dt * nuT * lapU;
                 qyn += dt * nuT * lapV;
                 u = qxn / hc; v = qyn / hc;
@@ -664,6 +681,9 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
     // 5) closures: wetting/infiltration, TKE, sediment/Exner/shore state, foam (legacy branch), wading
     auto& wet = wetness; auto& comp = compaction; auto& arm = armour; auto& tk = tke; auto& str = stranded;
     const int canonical = params.canonical;
+    const auto film = shoreFilmStep(dt, params.dryTau, canonical ? params.rainFlux : 0.0);
+    // A closed-basin run with all water sinks disabled must retain thin sheets too.
+    const bool sinksEnabled = params.infiltration > 0.0 || params.drainage > 0.0 || params.evaporation > 0.0;
     const int foamPop = params.foamPopulation ? 1 : 0;
     pool_->parallelFor(NY, [&](int j0, int j1) {
         for (int j = j0; j < j1; ++j) {
@@ -694,7 +714,7 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 const bool gravel = mat[k].gravel;
 
                 if (hc <= params.minDepth && qxc == 0.0 && qyc == 0.0 && sedNew <= 1e-15 &&
-                    wetPrev <= 1e-9 && str[k] <= 1e-15 && tk[k] <= 1e-15 && compNew <= 1e-9 &&
+                    film.gain == 0.0 && wetPrev <= 1e-9 && str[k] <= 1e-15 && tk[k] <= 1e-15 && compNew <= 1e-9 &&
                     baseElev[k] > seaLevel + params.capillary + 0.01 && !params.wadeActive &&
                     (foamPop ? (g.Ft[k] + g.Fr[k] + g.Gb[k] <= 1e-16) : (g.foam[k] <= 1e-12))) {
                     h[k] = 0.0; qx[k] = 0.0; qy[k] = 0.0; wet[k] = 0.0; comp[k] = 0.0;
@@ -711,7 +731,7 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                         wetNew = std::min(1.0, wetNew + infDepth / WET_CAP);
                     }
                     // Capillary film drainage for thin backwash sheets (seconds, not minutes)
-                    if (hc > 0.0 && hc < 0.05) {
+                    if (sinksEnabled && hc > 0.0 && hc < 0.05) {
                         const double filmK = 0.70 * saturate(1.0 - hc / 0.05);
                         const double drain = hc * (1.0 - std::exp(-filmK * dt));
                         const double room = std::max(0.0, 1.0 - wetNew) * WET_CAP;
@@ -720,6 +740,12 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                         wetNew = std::min(1.0, wetNew + sink / WET_CAP);
                         if (hc < 2e-4) hc = 0.0;
                     }
+                }
+                // Remove the infiltrated fraction of momentum with the water.
+                if (hc < h[k]) {
+                    const double retained = hc / h[k];
+                    qxc *= retained;
+                    qyc *= retained;
                 }
                 if (!std::isfinite(wetNew)) wetNew = 0.0;
                 wetNew = clampd(wetNew * std::exp(-(params.drainage + params.evaporation) * dt), 0.0, 1.0);
@@ -823,7 +849,7 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                     // canonical wetness memory + capillary fringe
                     double wetFinal = wetNew;
                     if (hc > 0.0005) wetFinal = std::max(wetFinal, 0.98);
-                    wetFinal = std::max(wetFinal, wetPrev * std::exp(-dt / std::max(params.dryTau, 1e-3)));
+                    wetFinal = std::max(wetFinal, wetPrev * film.retention + film.gain);
                     const double zbNew = baseElev[k] + dzNew;
                     const double capWet = saturate(1.0 - (zbNew - sea) / std::max(params.capillary, 1e-4));
                     wetFinal = std::max(wetFinal, capWet);

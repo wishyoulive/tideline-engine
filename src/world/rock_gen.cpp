@@ -412,7 +412,7 @@ void generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uin
         auto rnd=[&](uint32_t seed, uint32_t k){ return hashF(seed, k); };
         int placed = 0;
         for(uint32_t k = 0; k < 4200 && placed < 680; k++){
-            uint32_t seed = 0x9E3779B9u * (k + 17u) + 0x51ED270Bu;
+            uint32_t seed = 0x9E3779B9u * (k + 17u) + 0x51ED270Bu + w.variation();
             float x = -78.0f + 156.0f * rnd(seed, 1u);
             float sh = w.shoreZ(x);
             float sOff = -5.0f + 31.0f * std::pow(rnd(seed, 2u), 1.25f);

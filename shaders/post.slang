@@ -82,6 +82,28 @@ float postCloudDensity(float3 p, float invS) {
 float4 post_fs_main(PostVSOut i) : SV_Target {
     float2 uv = i.uv;
     float3 hdr = hdrTex.SampleLevel(sampClamp, uv, 0.0).rgb;
+    // Recover local contrast lost to bilinear upscaling. Limit the high pass
+    // by local range and radiance so HDR sun glints cannot create dark rings.
+    if (u.p6.z < 0.5 && (u.p17.x >= 0.999 || u.p17.w > 0.0)) {
+        float2 stepUV = u.p0.zw / max(u.p17.x, 0.25);
+        float3 a = hdrTex.SampleLevel(sampClamp, uv + float2(stepUV.x, 0), 0).rgb;
+        float3 b = hdrTex.SampleLevel(sampClamp, uv - float2(stepUV.x, 0), 0).rgb;
+        float3 c = hdrTex.SampleLevel(sampClamp, uv + float2(0, stepUV.y), 0).rgb;
+        float3 d = hdrTex.SampleLevel(sampClamp, uv - float2(0, stepUV.y), 0).rgb;
+        float3 lo = min(min(a,b), min(c,d)), hi = max(max(a,b), max(c,d));
+        float3 mean = 0.25 * (a + b + c + d);
+        if (u.p17.x < 0.999) {
+            float3 limit = min(hdr * 0.32, (hi - lo) * 0.25);
+            hdr += clamp(hdr - mean, -limit, limit) * saturate(u.p17.w);
+        } else {
+            // Suppress isolated subpixel glints in native-resolution HDR.
+            // Connected highlights, the sun and resolved edges stay bright.
+            float3 bounded = clamp(hdr, lo * 0.9, hi * 1.1 + 0.012);
+            float3 filtered = lerp(bounded, min(mean, bounded * 2.0 + 0.015), 0.38);
+            float contrast = abs(dot(mean - bounded, float3(0.213,0.715,0.072)));
+            hdr = lerp(bounded, filtered, smoothstep(0.01, 0.15, contrast));
+        }
+    }
     float3 bloom = bloomTex.SampleLevel(sampClamp, uv, 0.0).rgb;
     float3 col = hdr + bloom * u.p4.y * 0.46;
 
@@ -94,7 +116,7 @@ float4 post_fs_main(PostVSOut i) : SV_Target {
         float3 cp = u.camPosTime.xyz;
         float camY = cp.y;
         if (topY > baseY + 10.0 && camY > baseY - 80.0) {
-            float3 fwd = normalize(u.camFwd.xyz);
+            float3 fwd = skyRayFromUV(uv);
             float up = fwd.y;
             float maxT = 32000.0;
             float t0 = 0.0, t1 = 0.0;
@@ -218,7 +240,11 @@ float4 post_fs_main(PostVSOut i) : SV_Target {
         }
     }
 
-    col *= u.p4.x; // exposure
+    // Mild chromatic adaptation to low-angle sunlight. Keep the warm source
+    // and its reflection while recovering cooler shadow detail on the beach.
+    float golden = 1.0 - smoothstep(0.04, 0.48, u.sunDir.y);
+    col *= lerp(float3(1.0, 1.0, 1.0), float3(0.83, 0.95, 1.23), golden);
+    col *= u.p4.x * 0.72;
 
     // ACES filmic (Narkowicz fit) - neutral, no artificial colour grading: sky, sunlight and
     // water colours come from the physical scattering/absorption models.

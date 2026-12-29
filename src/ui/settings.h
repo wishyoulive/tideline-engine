@@ -16,6 +16,7 @@ struct SettingsGui {
     int dragIndex = -1;          // slider currently being dragged (-1 none)
     int hoverRow = -1;
     bool dirty = true;
+    int requestedPreset = -1;     // client-size change, consumed by the window loop
     bool requestScreenshot = false;
     bool requestQuit = false;
     bool changed = false;

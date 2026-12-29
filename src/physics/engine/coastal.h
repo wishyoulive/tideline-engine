@@ -39,6 +39,10 @@ struct CoastalWaveForcing {
     double inflowMean = 0.0;
 };
 
+// Canonical surface film evolves as wetness * retention + gain each substep.
+struct ShoreFilmStep { double retention, gain; };
+ShoreFilmStep shoreFilmStep(double dt, double dryTau, double rainFlux);
+
 struct CoastalParams {
     double friction = 0.025;
     double infiltration = 2.0e-4;
@@ -73,6 +77,7 @@ struct CoastalParams {
     double compactRate = 0.02;
     double maxDz = 0.06;
     double dryTau = 45.0;
+    double rainFlux = 0.0; // liquid precipitation [kg/m^2/s]
     // foam population controls (passed to FluidGrid2D)
     bool foamPopulation = true;
     double foamKThick0 = 1.4;

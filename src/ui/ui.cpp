@@ -159,12 +159,23 @@ void uiFontSelfTest(FILE* out) {
 // UiCanvas
 // ---------------------------------------------------------------------------------------------------------------
 
-void UiCanvas::begin(UiImage& im) {
+static int hudScale(const UiImage& im) { return std::max(2, im.h / 450); }
+static int hudBlockHeight(int lines, int scale) { return (lines * 8 + 2 * 5 - 2) * scale; }
+
+void UiCanvas::begin(UiImage& im, bool hudTextOnly) {
+    im.dirtyRows = 0;
     img = &im;
     if (im.w <= 0 || im.h <= 0) { img = nullptr; return; }
     size_t need = (size_t)im.w * (size_t)im.h * 4u;
     if (im.pixels.size() != need) im.pixels.assign(need, 0);
-    else if (need) memset(im.pixels.data(), 0, need);
+    else {
+        // Cover the full three-line plate even when a status line just disappeared.
+        // If it overlaps the crosshair in a short window, redraw both together.
+        int scale = hudScale(im);
+        int rows = hudBlockHeight(3, scale);
+        if (hudTextOnly && rows <= im.h / 2 - 2 * scale - 1) im.dirtyRows = rows;
+        memset(im.pixels.data(), 0, im.dirtyRows ? (size_t)im.dirtyRows * im.w * 4 : need);
+    }
 }
 
 void UiCanvas::blend(int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -256,7 +267,7 @@ void drawHud(UiImage& ui, const HudInfo& hud) {
     UiCanvas cv;
     cv.img = &ui;   // draw OVER existing content (console panel) - never clears
 
-    int scale = std::max(2, ui.h / 450);
+    int scale = hudScale(ui);
     int pad = 5 * scale;
     int lineH = 8 * scale;
 
@@ -281,7 +292,7 @@ void drawHud(UiImage& ui, const HudInfo& hud) {
     int w1 = cv.textW(scale, s1), w2 = cv.textW(scale, s2), w3 = s3.empty() ? 0 : cv.textW(scale, s3);
     int lines = 2 + (s3.empty() ? 0 : 1);
     int blockW = std::max(std::max(w1, w2), w3) + 2 * pad;
-    int blockH = lines * lineH + 2 * pad - 2 * scale;
+    int blockH = hudBlockHeight(lines, scale);
     blockW = std::min(blockW, ui.w);
     blockH = std::min(blockH, ui.h);
 
@@ -299,7 +310,7 @@ void drawHud(UiImage& ui, const HudInfo& hud) {
     }
 
     // Crosshair: tiny diegetic plus at the centre while the mouse is captured (no numbers).
-    if (hud.captured) {
+    if (hud.captured && !ui.dirtyRows) {
         int cx = ui.w / 2, cy = ui.h / 2;
         int r = std::max(2, 2 * scale);
         cv.rect(cx - r - 1, cy, 2 * r + 3, 1, 0, 0, 0, 120);

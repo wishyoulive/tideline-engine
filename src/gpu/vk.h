@@ -44,7 +44,7 @@ struct Gpu {
     bool hasSurface = false;
 
     // Headless callers keep using gpu.init(false). Windowed: gpu.init(true, hwnd, gpuNameFilterOrNull).
-    bool init(bool enableSurfaceExt, void* nativeWindow = nullptr, const char* gpuFilter = nullptr);
+    bool init(bool enableSurfaceExt, void* nativeWindow = nullptr, const char* gpuFilter = nullptr, bool validate = false);
     void shutdown();   // also destroys surface (after device) when one was created
 
     // Memory
@@ -61,7 +61,7 @@ struct Gpu {
 
     VkSampler createSampler(VkFilter filter, VkSamplerAddressMode addr, VkSamplerMipmapMode mip = VK_SAMPLER_MIPMAP_MODE_NEAREST,
                             VkSamplerAddressMode addrV = VK_SAMPLER_ADDRESS_MODE_REPEAT, float maxLod = 0.0f,
-                            VkSamplerAddressMode addrW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+                            VkSamplerAddressMode addrW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, bool shadowCompare = false);
 
     // Shaders & pipelines
     VkShaderModule createShader(const uint32_t* words, uint32_t count);

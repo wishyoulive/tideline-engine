@@ -27,11 +27,13 @@ struct VSIn { [[vk::location(0)]] float2 xz : POSITION; };
 struct VSOut {
     float4 pos : SV_Position;
     [[vk::location(0)]] float3 wp : TEXCOORD0;
+    [[vk::location(1)]] float2 simSlope : TEXCOORD1;
 };
 
 // Continuous bilinear sample of the obstacle-baked swash bed (cell centres at integer texels).
 // Eliminates the 0.25 m nearest-texel stair-step in the ocean vertex drape.
-float swashBedAt(float2 p) {
+float swashBedAt(float2 p, out float2 slope, out float waterDepth) {
+    slope = 0; waterDepth = 0;
     float2 g = (p - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL - 0.5;
     if (g.x < -0.5 || g.y < -0.5 || g.x > float(SWASH_NX) - 0.5 || g.y > float(SWASH_NZ) - 0.5) return -1000.0;
     float2 fl = floor(g);
@@ -46,14 +48,28 @@ float swashBedAt(float2 p) {
     float v10 = swashElevTex.Load(int3(b, 0));
     float v01 = swashElevTex.Load(int3(c, 0));
     float v11 = swashElevTex.Load(int3(d, 0));
+    // Differentiate eta on the solver grid. A dry neighbour is a bank or
+    // obstacle, so it must not pull the surface up towards its own elevation.
+    float4 h = float4(swashTex.Load(int3(a,0)).r, swashTex.Load(int3(b,0)).r,
+                      swashTex.Load(int3(c,0)).r, swashTex.Load(int3(d,0)).r);
+    float4 weights = float4(1-t.x,t.x,1-t.x,t.x) * float4(1-t.y,1-t.y,t.y,t.y);
+    float4 wet = step(SWASH_DRY_EPS, h);
+    float4 eta = float4(v00,v10,v01,v11) + h;
     float e = lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+    waterDepth = dot(h, weights);
+    float total = dot(wet, weights);
+    if (total > 1e-5 && total < 0.99999) e = dot(eta, weights*wet) / total - waterDepth;
     if (u.p12.z > 0.5) {
-        int2 ci = clamp(int2(floor(g + 0.5)), int2(0, 0), int2(SWASH_NX - 1, SWASH_NZ - 1));
-        float4 sh = shoreTex.Load(int3(ci, 0));
-        e += sh.g;
+        float4 dz = float4(shoreTex.Load(int3(a,0)).g, shoreTex.Load(int3(b,0)).g,
+                           shoreTex.Load(int3(c,0)).g, shoreTex.Load(int3(d,0)).g);
+        e += dot(dz, weights);
+        eta += dz;
         float inFp; float4 fp = footprintSample(footprintTex, p, inFp);
         if (inFp > 0.5) e += -0.026 * fp.r + 0.007 * fp.a;
     }
+    float2 gx = (eta.yw - eta.xz) * wet.yw * wet.xz;
+    float2 gz = (eta.zw - eta.xy) * wet.zw * wet.xy;
+    slope = clamp(float2(lerp(gx.x,gx.y,t.y), lerp(gz.x,gz.y,t.x)) / SWASH_CELL, -0.5, 0.5);
     return e;
 }
 
@@ -98,19 +114,17 @@ VSOut ocean_vs_main(VSIn i) {
     float tide = u.p1.z;
     float depth = tide - bed;
     float distCam = length(p - u.camPosTime.xz);
-    float h = oceanVertexHeight(p, u.p1.x, u.p2.x, depth, distCam);
-    float3 wp = float3(p.x, tide + h, p.y);
+    float3 wp = float3(p.x, tide, p.y);
+    float weight = 0, simSurf = tide;
+    o.simSlope = 0;
     // Inside the swash simulation rect the solver owns the free surface at every depth; it is
     // forced by the same spectral wave components as the analytic far field at the seaward
     // boundary, so the two surfaces coincide seamlessly at the domain edge.
     float simRect = swashDomainWeight(p, 18.0);
     if (simRect > 0.0) {
-        float inr;
-        float4 sw = swashSample(swashTex, p, inr);
-        float simHv = max(sw.r, 0.0);
-        float swBed = swashBedAt(p);
-        if (swBed < -900.0) swBed = bed;
-        float simSurf = swBed + simHv;
+        float simHv;
+        float swBed = swashBedAt(p, o.simSlope, simHv);
+        simSurf = swBed + simHv;
         // Only drapes onto the solver surface where there is actually water; dry rock/land
         // vertices keep the flat sea surface so no tall dry vertex stretches a triangle wall
         // across adjacent wet pixels (fragments on dry cells are discarded anyway).
@@ -118,10 +132,13 @@ VSOut ocean_vs_main(VSIn i) {
         // Never drape the water mesh onto solid rock/land that rises above the sea: a wet
         // film cell on a raised rock obstacle would otherwise pull one ocean-grid vertex up
         // by metres and stretch giant triangle walls across the view.
-        float submerged = smoothstep(tide + 0.10, tide - 0.04, swBed);
+        float submerged = 1.0 - smoothstep(tide - 0.04, tide + 0.10, swBed);
         wetW *= submerged;
-        wp.y = lerp(wp.y, simSurf, simRect * wetW);
+        weight = simRect * wetW;
     }
+    if (weight < 1.0 && depth > 0.0)
+        wp.y += oceanVertexHeight(p, u.p1.x, u.p2.x, depth, distCam);
+    wp.y = lerp(wp.y, simSurf, weight);
     o.wp = wp;
     o.pos = worldToClip(wp);
     return o;
@@ -144,7 +161,9 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float dist = length(toCam);
     float3 V = toCam / max(dist, 1e-4);
     float2 uvS = i.pos.xy * u.p0.zw;
-    float pixFoot = dist * (2.0 * u.camRight.w / max(u.p0.y, 1.0)) / max(V.y, 0.07);
+    // At grazing incidence the along-crest footprint stays narrow. Use the
+    // geometric mean for isotropic detail rather than erasing entire rows.
+    float pixFoot = dist * (2.0 * u.camRight.w / max(u.p0.y, 1.0)) * rsqrt(max(abs(V.y), 0.04));
 
     // ---------------- simulation state inside the swash domain
     float inDom;
@@ -171,56 +190,59 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float2 grad = float2(0.0, 0.0);
     float crest = 0.0;
     float foamBreak = 0.0;
-    // Always evaluate the shared analytic spectral wave field: its slope/crest/breaking gate is
-    // required for the blended surface normal and breaking whitecaps both inside and outside the
-    // simulated swash band.
-    {
-        float wh = oceanWaveField(p, t, wdepth, max(pixFoot, 0.0), grad, crest, foamBreak);
-        (void)wh;
-    }
+    // Solved cells use their own slopes and foam. Evaluate the ten-band
+    // analytic field only in open water and the boundary blend.
+    if (simW < 1.0)
+        oceanWaveField(p, t, wdepth, max(pixFoot, 0.0), grad, crest, foamBreak);
 
     // ---- capillary / chop detail normal, anti-aliased by pixel footprint on the water plane
     float detailFade = 1.0 / (1.0 + dist * 0.024);
-    float noiseFade = 1.0 / (1.0 + dist * 0.065);
+    float noiseFade = 1.0 / (1.0 + dist * 0.026);
+    float2 wind = u.p12.xy;
+    float2 across = float2(wind.y, -wind.x);
+    float2 windP = float2(dot(p, across), dot(p, wind));
+    float2 drift = windP - float2(0, 0.20 * u.p1.w * t);
+    // Spatial variations in local wind bend the short wave fronts.
+    float2 waveP = windP + float2(vnoise2(drift*0.38, 553u)-0.5, vnoise2(drift*0.46, 554u)-0.5);
     float2 dg = float2(0.0, 0.0);
     {
         float L; float A; float k; float w; float2 d; float ph; float aa;
         // Skip components whose pixel footprint anti-aliasing has faded them out (far ocean).
-        L = 2.35; if (pixFoot < L * 4.5) { A = 0.042; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.55, 1.0));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 0.4; dg += A * aa * k * d * cos(ph); }
-        L = 1.37; if (pixFoot < L * 4.5) { A = 0.026; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(-0.7, 1.0));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 2.1; dg += A * aa * k * d * cos(ph); }
-        L = 0.82; if (pixFoot < L * 4.5) { A = 0.0150; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.25, 1.0));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 1.3; dg += A * aa * k * d * cos(ph); }
-        L = 0.47; if (pixFoot < L * 4.5) { A = 0.0072; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(-0.35, 1.0));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 4.0; dg += A * aa * k * d * cos(ph); }
-        L = 0.27; if (pixFoot < L * 4.5) { A = 0.0034; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.8, 0.6));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 0.9; dg += A * aa * k * d * cos(ph); }
-        L = 0.16; if (pixFoot < L * 4.5) { A = 0.0019; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(-0.62, 0.78));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 2.7; dg += A * aa * k * d * cos(ph); }
-        L = 0.095; if (pixFoot < L * 4.5) { A = 0.0011; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.34, -0.94));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 5.2; dg += A * aa * k * d * cos(ph); }
-        L = 0.055; if (pixFoot < L * 4.5) { A = 0.00065; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.92, 0.39));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 1.4; dg += A * aa * k * d * cos(ph); }
+        L = 2.35; if (pixFoot < L * 4.5) { A = 0.042; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.55, 1.0));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 0.4; dg += A * aa * k * d * cos(ph); }
+        L = 1.37; if (pixFoot < L * 4.5) { A = 0.026; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.7, 1.0));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 2.1; dg += A * aa * k * d * cos(ph); }
+        L = 0.82; if (pixFoot < L * 4.5) { A = 0.0150; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.25, 1.0));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 1.3; dg += A * aa * k * d * cos(ph); }
+        L = 0.47; if (pixFoot < L * 4.5) { A = 0.0072; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.35, 1.0));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 4.0; dg += A * aa * k * d * cos(ph); }
+        L = 0.27; if (pixFoot < L * 4.5) { A = 0.0034; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.8, 0.6));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 0.9; dg += A * aa * k * d * cos(ph); }
+        L = 0.16; if (pixFoot < L * 4.5) { A = 0.0019; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.62, 0.78));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 2.7; dg += A * aa * k * d * cos(ph); }
+        L = 0.095; if (pixFoot < L * 4.5) { A = 0.0011; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.34, -0.94));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 5.2; dg += A * aa * k * d * cos(ph); }
+        L = 0.055; if (pixFoot < L * 4.5) { A = 0.00065; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.92, 0.39));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 1.4; dg += A * aa * k * d * cos(ph); }
         // Oblique / cross-shore wind-sea components (different headings & speeds): real sea
         // surfaces have a 2D directional spread, breaking coherent shore-parallel stripe crests.
-        L = 5.8; if (pixFoot < L * 4.5) { A = 0.058; k = TAU / L; w = sqrt(GRAV * k) * 1.06; d = normalize(float2(0.88, 0.28));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 2.9; dg += A * aa * k * d * cos(ph); }
-        L = 3.4; if (pixFoot < L * 4.5) { A = 0.036; k = TAU / L; w = sqrt(GRAV * k) * 0.95; d = normalize(float2(-0.92, 0.36));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 0.7; dg += A * aa * k * d * cos(ph); }
-        L = 1.25; if (pixFoot < L * 4.5) { A = 0.012; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(0.22, -0.97));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 3.6; dg += A * aa * k * d * cos(ph); }
-        L = 0.68; if (pixFoot < L * 4.5) { A = 0.0052; k = TAU / L; w = sqrt(GRAV * k); d = normalize(float2(-0.96, -0.27));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, p) - w * t + 5.0; dg += A * aa * k * d * cos(ph); }
+        L = 5.8; if (pixFoot < L * 4.5) { A = 0.058; k = TAU / L; w = sqrt(gravAccel() * k) * 1.06; d = normalize(float2(0.88, 0.28));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 2.9; dg += A * aa * k * d * cos(ph); }
+        L = 3.4; if (pixFoot < L * 4.5) { A = 0.036; k = TAU / L; w = sqrt(gravAccel() * k) * 0.95; d = normalize(float2(-0.92, 0.36));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 0.7; dg += A * aa * k * d * cos(ph); }
+        L = 1.25; if (pixFoot < L * 4.5) { A = 0.012; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.22, -0.97));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 3.6; dg += A * aa * k * d * cos(ph); }
+        L = 0.68; if (pixFoot < L * 4.5) { A = 0.0052; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.96, -0.27));
+            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 5.0; dg += A * aa * k * d * cos(ph); }
     }
     {
         // Multi-scale non-periodic wind chop (cross directions + slow advection): breaks up the
         // coherent spectral swell into irregular facets instead of parallel stripes.
-        float2 q1 = p * float2(1.25, 1.9) + float2(0.35, -0.55) * t + float2(1.7, 3.1);
-        float2 q2 = p * float2(3.1, 4.4) + float2(-0.5, -1.1) * t + float2(4.2, 0.8);
-        float2 q3 = p * float2(0.58, 0.74) + float2(0.18, 0.29) * t + float2(7.3, 1.4);
-        float2 q4 = p * float2(6.2, 5.1) + float2(1.3, -0.8) * t + float2(2.1, 6.6);
-        float2 q5 = p * float2(11.0, 8.5) + float2(-1.7, 2.2) * t + float2(0.6, 4.9);
+        float2 q1 = windP * float2(1.25, 1.9) + float2(0.35, -0.55) * t + float2(1.7, 3.1);
+        float2 q2 = windP * float2(3.1, 4.4) + float2(-0.5, -1.1) * t + float2(4.2, 0.8);
+        float2 q3 = windP * float2(0.58, 0.74) + float2(0.18, 0.29) * t + float2(7.3, 1.4);
+        float2 q4 = windP * float2(6.2, 5.1) + float2(1.3, -0.8) * t + float2(2.1, 6.6);
+        float2 q5 = windP * float2(11.0, 8.5) + float2(-1.7, 2.2) * t + float2(0.6, 4.9);
         float aa1 = noiseAA(pixFoot, 1.4);
         float aa2 = noiseAA(pixFoot, 3.4);
         float aa3 = noiseAA(pixFoot, 0.7);
@@ -237,27 +259,15 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
              + g4 * 0.078 * aa4 + g5 * 0.042 * aa5) * noiseFade * gust * (0.55 + 0.50 * swell);
     }
 
-    // ---- surface slope: analytic swell outside the domain, simulated free surface inside.
-    // Inside the sim the free surface is eta = bed + h, so its gradient is grad(bed)+grad(h)
-    // (at rest grad(h) = -grad(bed) and the water normal goes flat, not bed-parallel).
-    float2 hg = float2(0.0, 0.0);
-    if (simW > 0.001) {
-        float2 bedGrad = heightGrad(heightTex, sampClamp, p);
-        hg = clamp(bedGrad + swashHeightGrad(swashTex, p, 0.5), -0.5, 0.5);
-        float2 velS = simH > 1e-3 ? clamp(float2(sw.g, sw.b) / simH, -3.0, 3.0) : float2(0.0, 0.0);
-        float aaW1 = noiseAA(pixFoot, 3.1);
-        float aaW2 = noiseAA(pixFoot, 7.3);
-        float2 w1 = float2(0.0, 0.0);
-        if (aaW1 > 0.02) noiseGrad2(p * 3.1 + velS * t * 1.4, 611u, w1);
-        float2 w2 = float2(0.0, 0.0);
-        if (aaW2 > 0.02) noiseGrad2(p * 7.3 - velS * t * 1.9 + float2(2.7, 1.3), 612u, w2);
-        hg += (w1 * 0.6 * aaW1 + w2 * 0.4 * aaW2) * (0.018 + 0.045 * saturate(length(velS) / 2.0)) * saturate(simH / 0.05);
-    }
+    float2 hg = i.simSlope * (1.0 - smoothstep(0.25, 3.0, pixFoot));
+    if (simW > 0.001 && pixFoot < 0.24 && simH > 0.001)
+        hg += flowRipples(p, clamp(sw.gb / simH, -3.0, 3.0), t, simH, pixFoot);
     float depthEff = lerp(wdepth, simH, simW);
     // ascending edges (portable smoothstep): 1 in shallow water, 0 in deep
     float shallowMix = 1.0 - smoothstep(0.25, 2.5, depthEff);
     // blend analytic swell slope (already shoal-scaled) with simulated free-surface slope
-    dg = dg * (1.0 + 0.35 * shallowMix) + lerp(grad, hg, simW);
+    float chop = u.p2.y * sqrt(saturate(u.p1.w / 8.0)) * smoothstep(0.015, 0.36, depthEff);
+    dg = (dg.x * across + dg.y * wind) * chop * (1.0 + 0.18 * shallowMix) + lerp(grad, hg, simW);
     float3 N = normalize(float3(-dg.x, 1.0, -dg.y));
     float3 Nflat = float3(0.0, 1.0, 0.0);
 
@@ -310,7 +320,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 sunRadFull = sunLightRadiance();
     float3 sunRad = sunRadFull;
     float ndl = saturate(dot(N, L));
-    float sh = shadowFactor(wp + float3(0.0, 0.08, 0.0), ndl, shadowTex, sampClamp) * cloudShadowTrans(wp, L);
+    float sh = shadowFactor(wp, ndl, shadowTex) * cloudShadowTrans(wp, L);
     float3 E_sky = skyIrradiance(skyTex, sampSky, L);
     float3 skyAmb = E_sky / PI;
     float sedTint = saturate(sed * 20.0);

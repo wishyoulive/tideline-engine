@@ -196,8 +196,10 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
     // ---------------- canonical wetness (single source for all render materials) ----------------
     float wet = wetSolver;
     if (h > 0.0005) wet = max(wet, 0.98);
-    // Persistent wetness memory: receding water leaves a drying film (evaporation e-folding dryTau).
-    wet = max(wet, wetPrev * exp(-dt / dryTau));
+    // Liquid rain and drying share the CPU solver's exact film update. Keep
+    // the original dry-weather calculation for deterministic regression runs.
+    float film = ub.u[7].z > 0.0 ? wetPrev * ub.u[7].y + ub.u[7].z : wetPrev * exp(-dt / dryTau);
+    wet = max(wet, film);
     float zbNew = elev + dzNew + footDep;
     float capWet = canonicalCapillaryWetness(zbNew, seaLevel, capillary);
     wet = max(wet, capWet);

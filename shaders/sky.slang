@@ -28,10 +28,6 @@ SkyVSOut sky_vs_main(uint vid : SV_VertexID) {
     return o;
 }
 
-float phaseMie(float cosT, float g) {
-    float g2 = g * g;
-    return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * cosT, 1e-4), 1.5));
-}
 float phaseHG(float cosT, float g) {
     float g2 = g * g;
     float d = max(1.0 + g2 - 2.0 * g * cosT, 1e-4);
@@ -43,18 +39,19 @@ float3 cloudCoord(float3 pos, float scale) {
     return float3(pos.x, pos.y * 2.5, pos.z) * invScale - float3(u.p15.z, 0.0, u.p15.w) * u.p1.x * invScale;
 }
 
-// Cheap coarse cloud density: single 3D shape tap (used by the light/shadow march).
-float cloudCore(float3 pos, float hNorm, float coverEff, float weather, float scale, out float baseField) {
-    float3 q = cloudCoord(pos, scale);
+// The main ray shares its weather and silhouette with cloud_shadow.slang. Light
+// steps span many detail voxels, so use the two filtered shape taps alone there.
+float cloudCore(float3 pos, float3 q, float hNorm, float thresh, bool fine) {
     float4 s3 = cloudShapeTex.SampleLevel(sampNoise, q, 0.0);
     float4 s4 = cloudShapeTex.SampleLevel(sampNoise, q * 2.35 + float3(0.13, 0.57, 0.29), 0.0);
     float base = s3.r * 0.50 + s3.g * 0.24 + s3.b * 0.15 + s4.g * 0.11;
-    // sub-voxel procedural perturbation breaks the 64^3 voxel silhouette into ragged wisps
-    base += (vnoise3(pos * 0.0068 + float3(0.0, 0.7, 0.3), 977u) - 0.5) * 0.085;
-    base += (vnoise3(pos * 0.019 + float3(4.1, 1.3, 2.7), 978u) - 0.5) * 0.028;
-    baseField = base;
-    // coverage forms large cloud banks via the weather map; strong columns rise into towers
-    float thresh = 0.690 - 0.24 * coverEff + (weather - 0.5) * 0.28;
+    if (fine) {
+        // Both value noises lie in [0,1]. Skip their 16 hashes when even
+        // the maximum perturbation cannot bring this sample above threshold.
+        if (base + 0.5 * (0.085 + 0.028) <= thresh) return 0.0;
+        base += (vnoise3(pos * 0.0068 + float3(0.0, 0.7, 0.3), 977u) - 0.5) * 0.085;
+        base += (vnoise3(pos * 0.019 + float3(4.1, 1.3, 2.7), 978u) - 0.5) * 0.028;
+    }
     float core = smoothstep(thresh, thresh + 0.070, base);
     float rel = max(base - thresh, 0.0);
     // vertical shape: soft flat condensation base + dome tops varying with column strength
@@ -63,12 +60,12 @@ float cloudCore(float3 pos, float hNorm, float coverEff, float weather, float sc
     return core * prof;
 }
 
-// Full density with high-frequency erosion detail (2 taps max, early out on empty space).
-float cloudDensity(float3 pos, float hNorm, float coverEff, float weather, float scale) {
-    float baseField;
-    float core = cloudCore(pos, hNorm, coverEff, weather, scale, baseField);
+// Erode the visible volume only where the shape is occupied.
+float cloudDensity(float3 pos, float hNorm, float thresh, float scale) {
+    float3 q = cloudCoord(pos, scale);
+    float core = cloudCore(pos, q, hNorm, thresh, true);
     if (core <= 0.004) return 0.0;
-    float3 qd = cloudCoord(pos, scale) * 1.75 + float3(0.17, 0.31, 0.53);
+    float3 qd = q * 1.75 + float3(0.17, 0.31, 0.53);
     float det = cloudShapeTex.SampleLevel(sampNoise, qd, 0.0).a;
     float det2 = cloudShapeTex.SampleLevel(sampNoise, qd * 3.1 + float3(0.61, 0.23, 0.47), 0.0).a;
     float det3 = cloudShapeTex.SampleLevel(sampNoise, qd * 6.7 + float3(0.37, 0.83, 0.19), 0.0).a;
@@ -121,6 +118,8 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 sunRad, float3 skyZen
     float coverEff = saturate(cover * (0.72 + 0.62 * weather) + 0.030 * (weather - 0.5));
     if (coverEff < 0.004) return float4(0.0, 0.0, 0.0, 0.0);
 
+    float thresh = 0.690 - 0.24 * coverEff + (weather - 0.5) * 0.28;
+    float invHeight = 1.0 / (topY - baseY);
     float scale = max(u.p13.z, 0.05);
     float sigma = max(u.p16.x, 0.0005);
     float phaseG = clamp(u.p16.y, 0.0, 0.95);
@@ -142,17 +141,17 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 sunRad, float3 skyZen
 
     for (int i = 0; i < steps; i++) {
         float3 pos = camPos + dir * t;
-        float hNorm = saturate((pos.y - baseY) / (topY - baseY));
-        float dens = cloudDensity(pos, hNorm, coverEff, weather, scale);
+        float hNorm = saturate((pos.y - baseY) * invHeight);
+        float dens = cloudDensity(pos, hNorm, thresh, scale);
         if (dens > 0.002) {
-            // Self-shadow light march toward the sun (coarse shape only -> 1 tap/step).
+            // Once the sun ray leaves the slab it cannot intersect more cloud.
             float lightTau = 0.0;
             for (int j = 0; j < shadowSteps; j++) {
                 float ldist = lstep * (float(j) + 0.55);
                 float3 lp = pos + sd * ldist;
-                float lh = saturate((lp.y - baseY) / (topY - baseY));
-                float lb;
-                float ld = cloudCore(lp, lh, coverEff, weather, scale, lb);
+                float lh = (lp.y - baseY) * invHeight;
+                if (lh <= 0.0 || lh >= 1.0) break;
+                float ld = cloudCore(lp, cloudCoord(lp, scale), lh, thresh, false);
                 lightTau += ld * lstep * sigma * 0.95;
             }
             float transL = exp(-lightTau);
@@ -176,6 +175,39 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 sunRad, float3 skyZen
     return float4(accum * visFade, alpha);
 }
 
+// A jagged, world-anchored discharge projected onto a vertical plane through
+// the ground strike. The mirrored camera sees the same channel and cloud glow.
+float channelNoise(float t, uint seed) {
+    return lerp(hash11(t, seed), hash11(t + 1.0, seed), frac(t)) - 0.5;
+}
+float3 lightningRadiance(float3 dir, float cloudT) {
+    float2 delta = u.p9.xy - u.camPosTime.xz;
+    float range = max(length(delta), 1.0);
+    float2 front = delta / range;
+    float facing = dot(dir.xz, front);
+    if (facing <= 0.01) return 0;
+    float rayLen = range / facing;
+    float base = max(u.p15.x - u.p1.z, 1.0);
+    float h = (u.camPosTime.y + dir.y * rayLen - u.p1.z) / base;
+    float x = dot(dir.xz, float2(-front.y, front.x)) * rayLen / base;
+    float glow = exp(-5.5 * (x * x + (h - 1.0) * (h - 1.0))) * (0.5 + 2.8 * (1.0 - cloudT));
+    float line = 0.0;
+    if (h >= 0.0 && h <= 1.16 && abs(x) < 0.5) {
+        uint seed = asuint(u.p9.y);
+        float bend = 0.135 * channelNoise(h * 6.0, seed)
+                   + 0.046 * channelNoise(h * 23.0, seed + 1u)
+                   + 0.014 * channelNoise(h * 92.0, seed + 2u);
+        float dx = x - bend * smoothstep(0.0, 0.1, h);
+        float pixel = max(0.0006, rayLen * u.p0.w * u.camRight.w / base);
+        float fork = saturate((0.63 - h) * 3.0);
+        float branch = dx + fork * (0.22 + 0.07 * channelNoise(h * 37.0, seed + 3u));
+        line = 9.0 * exp(-abs(dx) / pixel) + 1.1 * exp(-abs(dx) * 96.0);
+        line += 2.5 * exp(-abs(branch) / pixel) * (1.0 - fork) * step(h, 0.63);
+        line *= 1.0 - smoothstep(0.92, 1.16, h);
+    }
+    return float3(0.70, 0.81, 1.0) * u.sunColor.w * (glow + line);
+}
+
 [shader("fragment")]
 float4 sky_fs_main(SkyVSOut i) : SV_Target {
     float3 dir = skyRayFromUV(i.uv);
@@ -194,29 +226,28 @@ float4 sky_fs_main(SkyVSOut i) : SV_Target {
     float cosS = dot(dir, sd);
     float cloudT = 1.0;
 
-    if (cloudCover > 0.002) {
-        float3 skyZen = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
-        // hemisphere ambient: zenith + anti-solar horizon bounce, gives cool cloud shadows
-            float3 skyAmbient = (skyZen * 2.6 + sampleSky(skyTex, sampSky, normalize(float3(-sd.x, 0.22, -sd.z))) * 0.95) * u.p16.w;
-        float3 sunCloud = sunRad * 1.05;
-
-        // ---- high ice-crystal cirrus veil (stretched noise ~8 km, subtle alpha)
-        {
-            float2 qc = dir.xz * (8200.0 / max(up, 0.02)) * (1.0 / 15000.0);
-            float2 uvc = qc * float2(0.42, 2.35) * 2.10 + float2(0.8, 2.3) + float2(0.010, 0.004) * time;
+    if (cloudCover > 0.002 && (up > 0.008 || u.camPosTime.y >= u.p15.x)) {
+        // High ice crystals drift with the wind in world space. At low
+        // elevations the veil fades out before the horizon.
+        if (up > 0.018) {
+            float2 qc = (u.camPosTime.xz + dir.xz * (8200.0 / up) - u.p15.zw * time) / 15000.0;
+            float2 uvc = qc * float2(0.42, 2.35) * 2.10 + float2(0.8, 2.3);
             float w1 = cloudNoiseTex.SampleLevel(sampClamp, frac(uvc), 0.0).g;
             float w2 = cloudNoiseTex.SampleLevel(sampClamp, frac(uvc * 3.3 + float2(0.2, 1.1)), 0.0).a;
             float circ = smoothstep(0.46, 0.74, w1 * 0.70 + w2 * 0.30);
             circ *= smoothstep(0.018, 0.11, up) * (1.0 - 0.55 * smoothstep(0.45, 0.95, up));
             float aC = saturate(circ * (0.020 + 0.16 * cloudCover) * 0.20);
-            float3 cC = sunCloud * (0.075 + 0.26 * phaseMie(cosS, 0.55)) * 1.25
+            float3 cC = sunRad * 1.05 * (0.075 + 0.26 * phaseHG(cosS, 0.55)) * 1.25
                       + sunRad * float3(0.040, 0.062, 0.100) * 0.80;
             col = lerp(col, cC, aC);
             cloudT *= (1.0 - aC);
         }
 
         // ---- true 3D volumetric cumulus / stratocumulus slab (raymarched)
-        if (up > 0.008) {
+        {
+            float3 skyZen = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
+            // Hemisphere ambient: zenith + anti-solar horizon bounce.
+            float3 skyAmbient = (skyZen * 2.6 + sampleSky(skyTex, sampSky, normalize(float3(-sd.x, 0.22, -sd.z))) * 0.95) * u.p16.w;
             int steps = max(8, int(u.p13.y + 0.5) * 2);
             int ssteps = max(1, int(u.p13.w + 0.5));
             // reflection pass marches the same cloud layer (coherent sky mirror) at 2/3 budget
@@ -225,34 +256,51 @@ float4 sky_fs_main(SkyVSOut i) : SV_Target {
             float jitter = 0.5;
             float cloudTv;
             float4 cl = marchVolumetricClouds(dir, sd, sunRad, skyAmbient, cloudCover, time, jitter, steps, ssteps, cloudTv);
-            col = col * (1.0 - cl.a) + cl.rgb;
-            cloudT *= (1.0 - cl.a);
+            col = col * cloudTv + cl.rgb;
+            cloudT *= cloudTv;
         }
+    }
+
+    // Optical depth of the unresolved stratus between precipitation and
+    // cloud base. The same extinction applies to the direct solar disc and
+    // mirrored sky. A clear deck still allows a passing sun shower.
+    float overcast = saturate(u.p18.z) * smoothstep(0.32, 0.95, cloudCover);
+    if (overcast > 0.0) {
+        float tr = exp(-overcast * (1.8 + 1.3 * saturate(up)));
+        float3 diffuse = sampleSky(skyTex, sampSky, float3(0,1,0));
+        float zenith = dot(diffuse, float3(0.213,0.715,0.072));
+        float grey = dot(col, float3(0.213,0.715,0.072));
+        float3 deck = float3(0.82,0.90,1.0) * (zenith * 0.78 + min(grey, zenith * 1.5) * 0.45);
+        col = lerp(deck, col, tr);
+        cloudT *= tr;
     }
 
     // Physical solar disc: angular radius 0.2665 deg, limb darkening, transmitted sunlight
     // (atmospheric extinction has already reddened sunRad); clouds occlude it via cloudT.
     const float SUN_R = 0.00465047;
-    float cosA = dot(dir, sd);
-    float ang = acos(clamp(cosA, -1.0, 1.0));
-    float r = ang / SUN_R;
+    // Chord length is well-conditioned near alignment and agrees with the
+    // angular radius to better than 1 ppm at the solar limb.
+    float cosA = cosS;
+    float ang = length(dir - sd);
+    float halfPixel = u.camRight.w * u.p0.w;
     float disc = 0.0;
-    if (r < 1.0) {
-        float mu = sqrt(max(1.0 - r * r, 0.0));
-        disc = 0.30 + 0.70 * pow(max(mu, 0.0), 0.60);
+    if (ang < SUN_R + halfPixel) {
+        float r = ang / SUN_R;
+        float mu = sqrt(saturate(1.0 - r * r));
+        float coverage = 1.0 - smoothstep(SUN_R - halfPixel, SUN_R + halfPixel, ang);
+        disc = (0.30 + 0.70 * pow(mu, 0.60)) * coverage;
     }
-    // Reflection pass captures the sky/environment only; the direct sun is NOT mirrored as a
-    // raw HDR disc (its reflection is synthesized by roughness-aware specular glitter in water).
+    // Water synthesizes the direct reflection via roughness-aware glitter.
+    // Keep the aureole narrow: the atmosphere LUT already contains the broad Mie lobe.
     if (u.camFwd.w < 0.5) {
-        col += sunRad * (disc * 6.0 * cloudT);
-        // Physical aureole: tight limb halo + reduced forward-scatter Mie veil; no blown sheet.
-        float tight = pow(saturate(cosA), 4200.0) * 1.10 + pow(saturate(cosA), 620.0) * 0.22;
-        float wide = pow(saturate(cosA), 110.0) * 0.040 + pow(saturate(cosA), 22.0) * 0.010 + pow(saturate(cosA), 6.0) * 0.0025;
-        col += sunRad * tight * cloudT;
-        col += sunRad * float3(1.0, 0.82, 0.60) * wide * cloudT;
+        col += sunRad * (disc * 7.0 * cloudT);
+        float tight = exp(-ang * ang * 4800.0) * 0.32;
+        float wide = exp(-ang * ang * 180.0) * 0.042;
+        col += sunRad * (tight + float3(1.0, 0.88, 0.72) * wide) * cloudT;
     } else {
         float haloR = pow(saturate(cosA), 36.0) * 0.008 + pow(saturate(cosA), 8.0) * 0.003;
         col += sunRad * haloR * cloudT * 0.35;
     }
+    if (u.sunColor.w > 0.0) col += lightningRadiance(dir, cloudT);
     return float4(col, 1.0);
 }

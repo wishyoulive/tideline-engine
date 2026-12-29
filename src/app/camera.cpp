@@ -24,7 +24,7 @@ void CameraCtl::resetFromParams(Params& P){
     vel = V3{0,0,0};
 }
 
-void CameraCtl::update(const InputState& in, float dt, const World& world, CameraState& cam, Params& P){
+void CameraCtl::update(const InputState& in, float dt, const World& world, CameraState& cam, Params& P, float walkingFactor){
     if(dt < 0.0f) dt = 0.0f;
     if(dt > 0.25f) dt = 0.25f;
 
@@ -90,7 +90,7 @@ void CameraCtl::update(const InputState& in, float dt, const World& world, Camer
     } else {
         V3 wish = fwdH * mz + rightH * mx;
         if(length(wish) > 1e-4f) wish = normalize(wish);
-        const float spd = run ? runSpeed : walkSpeed;
+        const float spd = (run ? runSpeed : walkSpeed) * walkingFactor;
         const V3 target = wish * spd;
         const float k = 1.0f - std::exp(-14.0f * dt);
         V3 vh{ vel.x, 0.0f, vel.z };

@@ -26,6 +26,8 @@ struct FootstepContact {
 // Spatial acoustics: game thread supplies the real scene (terrain heightfield, rock
 // obstacles, water plane, shoreline surf emitters, listener pose) a few times per second.
 // The engine ray-traces early reflections / occlusion / late reverb from this geometry.
+class AcousticRockMesh;
+// Optional analytic primitives for synthetic scenes and legacy callers.
 struct AcousticObstacle {
     float x = 0, y = 0, z = 0;       // ellipsoid centre (world)
     float rx = 1, ry = 1, rz = 1;    // ellipsoid radii (world)
@@ -33,6 +35,7 @@ struct AcousticObstacle {
 struct SurfSource {
     float x = 0, y = 0, z = 0;       // world position (shoreline emitter)
     float strength = 1.0f;           // relative source amplitude
+    float activity = -1.0f;          // local swash activity 0..1, negative if unavailable
 };
 struct AcousticScene {
     void* heightUser = nullptr;
@@ -43,7 +46,7 @@ struct AcousticScene {
     SurfSource surfSources[6];
     float seaLevel = 0.0f;
     float airTempC = 20.0f;
-    float humidity = 0.60f;
+    float humidity = 60.0f; // relative humidity in percent, as used by ISO 9613-1
     // Optional surface material classification: 0=sand, 1=wet sand, 2=rock, 3=grass, 4=water.
     // When null the propagator infers rock/wet-sand/sand from terrain slope and sea level.
     uint8_t (*surfaceKindAt)(void* user, float x, float z) = nullptr;
@@ -53,6 +56,7 @@ struct AcousticScene {
     float waveRmsHeight = 0.0f;
     float windSpeed = 0.0f;
     float foam = 0.15f;
+    const AcousticRockMesh* rockMesh = nullptr; // borrowed during synchronous propagation only
 };
 
 // Legacy convenience labels retained for offline tests; mapped to physical FootstepContact
@@ -103,12 +107,13 @@ public:
     // Game thread: publish latest physical snapshot (lock-free, safe before start).
     void updateParams(const AudioParams& p) noexcept;
 
-    // Game thread: enqueue a footstep event (SPSC ring, drops if full).
     // Recompute spatial acoustics for the current listener/scene (call from game thread
     // ~4 Hz or when the camera moves; ray tracing runs synchronously on this thread).
     void updateAcousticScene(const AcousticScene& scene, const float listenerPos[3], float yawRad) noexcept;
 
+    // Game thread: enqueue a one-shot sound (SPSC ring, drops if full).
     void triggerFootstep(const FootstepContact& contact, float strength = 1.0f) noexcept;
+    void triggerThunder(float delaySeconds, float strength, float pan) noexcept;
     void triggerFootstep(FootstepSurface surface, float strength = 1.0f, float pan = 0.0f) noexcept;
 
     // Deterministic offline render into interleaved stereo float (L,R pairs).
