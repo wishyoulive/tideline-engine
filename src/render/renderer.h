@@ -2,6 +2,7 @@
 #include "gpu/vk.h"
 #include "render/target_budget.h"
 #include "render/radiometry.h"
+#include "render/grip_mesh.h"
 #include "render/shadow_clipmaps.h"
 #include "audio/rock_mesh.h"
 #include "world/world.h"
@@ -41,6 +42,7 @@ struct CameraState {
 
 struct UiImage;
 struct Checkpoint;
+namespace phys { struct Player; }
 
 class Renderer {
 public:
@@ -80,6 +82,9 @@ public:
     void stepFoliage(double time, float dt);
     void prepareDetail(const CameraState& cam);
     std::vector<phys::fol::DetachedPart>& harvestedParts(){ return foliage.detached; }
+    bool carry(phys::fol::DetachedPart&,const CameraState&,V3 velocity,const phys::Player&,double dt);
+    void clearGrip();
+    const phys::GripPose& gripPose() const { return grip.pose; }
     int harvestNear(float x, float z, float vx, float vz); // E key harvest/detach foliage organ
     // Player interaction state (walk mode): feet world position, velocity, and a 0..1
     // footstep impulse (non-zero on the frame a foot lands). Feeds the particle emission
@@ -185,6 +190,12 @@ private:
     std::vector<uint32_t> shelterIndices;
     bool shelterUpload=false;
     Buf shelterVB,shelterIB;
+    phys::Grip grip;
+    GripMesh handMesh;
+    Buf handVB,handIB;
+    bool handUpload=false;
+    void stageHands(double wetness);
+    void restoreGrip(const CameraState&,const phys::Player&);
     Buf poreUbo;
     std::vector<PoreSite> pores;
     double poreTime=0;
@@ -194,8 +205,8 @@ private:
     phys::GasBoundary poreBoundary(size_t,int&,const phys::Hydrology::Forcing&);
     void transferPoreLiquid(int i,const phys::GasFlux&,double);
     void stageShelters(Checkpoint&,double);
-    void uploadShelters();
-    void drawShelters(VkCommandBuffer,bool depthOnly);
+    void uploadActors();
+    void drawActors(VkCommandBuffer,bool depthOnly);
 
     Buf clastVB;
     std::vector<phys::RoundBody> clasts;
@@ -329,7 +340,7 @@ private:
     VkFramebuffer fbShadow = VK_NULL_HANDLE, fbRefl = VK_NULL_HANDLE, fbMain = VK_NULL_HANDLE, fbLdr = VK_NULL_HANDLE;
 
     // pipelines
-    VkPipeline pipeWeave=VK_NULL_HANDLE;
+    VkPipeline pipeWeave=VK_NULL_HANDLE,pipeGrip=VK_NULL_HANDLE;
     VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE, pipeTerrainDepth = VK_NULL_HANDLE,
                pipeOcean = VK_NULL_HANDLE, pipeOceanCover = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,

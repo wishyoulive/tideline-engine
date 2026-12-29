@@ -54,6 +54,7 @@ CASES = {
     "drainage": ["tests/drainage.cpp", "src/world/drainage.cpp", "src/physics/engine/planet.cpp"],
     "river_chart": ["tests/river_chart.cpp", *WORLD],
     "grip": ["tests/grip.cpp"],
+    "grip_mesh": ["tests/grip_mesh.cpp"],
     "surf": ["tests/surf_sound.cpp", *AUDIO],
     "audio_plumes": ["tests/audio_plumes.cpp", *AUDIO],
     "ecology": ["tests/ecology.cpp", *PLANTS],

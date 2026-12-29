@@ -144,10 +144,12 @@ bool Renderer::restoreSession(Checkpoint& s) {
         catchment.refresh(Params::I().get("ocean.tide",0),Params::I().get("ocean.salinity",35));
         catchmentDirty=true;
     }
+    clearGrip();
     if(!foliageReady){ stageShelters(s,0); return true; }
     if(!s.canopy.empty()){
         // Geometry, cuts and living organs were restored together. Applying
         // the legacy construction log here would plant each sapling twice.
+        restoreGrip({s.eye,s.yaw,s.pitch,s.fov},s.player);
         stageShelters(s,0);
         rebuildFoliageMesh();
         uploadFoliageBuffers();
@@ -194,6 +196,7 @@ bool Renderer::restoreSession(Checkpoint& s) {
         }
         foliage.detached.push_back(b);
     }
+    restoreGrip({s.eye,s.yaw,s.pitch,s.fov},s.player);
     updateFieldwork(s,0);
     foliage.updateSnapshot();
     if(foliage.plants.size()!=plantCount || !s.work.camps.empty() || !s.work.planted.empty()){

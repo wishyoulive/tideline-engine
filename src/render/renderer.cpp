@@ -401,7 +401,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     createDescriptorSets();
     fprintf(stderr,"[dbg] createPipelines...\n"); fflush(stderr);
     createPipelines();
-    if(!pipePost || !pipePostScene || !pipeResolve){
+    if(!pipePost || !pipePostScene || !pipeResolve || !pipeGrip){
         fprintf(stderr,"[vk] Failed to create display pipelines\n");
         return false;
     }
@@ -455,7 +455,7 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeWeave,pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
@@ -465,7 +465,7 @@ void Renderer::shutdown(){
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
     for(auto s:{sampClamp,sampSky,sampNoise,sampShadow}) if(s) vkDestroySampler(gpu->device,s,nullptr);
     for(auto& u:uboShadow) gpu->destroyBuffer(u);
-    for(auto* b:{&poreUbo,&shelterVB,&shelterIB,&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&impulseBuf,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
+    for(auto* b:{&poreUbo,&handVB,&handIB,&shelterVB,&shelterIB,&terrainVB,&terrainIB,&oceanVB,&oceanIB,&rockVB,&rockIB,&foliageVB,&foliageIB,&foliageNodeBuf,&foliagePlantBuf,&particlesBuf,&uboMain,&uboReflect,&uboPost,&uboSky,&uboBloomPre,&uboBloomH,&uboBloomV,&uboSim,&uboSwash,&impulseBuf,&uboShore,&uboFoam,&waveUbo,&worldDataBuf})
         gpu->destroyBuffer(*b);
     destroyImages();
     gpu = nullptr;
@@ -1641,6 +1641,7 @@ void Renderer::createPipelines(){
     VkShaderModule sOceanVS = mod(SPV_ocean_vs, SPV_ocean_vs_size), sOceanFS = mod(SPV_ocean_fs, SPV_ocean_fs_size);
     VkShaderModule sCoverFS = mod(SPV_ocean_cover_fs, SPV_ocean_cover_fs_size);
     VkShaderModule sRockVS = mod(SPV_rock_vs, SPV_rock_vs_size), sRockFS = mod(SPV_rock_fs, SPV_rock_fs_size);
+    VkShaderModule sGripFS=mod(SPV_grip_fs,SPV_grip_fs_size);
     VkShaderModule sWeaveFS=mod(SPV_weave_fs,SPV_weave_fs_size);
     VkShaderModule sDepthVS = mod(SPV_depth_vs, SPV_depth_vs_size), sDepthFS = mod(SPV_depth_fs, SPV_depth_fs_size);
     VkShaderModule sPartSim = mod(SPV_particles_sim, SPV_particles_sim_size);
@@ -1676,6 +1677,8 @@ void Renderer::createPipelines(){
     pipeSky = g.makeGraphics(mainRP, scenePipeLayout, sSkyVS, "sky_vs_main", sSkyFS, "sky_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, 1, true);
     pipeTerrain = g.makeGraphics(mainRP, scenePipeLayout, sTerrVS, "terrain_vs_main", sTerrFS, "terrain_fs_main", b2, a2,
+                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
+    pipeGrip = g.makeGraphics(mainRP, scenePipeLayout, sRockVS, "rock_vs_main", sGripFS, "grip_fs_main", b3, a3,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
     pipeWeave = g.makeGraphics(mainRP, scenePipeLayout, sRockVS, "rock_vs_main", sWeaveFS, "weave_fs_main", b3, a3,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
@@ -1714,7 +1717,7 @@ void Renderer::createPipelines(){
                                           VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 0, true);
     }
 
-    for(auto m:{sWeaveFS,sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sPostScene,sResolve,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
+    for(auto m:{sGripFS,sWeaveFS,sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sPostScene,sResolve,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
         if(m) vkDestroyShaderModule(g.device, m, nullptr);
 }
 
@@ -2173,7 +2176,7 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
                 | (p.get("shadow.strength",1)>0 && lightDir.y>0 ? 4:0);
     bool refresh=shadowDirty || casters!=shadowCasters;
     shadowCasters=casters;
-    float hz=((casters&3)!=0 || !shelterIndices.empty()) ? p.getf("shadow.rate",12):0;
+    float hz=((casters&3)!=0 || !shelterIndices.empty() || !handMesh.indices.empty()) ? p.getf("shadow.rate",12):0;
     shadowDirty=shadows.update(time,hz,refresh) && (refresh || (casters&4));
     if(shadowDirty){
         d = frame;
@@ -2716,7 +2719,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             vkCmdBindIndexBuffer(cmd,rockIB.handle,0,VK_INDEX_TYPE_UINT32);
             drawVisible(rockBatches,2+k);
             drawClasts(cmd);
-            drawShelters(cmd,true);
+            drawActors(cmd,true);
             if(shadowCasters&1) drawFoliagePass(cmd,2+k,pipeFoliageDepth,dsetShadow[k]);
         }
         vkCmdEndRenderPass(cmd);
@@ -2747,7 +2750,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
             drawVisible(rockBatches,1);
             drawClasts(cmd);
-            drawShelters(cmd,false);
+            drawActors(cmd,false);
             if(params.get("foliage.enabled",1)>0.5) drawFoliagePass(cmd,1,pipeFoliage,dsetReflect);
             // Particles (spray/sand) are omitted from the half-res planar reflection pass: they
             // are sub-pixel at reflection resolution and cost 960k vertex invocations per frame;
@@ -2794,7 +2797,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
             drawVisible(rockBatches);
             drawClasts(cmd);
-            drawShelters(cmd,false);
+            drawActors(cmd,false);
             // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
             if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, 0, pipeFoliage, dsetMain);
             if(!mineralView) drawWater(false);
@@ -2823,7 +2826,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
     consumeProbes();
     prepareDetail(cam);
-    uploadShelters();
+    uploadActors();
     publishPores();
     advanceAtmosphere(advanceParticles ? dt : 0);
     stepFoliage(time, dt);
@@ -3930,7 +3933,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     consumeCoastTiles();
     consumeProbes();
     prepareDetail(cam);
-    uploadShelters();
+    uploadActors();
     publishPores();
     advanceAtmosphere(advanceParticles ? dt : 0);
     stepFoliage(time, dt);

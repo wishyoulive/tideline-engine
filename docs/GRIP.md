@@ -5,12 +5,32 @@ detached organ** used by the inventory, eating and loose-body solver.
 It stores no pointer to the part. Growing the inventory vector does not
 invalidate the hand rig.
 
+## Try it in the game
+
+In Sandbox, press **F** to enter walk mode. Survival starts on foot.
+Press **E** near a ripe plant or find a fallen part. Approach it and wait
+for the **G lift** prompt. Fast-moving items and items behind rocks are
+out of reach. Switching to free flight releases the held item.
+
+| Key | Action |
+| --- | --- |
+| **G** | Lift a nearby loose part or drop the held part. |
+| **T** | Throw the held part in the direction of the camera. |
+| **U** | Stow the held part or retrieve the last stowed part. |
+| **X** | Eat a mouthful if the held part has an edible portion. |
+
+Use **F1** and toggle **Hands while carrying**, or enter
+`set render.hands 0` in the **~** console. Enter `set render.hands 1`
+to restore the mesh. Hiding hands leaves grip loads, slip and item
+controls active. Turning off foliage also hides the hands.
+
 ## Integration
 
-Keep a `tl::phys::Grip` alongside the walk controller. Compute the desired
-carried centre with the usual reach and rock tests. A two-handed grip
-benefits from a centred target. For a seed head, leave room below the
-target for the hand gripping the lower stalk.
+`Renderer::carry` in `src/render/carry.cpp` computes the target from
+the camera basis, field of view and item type. It checks terrain and
+rocks at both the target and the moving centre. A two-handed grip uses
+a centred target. A seed head needs room below the target for the hand
+gripping the lower stalk.
 
 ```cpp
 if (held) {
@@ -32,22 +52,33 @@ eating. An overload can also release the same item. In that case the rig
 returns false and supplies the departing velocity, so calling the manual
 release helper again would overwrite the slip momentum.
 
-### Drawing the pose
+## Drawing the pose
 
-`rig.pose.count` is zero when the hands are hidden. The right hand is first.
+`rig.pose.count` is zero when the grip is inactive. The right hand is first.
 Each `GripHand` provides world-space elbow, cuff, wrist and palm locations.
-Use the elbow and cuff radii for a tapered sleeve and end its hem at the
-cuff. The exposed wrist joins the palm. `normal` points into the object,
-`across` toward the index finger and `forward` along the fingers. The palm
-can span the four knuckles and the wrist with a rounded thickness of about
-30 mm. Connect the thumb base to the thumb side of the palm.
+`normal` points into the object, `across` toward the index finger and
+`forward` along the fingers.
 
-Each finger has four joint centres and four pad radii in metres. Draw
-three tapered links with rounded joints. The thumb uses a metacarpal
+Each finger has four joint centres and four pad radii in metres.
+The thumb uses a metacarpal
 and two phalanges. The other four digits have three phalanges each.
 Thumb, index, middle, ring and little finger appear in that order.
 `touching`, `contact`, `contactNormal` and `normalN` expose the active contact
 and estimated normal load for each digit.
+
+`tl::GripMesh::build(pose, wetness)` in `src/render/grip_mesh.h` turns
+these joints into indexed triangles. It sweeps rounded cross sections
+along the forearm, rolled cuff, wrist, palm and fingers. The wrist
+spreads its bend over several sections to keep the inner surface from
+folding over. The thumb base blends into the palm, and each nail follows
+its distal bone. A cleared pose empties both streams.
+
+The renderer uploads the mesh in world space for the main view,
+reflections and shadow depth pass. The 48-byte vertex contains position,
+normal, local UV with wetness, and material ID with tone and contact
+response. `shaders/grip.slang` shades skin, nails, sleeve and cuff.
+Water darkens the fabric and smooths skin highlights. Pressure lightens
+the pads, and fine texture fades as its spacing falls below a pixel.
 
 ## Mechanics and limits
 
@@ -57,7 +88,9 @@ and estimated normal load for each digit.
 * A closed pose is solved in each digit's flexion plane. Links stop at
   tangents to the object expanded by their pad radius. Distal joints
   continue to curl where possible. Easing the angles over 220 ms keeps
-  every bone length fixed. A minimum-jerk lift follows, with a longer
+  every bone length fixed. The object rotates from its fallen orientation
+  into the grasp while the hands stay aligned with the intended grip.
+  A minimum-jerk lift follows, with a longer
   duration for distant objects.
 * A critically damped spring gives carried mass a small inertial lag.
   The load combines gravity, filtered player acceleration and the wrist
@@ -82,10 +115,17 @@ history. A paused frame cannot release a held object.
 ```sh
 c++ -std=c++20 -O2 -Isrc tests/grip.cpp -o /tmp/tideline-grip
 /tmp/tideline-grip
+c++ -std=c++20 -O2 -Isrc tests/grip_mesh.cpp -o /tmp/tideline-grip-mesh
+/tmp/tideline-grip-mesh
 ```
 
-The test sweeps all four organ types at two sizes, verifies pad clearance,
+`tests/grip.cpp` sweeps all four organ types at two sizes, verifies pad clearance,
 continuous closure and bone lengths, and checks inventory reallocation,
 eating, stowing, aim changes, pauses and sector transitions. It compares
 wet and dry carry at 20, 60, 120 and 240 Hz and checks excess-force work
 against the outgoing kinetic energy of an overloaded grip.
+
+`tests/grip_mesh.cpp` picks up inverted parts at three camera pitches.
+It checks stem wrapping, nail placement on both hands, finite unit normals,
+nonzero triangle area, outward winding, stable topology, dry and wet
+attributes, and cleared buffers. Both checks run without Vulkan.

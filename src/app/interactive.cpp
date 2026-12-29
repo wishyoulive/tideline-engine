@@ -740,6 +740,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             ctl.update(in, dtSim, renderer, cam, P, factor);
             if(!ctl.walkMode && held){
                 Player::release(*held,0,0);
+                held=nullptr;
                 renderer.shadowDirty = true;
             }
             if(ctl.walkMode){
@@ -760,9 +761,6 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
 
                 V3 forward,right,up;
                 World::cameraBasis(cam.yawDeg,cam.pitchDeg,forward,right,up);
-                float halfH = std::tan(radians(cam.fovDeg)*0.5f)*0.72f;
-                float side = std::min(0.34f,0.55f*halfH*ui.w/std::max(1,ui.h));
-                V3 hand = cam.pos + forward*0.72f + right*side - up*(0.62f*halfH);
                 if(in.keyPressed['U']){
                     if(held){
                         held->held=false;
@@ -797,15 +795,9 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     } else consoleSetStatus(console, "Step closer to a loose object");
                     renderer.shadowDirty = true;
                 }
-                if(held){
-                    const float radius = float(held->radius);
-                    const V3 reach = hand-cam.pos;
-                    RockMesh::Hit hit;
-                    if(renderer.rockAudioMesh.intersect(cam.pos,normalize(reach),length(reach)+radius,hit))
-                        hand = cam.pos + normalize(reach)*std::max(0.0f,hit.t-radius);
-                    if(renderer.rockAudioMesh.overlap(hand,radius,hit)) hand += hit.normal*hit.t;
-                    hand.y = std::max(hand.y, float(renderer.surfaceAt(hand.x,hand.z).bed)+radius);
-                    Player::grip(*held,hand.x,hand.y,hand.z);
+                if(held && !renderer.carry(*held,cam,ctl.vel,player,dtSim)){
+                    held=nullptr;
+                    consoleSetStatus(console,"Lost my grip");
                 }
                 if(in.keyPressed['X']){
                     if(!held) consoleSetStatus(console, "G to lift a fallen fruit first");
@@ -822,8 +814,9 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 if(player.chill > 0.55) walkHint += "Shivering  |  ";
                 else if(player.wetness > 0.55) walkHint += "Soaked  |  ";
                 if(player.fatigue > 0.46) walkHint += "Out of breath  |  ";
-                if(player.waterKg < 0.7) walkHint += "Thirsty  |  ";
-                if(player.energyJ < 1.2e6) walkHint += "Hungry  |  ";
+                if(player.usableWaterKg() < 0.7) walkHint += "Thirsty  |  ";
+                if(player.energyJ < 1.2e6)
+                    walkHint += player.pendingEnergyJ()>1.2e6-player.energyJ ? "Digesting  |  " : "Hungry  |  ";
                 if(held){
                     walkHint += organName(held->shape);
                     walkHint += held->servingKg() > 1e-8 ? "  |  X eat  G drop" : "  |  G drop";
@@ -851,6 +844,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     }
                 } else { stepAccum = 0.0; stepCooldown = 0.0; }
             }
+            if(!held) renderer.clearGrip();
             if(opt.captureOnClick && !in.mouseCaptured && in.lButton && in.focused){
                 windowSetMouseCaptured(win, true);
                 in.clearAll();

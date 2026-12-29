@@ -126,7 +126,7 @@ inline double Grip::articulate(GripHand& hand,bool left,Vec eye,Quat q){
         {0.012,0.011,0.010,0.009},{0.010,0.009,0.008,0.007},
         {0.010,0.009,0.008,0.007},{0.009,0.0085,0.0075,0.0065},
         {0.008,0.0075,0.0065,0.0055}};
-    static constexpr double row[]={0.049,0.028,0.008,-0.012,-0.031};
+    static constexpr double row[]={0.038,0.028,0.008,-0.012,-0.031};
     static constexpr double back[]={0,0.003,0,0.003,0.010};
     static constexpr double peakN[]={34,25,26,21,14};
     static constexpr double momentNm[]={1.15,0.86,0.95,0.80,0.51};
@@ -145,9 +145,14 @@ inline double Grip::articulate(GripHand& hand,bool left,Vec eye,Quat q){
     double thin=1-unit((pose.radius-0.003)/0.036);
     double open=0.035*(1-c);
     Vec root=pose.anchor+out*open;
-    hand.palm=root+out*(pose.radius+0.018+0.007*thin)-along*(0.043+0.018*thin);
+    hand.palm=root+out*(pose.radius+0.018+0.007*thin)-along*(0.043-0.006*thin);
     hand.wrist=hand.palm+out*0.008-along*0.046-across*0.006;
     auto proximal=rd::safeNormalized(eye+side*0.25-pose.axis*0.47+along*0.17-hand.wrist,-along);
+    // Limit wrist extension when picking up directly below the player
+    // or pulling the hand back from an obstacle next to the camera.
+    double alignment=rd::dot(proximal,-along);
+    if(alignment<0.60)
+        proximal=rd::safeNormalized(proximal+along*alignment,-pose.axis)*0.8-along*0.6;
     hand.cuff=hand.wrist+proximal*0.045;
     hand.elbow=hand.wrist+proximal*0.260;
 
@@ -160,12 +165,17 @@ inline double Grip::articulate(GripHand& hand,bool left,Vec eye,Quat q){
         finger.contact=finger.contactNormal={};
         bool thumb=k==0;
         Vec tangent=thumb?-along:along;
-        double z=row[k];
-        double x=thumb?0.069+0.011*thin:-0.008-0.028*thin-back[k];
+        double z=row[k]+(thumb?0.005*thin:0);
+        // Bring the knuckles past a thin stalk so the phalanges wrap
+        // around it and the thumb opposes the curled index finger.
+        double x=thumb?0.049+0.020*thin:-0.008+0.014*thin-back[k]*(1-0.7*thin);
         double y=pose.radius+(thumb?0.016:0.012)+0.010*thin;
         double actualX=x,actualY=y+open;
         auto point=[&](){return pose.anchor+out*actualY+tangent*actualX+across*z;};
-        finger.joint[0]=point();
+        // Start the thumb at its saddle joint within the palm, then
+        // abduct the metacarpal toward the index. Keep its full 3D length.
+        double opposition=thumb?z-0.015:0;
+        finger.joint[0]=point()-across*opposition;
         double theta=0,actual=0;
         // Solve the closed pose in the plane of flexion. A link sweeps
         // toward the expanded contact circle until it meets a tangent.
@@ -174,14 +184,19 @@ inline double Grip::articulate(GripHand& hand,bool left,Vec eye,Quat q){
         double axial=std::max(0.,std::abs(z)-pose.halfLength);
         for(int j=0;j<3;++j){
             double L=bone[k][j],radius=pose.radius+radii[k][j];
+            if(thumb && j==0) L=std::sqrt(L*L-opposition*opposition);
             double h=std::sqrt(std::max(0.,radius*radius-axial*axial));
             double distance=std::hypot(x,y);
             double phi=std::atan2(x,y);
             double limit=phi+std::acos(unit(h/std::max(1e-9,distance)));
+            // A curled finger can cross atan2's branch cut before the
+            // last joint. Keep the tangent on the same turn as the link.
+            if(limit<theta-rd::kPi) limit+=2*rd::kPi;
             if(h==0) limit=2*rd::kPi;
             double start=thumb?(j==0?0.65:j==1?0.10:0.08):(j==0?-0.22:j==1?0.14:0.10);
             double target=thumb?(j==0?2.23+0.26*thin:j==1?1.06:1.23):(j==0?1.48:j==1?1.81:1.18);
             double bend=std::min(target,limit-theta);
+            if(thumb && j==0) bend-=0.065*(1-thin); // leave room for opposition
             theta+=bend;
             finger.flexion[j]=start+(bend-start)*c;
             actual+=finger.flexion[j];
@@ -189,7 +204,7 @@ inline double Grip::articulate(GripHand& hand,bool left,Vec eye,Quat q){
             double s=std::clamp(-actualX*tx-actualY*ty,0.,L);
             double dx=actualX+s*tx,dy=actualY+s*ty;
             double gap=std::sqrt(dx*dx+dy*dy+axial*axial)-radius;
-            if(gap<0.0002 && !finger.touching){
+            if(gap<0.0002 && !finger.touching && !(thumb && j==0)){
                 auto normal=rd::safeNormalized(tangent*dx+out*dy+across*std::copysign(axial,z),out);
                 finger.touching=true;
                 finger.contactNormal=normal;
@@ -237,7 +252,11 @@ inline bool Grip::advance(double dt,Part& p,const GripInput& in){
     double u=unit((age-0.22)/reachTime),lift=ease(u);
     double liftRate=30*u*u*(1-u)*(1-u)/reachTime;
     double liftAcceleration=60*u*(1-u)*(1-2*u)/(reachTime*reachTime);
-    auto q=basis(in);
+    // A fallen organ may lie upside down. Approach in the intended
+    // grasp frame while the object turns into the closing fingers.
+    // Copying that initial tumble to the arm can fold the wrist in half.
+    const auto grasp=basis(in);
+    auto q=grasp;
     if(pose.closure<1){
         double sign=initial.w*q.w+initial.x*q.x+initial.y*q.y+initial.z*q.z<0?-1.:1.;
         q=(initial*(1-pose.closure)+q*(pose.closure*sign)).normalized();
@@ -259,7 +278,7 @@ inline bool Grip::advance(double dt,Part& p,const GripInput& in){
     lagRate=(lagRate-slope*(omega*dt))*decay;
     Vec path=in.target+lag-pickup;
     pose.center=lift==1?in.target+lag:pickup+path*lift;
-    geometry(p,q);
+    geometry(p,grasp);
 
     Vec required=(acceleration+path*liftAcceleration+Vec{0,std::max(0.,in.gravity),0})*p.massKg;
     Vec direction=rd::safeNormalized(required,{0,1,0});
@@ -271,7 +290,7 @@ inline bool Grip::advance(double dt,Part& p,const GripInput& in){
     pose.capacityN=0;
     for(unsigned j=0;j<pose.count;++j){
         auto& hand=pose.hands[j];
-        double normal=articulate(hand,j==1,in.eye,q);
+        double normal=articulate(hand,j==1,in.eye,grasp);
         double axial=std::clamp(rd::dot(hand.normal,direction),-1.,1.);
         // Two cupped hands support the load from below. In a one-handed
         // pinch the opposed thumb can support either sign of normal load.

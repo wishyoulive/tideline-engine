@@ -79,6 +79,7 @@ static void defineParams(){
     P.define("refl.scale", 0.5, "1", "Reflection width and height relative to scene", 0.25, 0.5);
     P.define("post.bloomScale", 0.5, "1", "Bloom width and height relative to scene", 0.25, 0.5);
     P.define("render.scale", 1.0, "1", "3D scene render resolution scale (0.25..1.0), UI stays at output resolution", 0.25, 1.0);
+    P.define("render.hands",1,"1","Show articulated hands while carrying an object",0,1);
     P.define("render.upscale",3,"1","At 80% scale or below, 0 full-size post, 1 linear, 2 cubic, 3 auto by quality",0,3);
     P.define("perf.log", 1.0, "1", "Log per-pass GPU timestamp diagnostics (1 = on)", 0.0, 1.0);
     P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);

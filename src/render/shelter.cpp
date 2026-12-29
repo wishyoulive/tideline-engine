@@ -46,30 +46,39 @@ void Renderer::stageShelters(Checkpoint& session,double dt){
     if(previous!=shelterIndices.size()) shadowDirty=true;
 }
 
-void Renderer::uploadShelters(){
-    if(!shelterUpload) return;
-    shelterUpload=false;
-    if(shelterIndices.empty()) return;
+// Both animated meshes use the 48-byte solid stream. Upload only once the
+// previous frame has released the buffers and retain capacity between poses.
+void Renderer::uploadActors(){
     auto upload=[&](Buf& buf,auto& data,VkBufferUsageFlags usage){
         VkDeviceSize bytes=data.size()*sizeof(data[0]);
         if(buf.size<bytes || !buf.mapped){
             gpu->destroyBuffer(buf);
             buf=gpu->createBuffer(bytes*2,usage,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
         }
-        if(buf.mapped) gpu->writeBuffer(buf,data.data(),bytes);
-        else shelterUpload=true;
+        if(!buf.mapped) return false;
+        gpu->writeBuffer(buf,data.data(),bytes);
+        return true;
     };
-    upload(shelterVB,shelterVertices,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-    upload(shelterIB,shelterIndices,VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    auto publish=[&](bool& dirty,Buf& vb,Buf& ib,auto& vertices,auto& indices){
+        if(!dirty) return;
+        dirty=!indices.empty() && (!upload(vb,vertices,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+                                   !upload(ib,indices,VK_BUFFER_USAGE_INDEX_BUFFER_BIT));
+    };
+    publish(shelterUpload,shelterVB,shelterIB,shelterVertices,shelterIndices);
+    publish(handUpload,handVB,handIB,handMesh.vertices,handMesh.indices);
 }
 
-void Renderer::drawShelters(VkCommandBuffer cmd,bool depthOnly){
-    if(shelterIndices.empty() || shelterUpload) return;
-    VkDeviceSize offset=0;
-    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?pipeDepth:pipeWeave);
-    vkCmdBindVertexBuffers(cmd,0,1,&shelterVB.handle,&offset);
-    vkCmdBindIndexBuffer(cmd,shelterIB.handle,0,VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(cmd,uint32_t(shelterIndices.size()),1,0,0,0);
+void Renderer::drawActors(VkCommandBuffer cmd,bool depthOnly){
+    auto draw=[&](VkPipeline pipeline,const Buf& vb,const Buf& ib,uint32_t count){
+        if(!count) return;
+        VkDeviceSize offset=0;
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,depthOnly?pipeDepth:pipeline);
+        vkCmdBindVertexBuffers(cmd,0,1,&vb.handle,&offset);
+        vkCmdBindIndexBuffer(cmd,ib.handle,0,VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd,count,1,0,0,0);
+    };
+    if(!shelterUpload) draw(pipeWeave,shelterVB,shelterIB,uint32_t(shelterIndices.size()));
+    if(!handUpload) draw(pipeGrip,handVB,handIB,uint32_t(handMesh.indices.size()));
 }
 
 } // namespace tl

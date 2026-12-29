@@ -44,6 +44,7 @@ const Item kGraphics[] = {
     {"shadow.sunRadius", "Solar radius (degrees)"},
     {"shadow.terrain", "Terrain shadows"},
     {"render.textureMiB", "Texture budget (0 auto)"},
+    {"render.hands", "Hands while carrying"},
     {"render.targetFps", "Adaptive FPS (0 off)"},
     {"lod.enabled", "Adaptive detail"},
     {"lod.errorPixels", "Geometry tolerance (px)"},
@@ -213,7 +214,7 @@ bool isToggle(const Param* p){
     // Several continuous physical parameters also happen to span [0, 1].
     if(!p) return false;
     const auto& key = p->path;
-    return key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
+    return key == "render.hands" || key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
            key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy" ||
            key == "surface.groundwater" || key == "surface.chemistry" || key=="ecology.succession";
