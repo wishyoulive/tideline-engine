@@ -21,7 +21,7 @@ struct RootWater {
 
     void prepare(Hydrology& g,const fol::FoliageSystem& plants,
                  const std::vector<fol::FoliageLocalEnv>* coast,double x0,double z0){
-        constexpr double area=g.dx*g.dx;
+        constexpr double area=Hydrology::dx*Hydrology::dx;
         const auto& pore=g.aquifer.state.cells;
         if(coast) locals=*coast;
         else locals.assign(plants.plants.size(),{});
