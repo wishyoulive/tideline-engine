@@ -923,7 +923,7 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
         foamState.dz = -flow.y*0.20;
     }
     if (foamState.Ft + foamState.Fr > 1e-7)
-        col = applyFoamPopulation(col,foamState,p,N,L,sh,sunRad,skyAmb,pixFoot,sedTint);
+        col = applyFoamPopulation(col,foamState,p,N,L,sh,sunRad,skyAmb,pixFoot,sedTint,H,facetF);
     return col;
 }
 

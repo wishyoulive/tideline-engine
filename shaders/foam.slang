@@ -19,6 +19,7 @@ struct FoamSample {
     float age;  // mean surface/stranded age [s]
     float a_s;  // derived surface mean bubble radius [m]
     float a_b;  // derived submerged mean bubble radius [m]
+    float stretch; // material metres per metre on the sea surface
     float inside;
 };
 
@@ -26,7 +27,7 @@ FoamSample zeroFoamSample() {
     FoamSample f;
     f.Ft = 0.0; f.Fr = 0.0; f.Gb = 0.0; f.Nb = 0.0;
     f.dx = 0.0; f.dz = 0.0; f.Ns = 0.0; f.age = 0.0;
-    f.a_s = 5.0e-4; f.a_b = 1.5e-4; f.inside = 0.0;
+    f.a_s = 5.0e-4; f.a_b = 1.5e-4; f.stretch = 1.0; f.inside = 0.0;
     return f;
 }
 
@@ -72,6 +73,22 @@ FoamSample sampleFoamPopulation(Texture2D<float4> foamTex, Texture2D<float4> foa
     float4 mass = weights * float4(q0.x+q0.y,q1.x+q1.y,q2.x+q2.y,q3.x+q3.y);
     float4 w = q.x + q.y > 1e-10 ? mass / (q.x+q.y) : weights;
     float3 label = aux0.xyw*w.x + aux1.xyw*w.y + aux2.xyw*w.z + aux3.xyw*w.w;
+    // Differentiate the mass-normalised displacement analytically.
+    // Neighbours with no surface air cannot stretch a visible film.
+    // Explicit derivatives also work inside divergent coastal branches.
+    if (q.x+q.y > 1e-7) {
+        float2 v0 = (q0.x+q0.y)*(aux0.xy-label.xy);
+        float2 v1 = (q1.x+q1.y)*(aux1.xy-label.xy);
+        float2 v2 = (q2.x+q2.y)*(aux2.xy-label.xy);
+        float2 v3 = (q3.x+q3.y)*(aux3.xy-label.xy);
+        float inv = 1.0 / ((q.x+q.y)*SWASH_CELL);
+        float2 U = float2(1,0)+lerp(v1-v0,v3-v2,t.y)*inv;
+        float2 V = float2(0,1)+lerp(v2-v0,v3-v1,t.x)*inv;
+        // Largest absolute row sum of J^T J bounds squared stretching
+        // along any direction. Keep at least the unwarped footprint.
+        float stretch2 = max(dot(U,U),dot(V,V))+abs(dot(U,V));
+        f.stretch = sqrt(max(stretch2,1.0));
+    }
     f.Ft = q.x; f.Fr = q.y; f.Gb = q.z; f.Nb = q.w;
     f.dx = label.x; f.dz = label.y; f.age = max(label.z,0.0);
     f.Ns = max(dot(weights,float4(aux0.z,aux1.z,aux2.z,aux3.z)),0.0);
@@ -92,6 +109,7 @@ FoamSample blendFoamSamples(FoamSample a, FoamSample b, float t) {
     float share = gasB / max(gasA + gasB, 1e-12);
     o.dx = lerp(a.dx, b.dx, share); o.dz = lerp(a.dz, b.dz, share);
     o.Ns = lerp(a.Ns, b.Ns, w); o.age = lerp(a.age, b.age, share);
+    o.stretch = lerp(a.stretch,b.stretch,share);
     o.inside = max(a.inside, b.inside);
     foamDerive(o);
     return o;
@@ -162,137 +180,199 @@ float raftNoise(float2 q, uint seed, out float2 grad) {
     return lerp(lerp(a,b,t.x),lerp(c,d,t.x),t.y);
 }
 
-// Three radially weighted sites on an equilateral lattice avoid square
-// terraces where the high-frequency film field crosses its drainage limit.
-float foamFloc(float2 x, uint seed) {
+// A floc and its wet windows share the same three sites. Reusing
+// their hashes puts larger windows near the interiors of the flocs.
+struct FoamSites {
+    float2 a, b, c;
+    float3 support;
+    uint3 hash;
+};
+
+uint foamHash(int2 site, uint seed) {
+    return hashU(uint(site.x)*0x9E3779B1u ^ uint(site.y)*0x85EBCA77u ^ seed);
+}
+
+FoamSites foamSites(float2 x, uint seed) {
     float2 cell = floor(x + (x.x+x.y)*0.36602540);
-    float2 d0 = x - cell + (cell.x+cell.y)*0.21132487;
-    float2 stepDir = d0.x > d0.y ? float2(1,0) : float2(0,1);
-    float2 d1 = d0 - stepDir + 0.21132487;
-    float2 d2 = d0 - 0.57735027;
-    float3 weight = max(0.0,1.0-2.0*float3(dot(d0,d0),dot(d1,d1),dot(d2,d2)));
-    weight *= weight;
-    float3 sample = float3(hash21(cell,seed),hash21(cell+stepDir,seed),hash21(cell+1,seed));
-    return dot(weight,sample) / max(dot(weight,1.0),1e-6);
+    FoamSites s;
+    s.a = x - cell + (cell.x+cell.y)*0.21132487;
+    int2 stepDir = s.a.x > s.a.y ? int2(1,0) : int2(0,1);
+    s.b = s.a - float2(stepDir) + 0.21132487;
+    s.c = s.a - 0.57735027;
+    // Each site is at squared distance 0.5 from the opposite edge
+    // of the equilateral triangle. Adjacent triangles agree there.
+    s.support = max(0.0,0.5-float3(dot(s.a,s.a),dot(s.b,s.b),dot(s.c,s.c)));
+    int2 i = int2(cell);
+    s.hash = uint3(foamHash(i,seed),foamHash(i+stepDir,seed),foamHash(i+1,seed));
+    return s;
 }
 
-// At close range clusters of packed bubbles share films. Evaluate the two
-// nearest nuclei, using their distance difference for the film and the
-// nearest offset for the curved liquid normal. A single hash per site
-// supplies both jitter components and the local drainage variation.
-float foamFilm(float2 x, float width, out float2 tilt, out float drainage) {
-    int2 origin = int2(floor(x));
-    float nearest = 9.0, next = 9.0;
-    float2 center = 0;
-    float drainageRate = 0;
-    [unroll] for (int j=-1; j<=1; ++j) {
-        [unroll] for (int i=-1; i<=1; ++i) {
-            int2 site = origin + int2(i,j);
-            uint h = hashU(uint(site.x)*0x9E3779B1u ^ uint(site.y)*0x85EBCA77u ^ 0xF17321Fu);
-            float2 jitter = (float2(h&255u,(h>>8)&255u)-127.5)*(0.93/255.0);
-            float2 toSite = float2(site) + 0.5 + jitter - x;
-            float d = dot(toSite,toSite);
-            if (d < nearest) {
-                next = nearest;
-                nearest = d;
-                center = toSite;
-                drainageRate = float((h>>16)&255u) * (1.0/255.0);
-            } else {
-                next = min(next,d);
-            }
-        }
-    }
-    float gap = sqrt(next)-sqrt(nearest);
-    float film = 1.0-smoothstep(0.0,0.09+width,gap);
-    drainage = smoothstep(0.15,0.56,gap)*smoothstep(0.44,0.84,drainageRate);
-    tilt = center*(0.10+0.25*film);
-    return film;
+float foamFloc(FoamSites s) {
+    float3 weight = s.support*s.support;
+    float3 values = float3(s.hash&0xFFFFFFu)*(1.0/16777216.0);
+    return dot(weight,values)/max(dot(weight,1.0),1e-6);
 }
 
-// In a resolved patch, all local gas lies inside the covered fraction. When
-// the footprint exceeds a patch, shade its optical average. This avoids both
-// painting an opaque film over trace concentrations and losing thin foam.
+// Match the area under a soft edge for a locally uniform rank. Below
+// one contour width, scale the contrast to avoid spurious white points
+// at trace concentrations. Both limits remain exact at coarse footprints.
+float foamContour(float rank, float area, float width) {
+    float center = clamp(1.0-area,width,1.0-width);
+    float window = smoothstep(center-width,center+width,rank);
+    float weight = saturate(min(area,1.0-area)/width);
+    return lerp(step(0.5,area),window,weight);
+}
+
+// A thin, translucent window bounded by a brighter curved meniscus.
+// One site hash supplies the offset, radius and drainage variation.
+// Widening the rim to a pixel also reduces its peak weight.
+float2 foamWindow(float2 d, uint h, float width, float growth,
+                  float support, inout float2 tilt) {
+    float2 jitter = (float2(h&255u,(h>>8)&255u)-127.5)*(0.47/255.0);
+    float size = float((h>>16)&255u)*(1.0/255.0);
+    float wet = float(h>>24)*(1.0/255.0);
+    float2 radial = d+jitter;
+    float radius = (0.075+size*(0.046+0.241*size))*(0.91+0.22*growth);
+    float gap = length(radial)-radius;
+    float window = support*(1.0-smoothstep(-width,width,gap))*(0.15+0.85*wet);
+    float rim = support*(1.0-smoothstep(0.0,0.048+width,abs(gap)))*(0.048/(0.048+width));
+    tilt += radial*((0.7+wet)*window/max(0.12,radius));
+    return float2(rim,window);
+}
+
+float2 foamWindows(FoamSites sites, float px, float growth, out float2 tilt) {
+    float3 support = saturate(sites.support*6.0);
+    float width = 0.012+0.62*px;
+    tilt = 0;
+    float2 cells = foamWindow(sites.a,sites.hash.x,width,growth,support.x,tilt);
+    cells += foamWindow(sites.b,sites.hash.y,width,growth,support.y,tilt);
+    cells += foamWindow(sites.c,sites.hash.z,width,growth,support.z,tilt);
+    return saturate(cells);
+}
+
+// Smaller bubbles sit within a single staggered cell and need one hash.
+float2 foamBubbles(float2 p, float px, float growth, out float2 tilt) {
+    p.x += 0.618034*floor(p.y);
+    float2 d = frac(p)-0.5;
+    float support = saturate((0.5-max(abs(d.x),abs(d.y)))*9.0);
+    tilt = 0;
+    return foamWindow(d,foamHash(int2(floor(p)),0xA763B4Du),0.016+0.62*px,growth,support,tilt);
+}
+
+// Gas inventory is per projected area. Its mean optical thickness over
+// an occupied patch is gas / (packing * area). Filtering removes small
+// holes and bridges before it removes the area and two-stream response.
 float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 N,
                            float3 L, float sh, float3 sunRad, float3 skyAmb,
-                           float pixFoot, float sedTint) {
-    float Ft = max(fs.Ft, 0.0), Fr = max(fs.Fr, 0.0);
+                           float pixFoot, float sedTint, float3 H, float facetF) {
+    float Ft = max(fs.Ft,0.0), Fr = max(fs.Fr,0.0);
     float gas = Ft + Fr;
     if (gas <= 1e-7) return col;
     float area = foamCoverageOf(fs);
     float a = clamp(fs.a_s, 1e-4, 4e-3);
     float raft = Fr / gas;
-    float2 X = p + float2(fs.dx, fs.dz);
+    float age = fs.age / (fs.age+4.0);
+    float exposed = saturate(0.15+0.52*raft+0.48*age);
+    float growth = smoothstep(0.00035,0.0025,a);
+    float2 X = p + float2(fs.dx,fs.dz);
     float3 Nf = N;
-    float rim = 0.0;
+    float glaze = 0.0;
     float coverage = area;
     float thicknessFactor = 1.0;
-    float patchAA = 1.0 - smoothstep(0.08, 0.56, pixFoot);
+    float footprint = pixFoot*fs.stretch;
+    float patchAA = 1.0-smoothstep(0.040,0.15,footprint);
     if (patchAA > 0.0) {
         float2 q = float2(0.8*X.x+0.6*X.y,0.8*X.y-0.6*X.x);
         float2 gp, gt;
-        float pocket = raftNoise(1.95*q, 72u, gp);
+        float pocket = raftNoise(2.70*q,72u,gp)-0.5;
         float2 r = float2(0.6*q.x-0.8*q.y,0.6*q.y+0.8*q.x);
-        float bridge = raftNoise(5.70*r + gp*0.32, 73u, gt);
-        float fineAA = noiseAA(pixFoot,16.0);
-        float fleck = 0.5;
+        float bridgeAA = noiseAA(footprint,6.4);
+        float bridge = bridgeAA*(raftNoise(6.40*r+gp*0.24,73u,gt)-0.5);
+        float detailAA = noiseAA(footprint,19.0);
+        float2 breakup = 0.0;
         float floc = 0.0;
-        if (fineAA > 0.015) {
-            fleck = foamFloc(18.9*q + 0.53*gt,74u);
-            if (pixFoot < 0.023) {
-                floc = noiseAA(pixFoot,46.0)*(foamFloc(38.3*r + 0.84*gp + 0.38*gt, 75u)-0.5);
-            }
-            thicknessFactor += 0.74*fineAA*(fleck-0.5) + floc;
-        }
-        // Material stretches into connected sheets around open pockets.
-        // A broad transition integrates the contour over the pixel.
-        float ridge = 1.0 - abs(pocket*2.0-1.0);
-        float throat = bridge - 0.50 + 0.15*fineAA*(fleck-0.5);
-        float lace = exp(-120.0*throat*throat) - 0.25;
-        float score = 0.54*ridge + 0.46*bridge + 0.39*fineAA*(fleck-0.5) + 0.31*floc;
-        score += (0.14+0.13*raft)*lace*noiseAA(pixFoot,7.0);
-        float quantile = foamUniformFromBell(score - 0.079,0.173);
-        float width = clamp(0.06 + pixFoot*2.8,0.06,0.38);
-        float patch = smoothstep(1.0-area-width,1.0-area+width,quantile);
-        patch *= smoothstep(0.0,0.055,area);
-        // Some of the gas remains in unresolved films between patches.
-        coverage = lerp(area, patch, 0.95*patchAA);
-        float pores = smoothstep(0.14,0.36,floc) * smoothstep(0.14,0.60,fleck);
-        coverage *= 1.0 - 0.32*pores;
-        thicknessFactor += 0.18*pores;
-        float2 foamSlope = float2(0.8*gp.x-0.6*gp.y,0.6*gp.x+0.8*gp.y)*0.18
-                         + float2(0.96*gt.x+0.28*gt.y,0.96*gt.y-0.28*gt.x)*0.16*noiseAA(pixFoot,4.5);
-        Nf = normalize(N + float3(foamSlope.x,0,foamSlope.y)*patchAA);
-        if (pixFoot < 0.010 && coverage > 0.018) {
-            float spacing = clamp(15.0*a,0.010,0.024);
-            float detail = 1.0-smoothstep(0.08,0.41,pixFoot/spacing);
-            if (detail > 0.01) {
-                float2 xy = (q + 0.029*gt + 0.009*gp) / spacing;
-                float2 tilt;
-                float drain;
-                float film = foamFilm(xy,pixFoot/spacing,tilt,drain);
-                float2 slope = float2(0.8*tilt.x-0.6*tilt.y,0.6*tilt.x+0.8*tilt.y);
-                Nf = normalize(Nf + float3(slope.x,0,slope.y)*detail);
-                rim = detail*(0.32-film);
-                float voids = detail*drain*(0.59+0.28*raft);
-                coverage *= 1.0-voids;
-                thicknessFactor *= 1.0+0.09*detail;
+        FoamSites sites = {};
+        if (detailAA > 0.001) {
+            breakup.x = foamFloc(foamSites(19.6*q+0.49*gt,0x47A65DA2u))-0.5;
+            if (footprint < 0.028) {
+                sites = foamSites(56.0*r+0.61*gp+0.94*gt,0xF17321Fu);
+                breakup.y = foamFloc(sites)-0.5;
+                floc = noiseAA(footprint,56.0)*breakup.y;
             }
         }
-    }
-    if (coverage < 1e-4) return col;
 
-    // Two-stream solution for the combined gas volume at a packing fraction
-    // between the thick and raft limits. Ice-blue skylight remains coloured
-    // in shadow. Solar energy follows the surface normal and visibility.
-    float phi = lerp(0.65,0.75,raft);
-    float thickness = thicknessFactor * gas / max(phi*area,1e-6);
+        // The primary sheets are broad and flooded. In a raft, more
+        // gas lies on the rims of open pockets and on narrower bridges.
+        float fleck = detailAA*breakup.x;
+        float sheet = 0.77*pocket+0.46*bridge+0.43*fleck+0.31*floc;
+        float chain = 0.85*bridge-0.43*pocket+0.33*fleck-0.18*floc;
+        float rim0 = 0.5-abs(2.0*smoothstep(-0.45,0.45,chain)-1.0);
+        float rim1 = 0.5-abs(2.0*smoothstep(-0.43,0.43,sheet)-1.0);
+        // Folding filtered noise biases the ridges upward as its variance
+        // shrinks. Remove the estimated mean before ranking the sheet.
+        float bias = 0.16-bridgeAA*(0.12+0.025*bridgeAA)-0.020*detailAA;
+        float lace = 0.37*pocket+0.26*bridge+0.46*fleck+0.38*floc+0.50*rim0+0.29*rim1-bias;
+        float z = lerp(sheet,lace,saturate(0.19+0.78*raft+0.09*age));
+        float sd = lerp(0.207,0.226,raft)*(0.83+0.17*detailAA);
+        float rank = foamUniformFromBell(z+0.5,sd);
+        float width = clamp(0.057+6.6*footprint,0.057,0.435);
+        float patch = foamContour(rank,area,width);
+        coverage = lerp(area,patch,0.966*patchAA);
+        thicknessFactor += patchAA*(0.08*pocket+0.26*bridge+0.83*fleck+0.88*floc
+                                    -(0.10+0.09*raft)*detailAA*(1.0-area));
+        float2 foamSlope = float2(0.8*gp.x-0.6*gp.y,0.6*gp.x+0.8*gp.y)*0.14
+                         + float2(0.96*gt.x+0.28*gt.y,0.96*gt.y-0.28*gt.x)*0.13*bridgeAA;
+
+        if (footprint < 0.0083 && rank+area > 0.78) {
+            // A changing bubble count alters the cavity fraction and
+            // curvature, never the coordinates of the entire surface.
+            float2 tilt;
+            float edge = smoothstep(0.78,1.08,rank+area);
+            float detail = edge*(1.0-smoothstep(0.07,0.46,footprint*56.0));
+            float localGrowth = saturate(0.12+0.85*growth+0.45*fleck-0.35*bridge);
+            float2 cells = detail*foamWindows(sites,footprint*56.0,localGrowth,tilt);
+            float2 lens = float2(0.96*tilt.x+0.28*tilt.y,0.96*tilt.y-0.28*tilt.x)*detail;
+            float limit = u.p13.x > 0.5 ? 0.44 : 0.30;
+            if (footprint*215.0 < limit) {
+                // Small bubbles cluster in the film between larger windows.
+                float layer = edge*(1.0-smoothstep(0.07,limit,footprint*215.0));
+                float2 fine = (q+0.011*gt+0.006*gp)*215.0+breakup*0.50;
+                float2 bubbles = foamBubbles(fine,footprint*215.0,growth,tilt);
+                layer *= 1.0-0.8*cells.y;
+                cells += (1.0-cells)*bubbles*layer;
+                lens += float2(0.8*tilt.x-0.6*tilt.y,0.6*tilt.x+0.8*tilt.y)*layer;
+            }
+            // Isolated caps beyond the sheet edge persist after the
+            // liquid between them has drained.
+            float satellite = saturate(6.0*area)*(0.84*cells.x+0.27*cells.y);
+            float drained = saturate(0.52+0.33*exposed+0.15*growth
+                                     -0.70*bridge+0.52*fleck-0.16*pocket);
+            float window = cells.y*drained;
+            coverage = lerp(coverage,1.0,saturate(satellite))*(1.0-window);
+            thicknessFactor += 0.52*cells.x+(0.08+0.20*growth+0.06*age)*detail-0.21*cells.y;
+            foamSlope += 0.58*lens;
+            glaze = min(0.10,facetF)*saturate(6.0*area)*saturate(1.35*cells.y+0.75*cells.x);
+        }
+        Nf = normalize(N+float3(foamSlope.x,0,foamSlope.y)*patchAA);
+    }
+    if (max(coverage,glaze) < 1e-4) return col;
+
+    float phi = lerp(0.65,0.79,exposed);
+    float thickness = max(0.05,thicknessFactor)*gas/max(phi*area,1e-6);
     float3 R,T;
     foamKubelkaMunk(thickness,a,phi,fs.age,3.0,
                     saturate(sedTint)*float3(0.5,1.6,2.3),R,T);
     float ndl = saturate(dot(Nf,L));
-    float3 light = skyAmb + sunRad * (ndl*sh/PI);
-    float3 scattered = R*light*(1.0-0.08*rim);
-    return lerp(col, scattered + T*col, coverage);
+    float3 light = skyAmb + sunRad*(ndl*sh/PI);
+    float3 patchLight = lerp(col,R*light+T*col,coverage);
+    if (glaze > 0.0) {
+        // Reserve part of the wet cap for the incident Fresnel return.
+        // A broad half-vector lobe averages unresolved liquid slopes.
+        float nh = saturate(dot(Nf,H));
+        float highlight = (130.0/8.0)*pow(nh,128.0);
+        patchLight = lerp(patchLight,skyAmb+sunRad*(highlight*ndl*sh/PI),glaze);
+    }
+    return patchLight;
 }
 
 // ---------------------------------------------------------------- submerged bubble column
