@@ -140,7 +140,7 @@ void fallen(Sources& out,const FoliageSystem& f,uint32_t event){
         else if(l.shape==LeafShape::PineCone) species=Species::CoastalPine;
         else continue;
         auto key=mix(event^p.seed^mix(d.node+1)^0xf1bbcdcbU);
-        double salt=1000*d.saltKg/(d.waterKg+d.saltKg);
+        double salt=1000*d.saltKg/d.waterKg;
         double vigor=(1-2*d.spoilage)*(1-rise(2,habit[int(species)].saltLimit,salt));
         if(vigor>0) out.add({d.plant,d.node,j,key,species,vigor});
     }

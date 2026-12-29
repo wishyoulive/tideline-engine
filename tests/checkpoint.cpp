@@ -78,6 +78,9 @@ int main(){
     assert(loaded.hydroBudget.jouleJ==650 && loaded.hydroBudget.externalJ==-1300);
     assert(loaded.carbonate.cells.size()==shore.count && loaded.carbonate.cells[123].film.dic>0);
     assert(loaded.save("copy.sav"));
+    loaded.items[0].saltKg=loaded.items[0].waterKg+0.001;
+    assert(!loaded.save("copy.sav"));
+    loaded.items[0].saltKg=s.items[0].saltKg;
     loaded.carbonate.cells[123].film.dic+=0.1;
     assert(!loaded.save("copy.sav"));
     loaded.carbonate=s.carbonate;

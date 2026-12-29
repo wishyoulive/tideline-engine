@@ -494,7 +494,7 @@ inline bool valid(const DetachedPart& d){
            nonnegative(1e12,d.ageS,d.stillTime,d.entryImpulse,d.dragArea,d.dryFoodKg,
                        d.waterKg,d.saltKg,d.originalMassKg) &&
            bounded(1e12,d.waterReaction.x,d.waterReaction.y,d.waterReaction.z) &&
-           unit(d.spoilage) && d.servingKg()<d.massKg && !(d.held && d.stowed) &&
+           unit(d.spoilage) && d.saltKg<=d.waterKg && d.servingKg()<d.massKg && !(d.held && d.stowed) &&
            bounded(1e6,d.pos[0],d.pos[1],d.pos[2],d.groundY,d.vel[0],d.vel[1],d.vel[2],
                    d.angVel[0],d.angVel[1],d.angVel[2]) &&
            bounded(64,d.centerLocal[0],d.centerLocal[1],d.centerLocal[2]) && rotation(d.quat);

@@ -208,7 +208,8 @@ void region(Archive<reading>& a, R& s, uint32_t version){
         body(b);
         held+=b.held;
         a.good &= held<=1 && b.massKg>0 && b.massKg<1e5 && b.radius>=0.001 && b.radius<10 &&
-            b.dragArea>=0 && b.waterKg>=0 && b.dryFoodKg>=0 && b.saltKg>=0 && b.servingKg()<b.massKg && !(b.held && b.stowed);
+            b.dragArea>=0 && b.waterKg>=0 && b.dryFoodKg>=0 && b.saltKg>=0 && b.saltKg<=b.waterKg &&
+            b.servingKg()<b.massKg && !(b.held && b.stowed);
         for (auto x:b.pos) a.good &= std::abs(x)<1e5;
     });
     a.sparse(s.footprints,4194304,4194304,[&](auto& px){a(px);});
