@@ -73,6 +73,7 @@ CASES = {
     "hud": ["tests/hud_upload.cpp", "src/ui/ui.cpp"],
     "scenes": ["tests/scene_seed.cpp", *WORLD],
     "player": ["tests/player.cpp", *PLANTS],
+    "nutrition": ["tests/nutrition.cpp"],
     "foliage": ["tools/physics/foliage_test.cpp", *PLANTS],
     "salt": ["tools/physics/rock_salt_test.cpp"],
     "weather": ["tools/audio/weather_test.cpp", *AUDIO],

@@ -283,9 +283,9 @@ void region(Archive<reading>& a, R& s, uint32_t version){
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=11;
+    uint32_t tag=0x45444954, version=12;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>11) return false;
+    if(tag!=0x45444954 || version<1 || version>12) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(version>=11) a(s.river);
@@ -296,6 +296,11 @@ bool encode(Archive<reading>& a, C& s) {
     auto& p=s.player;
     a(p.waterKg,p.energyJ,p.stomachWaterKg,p.stomachFoodKg,p.stomachSaltKg,
       p.fatigue,p.wetness,p.chill,p.biteCooldown);
+    // Older saves counted all dry food as digestible starch. Keep unlabelled
+    // mass as starch so an upgrade cannot create or erase pending energy.
+    if(version>=12) a(p.digestion.lipidKg,p.digestion.proteinKg,
+                      p.digestion.residueKg,p.digestion.saltLoadKg);
+    a.good &= p.validNutrition();
     if(version>=8){
         a(s.fov);
         a.good &= s.fov>0 && s.fov<180;

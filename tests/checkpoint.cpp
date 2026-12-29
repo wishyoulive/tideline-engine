@@ -44,6 +44,13 @@ int main(){
     auto high=w;
     high.advance(0.01,0.1,0,weather,s.player,5.0);
     assert(!high.sheltered);
+    s.player.stomachFoodKg=0.081;
+    s.player.stomachWaterKg=0.042;
+    s.player.stomachSaltKg=0.001;
+    s.player.digestion.lipidKg=0.019;
+    s.player.digestion.proteinKg=0.006;
+    s.player.digestion.residueKg=0.005;
+    s.player.digestion.saltLoadKg=0.002;
     auto& item=s.items.emplace_back();
     item.stowed=true;
     item.shape=uint8_t(phys::fol::LeafShape::PineCone);
@@ -78,6 +85,20 @@ int main(){
     assert(loaded.hydroBudget.jouleJ==650 && loaded.hydroBudget.externalJ==-1300);
     assert(loaded.carbonate.cells.size()==shore.count && loaded.carbonate.cells[123].film.dic>0);
     assert(loaded.save("copy.sav"));
+    assert(loaded.player.pendingEnergyJ()==s.player.pendingEnergyJ());
+    assert(loaded.player.usableWaterKg()==s.player.usableWaterKg());
+    auto continued=loaded.player, reference=s.player;
+    for(int i=0;i<90;++i){
+        continued.advance(0.1,0.36,0.02,3,weather);
+        reference.advance(0.1,0.36,0.02,3,weather);
+    }
+    assert(continued.energyJ==reference.energyJ && continued.waterKg==reference.waterKg);
+    loaded.player.digestion.residueKg=0.08;
+    assert(!loaded.save("copy.sav"));
+    loaded.player=s.player;
+    loaded.player.stomachSaltKg=loaded.player.stomachWaterKg+0.001;
+    assert(!loaded.save("copy.sav"));
+    loaded.player=s.player;
     loaded.items[0].saltKg=loaded.items[0].waterKg+0.001;
     assert(!loaded.save("copy.sav"));
     loaded.items[0].saltKg=s.items[0].saltKg;
