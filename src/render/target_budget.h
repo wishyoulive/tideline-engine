@@ -11,7 +11,7 @@ struct TargetPlan {
     uint64_t bytes() const {
         // Fixed images: ten RGBA32F coast grids, R32 elevation and RGBA8
         // material, footprints, heightfield, sky, cloud volume/noise, tile maps.
-        constexpr uint64_t fixed = 132 * textureMiB;
+        constexpr uint64_t fixed = 132 * textureMiB + 2ull * 128 * 80 * 16; // catchment and ground state
         return fixed + 12ull * vw * vh + 12ull * rw * rh +
                16ull * bw * bh + 4ull * shadow * shadow;
     }

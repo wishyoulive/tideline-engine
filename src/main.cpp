@@ -86,6 +86,12 @@ static void defineParams(){
     P.define("foliage.growth", 1.0, "1", "Live foliage growth rate multiplier (meristem division/carbon allocation)", 0.0, 5000.0);
     P.define("foliage.windResponse", 1.0, "1", "Foliage mechanical wind response gain", 0.0, 3.0);
     P.define("weather.precipitation", -1.0, "1", "Precipitation intensity (-1 live, 0 dry, 1 heavy)", -1.0, 1.0);
+    P.define("weather.humidity", -1.0, "1", "Surface relative humidity (-1 for live weather)", -1.0, 1.0);
+    P.define("ocean.temperatureC", 18.0, "C", "Water temperature for immersion and bed heat exchange", -2.0, 45.0);
+    P.define("surface.current", 0.0, "nA/m2", "External vertical electric current density into the land and ocean", -1000.0, 1000.0);
+    P.define("surface.heat", 0.0, "W/m2", "Additional heat input to the skin layer", -200.0, 200.0);
+    P.define("surface.energy", 1.0, "1", "Couple ground heat, phase changes, salinity and electrical conduction", 0, 1);
+    P.define("debug.surface", 0.0, "1", "Ground maps (0 off, 1 thermal, 2 salt, 3 conductivity, 4 potential)", 0, 4);
     P.define("weather.lightning", 0.0, "1", "Enable storm flashes and delayed thunder (0 off, 1 on)", 0.0, 1.0);
     P.define("weather.airTempC", -100.0, "C", "Air temperature (-100 live, snow below -1, rain above 2)", -100.0, 60.0);
     P.define("weather.timeScale", 60.0, "1", "Weather model time acceleration relative to wall clock (0 = real time, 60 = 1 min/s)", 0.0, 3600.0);

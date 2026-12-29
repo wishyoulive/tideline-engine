@@ -12,6 +12,7 @@ struct PlayerEnvironment {
     double rain = 0;    // liquid precipitation, normalized
     double depth = 0;   // water above local bed, m
     double gravity = 9.81;
+    double waterC=18, groundC=22;
 };
 
 struct Player {
@@ -101,7 +102,12 @@ struct Player {
         double dry = 0.004*(1-unit(env.humidity))*(1+0.22*env.windSpeed);
         double rate = soak + dry;
         if(rate > 0) wetness += (soak/rate-wetness)*(-std::expm1(-dt*rate));
-        double cold = unit((13-env.airTempC + 10*wetness + 0.65*env.windSpeed)/20);
+        // A cold shoreline can draw heat through the feet on a warm day.
+        // Immersion increases conductive loss and shields against wind.
+        double immersion=unit(env.depth/1.3);
+        double skinAir=env.airTempC+0.05*(env.groundC-env.airTempC);
+        double airLoss=13-skinAir+10*wetness+0.65*env.windSpeed;
+        double cold=unit(((1-immersion)*airLoss+immersion*1.5*(26-env.waterC))/20);
         chill += (cold-chill)*(-std::expm1(-dt/40));
         double mass = bodyKg + carriedKg + stomachFoodKg + stomachWaterKg;
         double speed = distance/dt;

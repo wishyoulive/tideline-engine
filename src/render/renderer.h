@@ -146,10 +146,11 @@ private:
     Img swashElevTex;            // R32F grid-resolution terrain elevation (+ rock obstacles for swash)
     Img matTex;                  // static canonical material texture (RGBA8 1024x640)
     phys::Hydrology catchment;
-    Img catchmentTex;
+    Img catchmentTex, surfaceTex;
     Buf catchmentStaging;
     bool catchmentDirty = false;
     void advanceCatchment(double dt);
+    void classifyGround(int i, float x, float z);
     void uploadCatchment(VkCommandBuffer cmd);
     Img shoreTex[2];             // ping-pong canonical shore state RGBA32F: wetness, dz, compaction, armouring
     Img cloudNoiseTex;           // 512^2 RGBA8 tileable 2D cloud weather/cirrus noise

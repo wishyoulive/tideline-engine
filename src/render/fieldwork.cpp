@@ -70,6 +70,8 @@ void Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
         if(px) s.footprints[uint32_t(i/4)]=px;
     }
     s.hydroTime=catchment.elapsed;
+    s.columns=catchment.columns;
+    s.hydroBudget=catchment.budget;
     s.reservoirs.clear();
     for(uint32_t i=0;i<catchment.cells.size();++i){
         auto c=catchment.cells[i];
@@ -86,7 +88,12 @@ void Renderer::restoreSession(Checkpoint& s) {
     }
     for(auto& [i,c]:s.reservoirs) if(i<catchment.cells.size()) catchment.cells[i]=c;
     catchment.elapsed=s.hydroTime;
-    if(!s.reservoirs.empty() && !catchment.cells.empty()) catchment.refresh();
+    if(s.columns.size()==Hydrology::count) catchment.columns=s.columns;
+    catchment.budget=s.hydroBudget;
+    if(!catchment.cells.empty()){
+        catchment.refresh(Params::I().get("ocean.tide",0),Params::I().get("ocean.salinity",35));
+        catchmentDirty=true;
+    }
     if(!foliageReady) return;
     if(!s.crabs.empty()) foliage.restoreWildlife(s.crabs);
     for(auto& seed:s.work.planted) plantSeed(foliage,foliageWeather,seed);
@@ -140,6 +147,16 @@ void Renderer::restoreSession(Checkpoint& s) {
 
 void Renderer::updateFieldwork(Checkpoint& s,double dt) {
     if(s.work.cuts.empty() && s.work.camps.empty()) return;
+    if(!s.work.camps.empty() && !catchment.heatWm2.empty()){
+        std::fill(catchment.heatWm2.begin(),catchment.heatWm2.end(),0);
+        for(const auto& camp:s.work.camps){
+            if(camp.powerW<=0) continue;
+            const int x=int(std::floor((camp.x-SWASH_X0)/Hydrology::dx));
+            const int z=int(std::floor((camp.z-SWASH_Z0)/Hydrology::dx));
+            if(x>=0 && z>=0 && x<Hydrology::nx && z<Hydrology::nz)
+                catchment.heatWm2[z*Hydrology::nx+x]+=0.15*camp.powerW/(Hydrology::dx*Hydrology::dx);
+        }
+    }
     size_t camp=0;
     for(auto& p:foliage.plants) {
         if(p.animal || p.looseOrgan) continue;
@@ -206,7 +223,10 @@ void Renderer::refreshBed(float cx,float cz,float radius) {
         });
     }
     if(!catchment.terrain.empty()) patch(Hydrology::nx,Hydrology::nz,Hydrology::dx,
-        [&](int k,float h){catchment.terrain[k]=h;});
+        [&](int k,float){
+            classifyGround(k,SWASH_X0+float((k%Hydrology::nx+0.5)*Hydrology::dx),
+                             SWASH_Z0+float((k/Hydrology::nx+0.5)*Hydrology::dx));
+        });
     shadowDirty=true;
 }
 

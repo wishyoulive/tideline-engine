@@ -206,7 +206,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         fprintf(stderr, "[vk] Render target allocation failed. Try a smaller resolution.\n");
         return false;
     }
-    if(!swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !catchmentStaging.mapped || !matTex.image){
+    if(!swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !surfaceTex.image || !catchmentStaging.mapped || !matTex.image){
         fprintf(stderr,"[vk] FATAL: coast texture allocation failed\n"); return false;
     }
     for(int i=0;i<5;i++) if(!coastStage[i].handle){ fprintf(stderr,"[vk] FATAL: coast staging allocation failed (%d)\n", i); return false; }
@@ -235,6 +235,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(18, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(19, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(20, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         // w3 foam population bindings
         .add(25, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(26, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
@@ -403,7 +404,7 @@ void Renderer::destroyImages(){
     di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex); di(cloudShapeTex);
     di(matTex);
     for(int k=0;k<2;k++){ di(swashTex[k]); di(bedTex[k]); di(shoreTex[k]); di(foamTex[k]); di(foamAuxTex[k]); }
-    di(catchmentTex);
+    di(catchmentTex); di(surfaceTex);
     g.destroyBuffer(catchmentStaging);
     for(int k=0;k<5;k++) g.destroyBuffer(coastStage[k]);
     g.destroyBuffer(footprintStaging);
@@ -523,7 +524,9 @@ void Renderer::createImages(int width, int height){
     static_assert(SHORE_NX==Grid::nx*8 && SHORE_NZ==Grid::nz*8);
     catchmentTex = g.createImage(Grid::nx,Grid::nz,VK_FORMAT_R32G32B32A32_SFLOAT,
                                 VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    catchmentStaging = g.createBuffer(Grid::count*sizeof(Grid::Snapshot),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    surfaceTex = g.createImage(Grid::nx,Grid::nz,VK_FORMAT_R32G32B32A32_SFLOAT,
+                              VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    catchmentStaging = g.createBuffer(Grid::count*(sizeof(Grid::Snapshot)+sizeof(Grid::SurfaceState)),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                       VMA_MEMORY_USAGE_CPU_TO_GPU,true);
     matTex = g.createImage(SHORE_NX, SHORE_NZ, VK_FORMAT_R8G8B8A8_UNORM,
                            VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -1840,6 +1843,7 @@ void Renderer::writeDescriptors(){
         writeImg(g, ds, 17, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 18, sampNoise);
         writeImg(g, ds, 19, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, ds, 20, surfaceTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 30, sampShadow);
         writeImg(g, ds, 25, foamTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 26, foamAuxTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -2384,7 +2388,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
             (float)P.get("sky.cloud.windX", 5.0), (float)P.get("sky.cloud.windZ", 1.8));
     set4(d, U_P16, (float)P.get("sky.cloud.density", 0.010), (float)P.get("sky.cloud.phase", 0.68),
             (float)P.get("post.saturation", 1.04), (float)P.get("sky.cloud.ambient", 0.85));
-    set4(d, U_P17, (float)VW / W, (float)P.get("ocean.lod", 1.0), (float)P.get("terrain.detail", 1.0),
+    set4(d, U_P17, (float)VW / W, (float)P.get("surface.energy", 1), (float)P.get("debug.surface", 0),
             (float)P.get("render.sharpness", 0.35));
     // W1 water optics clarity -> p18 slot 59
     precipitationCount = !lastCamUnder && d.f[U_P6][2] == 0.0f ? uint32_t(24000 * precip.intensity) : 0;
@@ -3115,6 +3119,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     }
     if(advanceParticles){
         int nsub = swashSubstepsFor(dt);
+        if(nsub<=0){ advanceCatchment(dt); uploadCatchment(cmd); }
         if(nsub > 0){
             recordSwashCompute(cmd, time, dt, nsub);
             writeSceneSwashDescriptors();
@@ -3354,11 +3359,17 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
     swAudio = {}; swTileAccum = 0;
     if(!gpu || !world) return;
     catchment.reset();
+    const auto p=scenePrecipitation(foliageWeather);
+    const double waterC=Params::I().get("ocean.temperatureC",18);
     using Grid = phys::Hydrology;
     for(int j=0;j<Grid::nz;++j) for(int i=0;i<Grid::nx;++i) {
         float x=SWASH_X0+(i+0.5f)*float(Grid::dx), z=SWASH_Z0+(j+0.5f)*float(Grid::dx);
-        catchment.terrain[j*Grid::nx+i]=std::max(world->heightAt(x,z),world->rockTopAt(x,z));
+        const int k=j*Grid::nx+i;
+        classifyGround(k,x,z);
+        const double temperature=catchment.terrain[k]<seaLevel ? waterC : p.airTempC;
+        catchment.columns[k]={temperature,temperature,0};
     }
+    catchment.refresh(seaLevel,Params::I().get("ocean.salinity",35));
     catchmentDirty=true;
     gpu->immediateSubmit([&](VkCommandBuffer cmd){ uploadCatchment(cmd); });
     refreshWaveField();
@@ -3493,6 +3504,16 @@ int Renderer::swashSubstepsFor(float dt){
     return nsub;
 }
 
+void Renderer::classifyGround(int i,float x,float z) {
+    using Material=phys::ColumnMaterial;
+    const double land=world->heightAt(x,z), boulder=world->rockTopAt(x,z);
+    catchment.terrain[i]=std::max(land,boulder);
+    const unsigned flags=unsigned(world->materialRec(world->materialIndexAt(x,z)).p[5].x);
+    catchment.substrate[i]=boulder>land || (flags&(MF_ROCK|MF_CLIFF)) ? Material::Rock :
+                          land<-5 ? Material::Water : (flags&MF_COHESIVE) || land>3 ?
+                          Material::Soil : Material::Sand;
+}
+
 void Renderer::advanceCatchment(double dt) {
     const auto p=scenePrecipitation(foliageWeather);
     auto& params=Params::I();
@@ -3502,7 +3523,29 @@ void Renderer::advanceCatchment(double dt) {
     f.tempC=p.airTempC;
     f.salinity=params.get("ocean.salinity",35);
     f.tide=params.get("ocean.tide",0);
-    f.evaporation*=std::clamp((1-foliageWeather.humidity)*2.5,0.0,2.5);
+    f.thermodynamic=params.get("surface.energy",1)>0.5;
+    f.reuse=params.get("lod.enabled",1)>0.5;
+    auto& b=f.boundary;
+    const double humidity=params.get("weather.humidity",-1);
+    b.humidity=std::clamp(humidity<0 ? foliageWeather.humidity : humidity,0.0,1.0);
+    f.evaporation*=std::clamp((1-b.humidity)*2.5,0.0,2.5);
+    b.seaC=params.get("ocean.temperatureC",18);
+    b.currentAm2=params.get("surface.current",0)*1e-9;
+    b.heatWm2=params.get("surface.heat",0);
+    b.windMs=params.get("wind.speed",4.5);
+    const double cloud=std::clamp(params.get("sky.clouds",0.16),0.0,1.0);
+    b.skyC=f.tempC-(1-0.85*cloud)*(20-12*b.humidity);
+    // Use the same atmospheric bands as surface lighting. The reference
+    // scene's radiance scale of six corresponds to one solar irradiance.
+    if(f.thermodynamic && catchment.elapsed+dt>=phys::Hydrology::interval-1e-9){
+        float tr[3]{};
+        V3 sun=World::sunDirection(params.get("sun.elevation",4),params.get("sun.azimuth",-9));
+        sunTransmittanceCpu(sun,params.get("sky.haze",1),tr);
+        const double direct=std::clamp(0.2126*tr[0]+0.7152*tr[1]+0.0722*tr[2],0.0,1.0);
+        const double diffuse=0.25*(1-direct);
+        b.solarWm2=1361*std::max(0.0f,sun.y)*(direct+diffuse)*(1-0.72*cloud)*
+                   std::max(0.0,params.get("sun.intensity",6)/6);
+    }
     catchmentDirty |= catchment.advance(dt,f);
 }
 
@@ -3510,17 +3553,24 @@ void Renderer::uploadCatchment(VkCommandBuffer cmd) {
     if(!catchmentDirty) return;
     using Grid=phys::Hydrology;
     auto& g=*gpu;
-    g.writeBuffer(catchmentStaging,catchment.image.data(),Grid::count*sizeof(Grid::Snapshot));
-    g.transition(cmd,catchmentTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                 VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
-    VkBufferImageCopy c{};
-    c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
-    c.imageExtent={Grid::nx,Grid::nz,1};
-    vkCmdCopyBufferToImage(cmd,catchmentStaging.handle,catchmentTex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&c);
-    g.transition(cmd,catchmentTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                 VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                 VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+    constexpr size_t offset=Grid::count*sizeof(Grid::Snapshot);
+    g.writeBuffer(catchmentStaging,catchment.image.data(),offset);
+    g.writeBuffer(catchmentStaging,catchment.surface.data(),Grid::count*sizeof(Grid::SurfaceState),offset);
+    auto upload=[&](Img& image,size_t start){
+        g.transition(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                     VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy c{};
+        c.bufferOffset=start;
+        c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+        c.imageExtent={Grid::nx,Grid::nz,1};
+        vkCmdCopyBufferToImage(cmd,catchmentStaging.handle,image.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&c);
+        g.transition(cmd,image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                     VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+    };
+    upload(catchmentTex,0);
+    upload(surfaceTex,offset);
     catchmentDirty=false;
 }
 
@@ -3663,7 +3713,7 @@ void Renderer::stepSwash(double time, float dt){
     refreshWaveField();
     writeWaveUbo();
     int nsub = swashSubstepsFor(dt);
-    if(nsub <= 0) return;
+    if(nsub <= 0){ advanceCatchment(dt); return; }
     if(coastBackend == 1){
         auto& g = *gpu;
         VkCommandBuffer cmd = g.beginCmd();
@@ -4135,6 +4185,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     }
     if(advanceParticles){
         int nsub = swashSubstepsFor(dt);
+        if(nsub<=0){ advanceCatchment(dt); uploadCatchment(frameCmd); }
         if(nsub > 0){
             recordSwashCompute(frameCmd, time, dt, nsub);
             writeSceneSwashDescriptors();

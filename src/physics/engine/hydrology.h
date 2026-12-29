@@ -1,5 +1,7 @@
 #pragma once
+#include "physics/engine/material_column.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -9,46 +11,84 @@ namespace tl::phys {
 // water equivalent), salt stores g/m². No device or rendering dependencies.
 struct Hydrology {
     static constexpr int nx=128, nz=80, count=nx*nz;
-    static constexpr double dx=2, interval=0.1, soilCapacity=5.0;
+    static constexpr double dx=2, interval=0.1, soilCapacity=columnSoilCapacity;
     struct Cell {
         double snow=0, water=0, salt=0, soil=0, brine=0;
     };
+    struct SurfaceState {
+        float temperatureC=15, salinity=0, conductivity=0, potential=0;
+    };
+    static_assert(sizeof(SurfaceState)==4*sizeof(float));
     struct Snapshot {
         float snow, liquid, crust, runoff; // SWE, surface film, solid salt, transfer depth [m]
     };
     struct Forcing {
         double rain=0, snow=0, tempC=20, tide=0, salinity=35;
         double evaporation=0.00004, infiltration=0.0015, drainage=0.0005;
+        // Keep the degree-day model available to CPU callers without a
+        // radiation boundary. Live worlds supply the boundary every tick.
+        bool thermodynamic=false, reuse=true;
+        ColumnForcing boundary{};
     };
     struct Budget {
         double precipitation=0, evaporation=0, drainage=0, marineSalt=0;
         double runoff=0, exportedSalt=0, leachedSalt=0;
+        double externalJ=0, exportedJ=0, jouleJ=0, groundC=0, sensibleJ=0;
+        // Joule heat is an internal transfer. It is already represented in
+        // the electrical work included in externalJ.
     } budget;
     static_assert(sizeof(Snapshot)==4*sizeof(float));
 
     std::vector<Cell> cells;
-    std::vector<double> terrain;
+    std::vector<double> terrain, heatWm2;
+    std::vector<ColumnMaterial> substrate;
+    std::vector<MaterialColumn> columns;
+    std::vector<SurfaceState> surface;
+    int solved=0, reused=0;
     std::vector<Snapshot> image;
     double elapsed=0;
 
     void reset() {
         cells.assign(count,{});
         terrain.assign(count,0);
+        heatWm2.assign(count,0);
+        substrate.assign(count,ColumnMaterial::Sand);
+        columns.assign(count,{});
+        surface.assign(count,{});
+        solved=reused=0;
         change.assign(count,{});
         image.assign(count,{});
         elapsed=0;
         budget={};
-        active=false;
+        active=false; pulse=false;
         dirty=true;
     }
 
+    // Stored energy includes ice, dissolved salt and dielectric field energy.
+    double energyJ() const {
+        long double total=0;
+        for(int i=0;i<int(cells.size());++i)
+            total+=columnEnergyJm2(columns[i],substrate[i],cells[i]);
+        return double(total*dx*dx);
+    }
+
+    void updateProperties(int i,const ColumnForcing& boundary) {
+        const auto flux=inspectMaterialColumn(columns[i],substrate[i],cells[i],boundary);
+        surface[i]={float(columns[i].surfaceC),float(flux.salinity),
+                    float(flux.conductivitySm),float(flux.potentialV)};
+    }
+
     // Called after a checkpoint or an external edit.
-    void refresh() {
+    void refresh(double tide=0, double seaSalinity=35) {
         active=elapsed>0;
         pulse=false;
         dirty=true;
         for(int i=0;i<count;++i) {
             const auto& c=cells[i];
+            ColumnForcing f;
+            f.seaSalinity=seaSalinity;
+            f.marine=terrain[i]<tide;
+            updateProperties(i,f);
             active |= c.snow>0 || c.water>0 || c.soil>0 || c.salt>0 || c.brine>0;
             image[i]={float(c.snow),float(c.water),float(std::max(0.0,c.salt-solubility*c.water)),0};
         }
@@ -61,7 +101,7 @@ struct Hydrology {
         bool changed=dirty;
         dirty=false;
         if(!(dt>0) || !std::isfinite(dt) || cells.size()!=count) return changed;
-        if(f.rain>0 || f.snow>0) active=true;
+        if(f.rain>0 || f.snow>0 || f.thermodynamic) active=true;
         if(!active) return changed;
         elapsed+=std::min(1.0,dt);
         if(elapsed<interval-1e-9) return changed;
@@ -77,8 +117,8 @@ struct Hydrology {
     bool activeWeather() const { return active; }
 
 private:
-    static constexpr double solubility=360.0; // g salt per kg liquid
-    struct Change { double water=0, salt=0; };
+    static constexpr double solubility=columnSolubility; // g salt per kg liquid
+    struct Change { double water=0, salt=0, enthalpy=0; };
     std::vector<Change> change;
     bool active=false, dirty=true, pulse=false;
 
@@ -91,34 +131,118 @@ private:
         const double soak=std::max(0.0,f.infiltration)*dt;
         const double drain=std::max(0.0,f.drainage)*dt;
         Budget step;
-        budget.precipitation+=(liquid+frozen)*count*dx*dx;
+        constexpr double area=dx*dx;
+        using namespace column_detail;
+        ColumnForcing boundary=f.boundary;
+        boundary.airC=f.tempC;
+        boundary.seaSalinity=f.salinity;
+        boundary.rainKgM2s=liquid/dt;
+        boundary.snowKgM2s=frozen/dt;
+        // Empty columns with identical inputs have the same exact solution.
+        // Keep one result per material and immersion state, never sharing
+        // mobile water, salt, incoming heat or spatial fluxes between cells.
+        struct Cache {
+            bool valid=false;
+            MaterialColumn before, after;
+            ColumnFlux flux;
+        };
+        std::array<Cache,8> cache{};
+        solved=reused=0;
+        budget.precipitation+=(liquid+frozen)*count*area;
         std::fill(change.begin(),change.end(),Change{});
+        bool mobile=false;
         for(int i=0;i<count;++i) {
             auto& c=cells[i];
-            c.snow+=frozen;
+            auto& s=columns[i];
             const bool marine=terrain[i]<f.tide;
-            const double melt=marine ? c.snow : std::min(c.snow,thaw);
-            c.snow-=melt;
-            c.water+=liquid+melt;
-            if(marine) continue;
-            // Aerosol deposition above the tide line. The dry crust can
-            // dissolve again at the next rain or snowmelt event.
-            double spray=dt*0.00005*std::max(0.0,f.salinity)
+            // Salt arriving as dry aerosol dissolves with a finite heat cost.
+            double spray=marine ? 0 : dt*0.00005*std::max(0.0,f.salinity)
                          *std::max(0.0,1.0-(terrain[i]-f.tide)/0.85);
-            c.salt+=spray;
-            step.marineSalt+=spray*dx*dx;
-            const double loss=std::min(c.water,evap);
-            c.water-=loss;
-            step.evaporation+=loss*dx*dx;
+            if(spray>0){
+                const double dissolved=columnDissolvedGm2(c.water,c.salt);
+                c.salt+=spray;
+                step.marineSalt+=spray*area;
+                if(f.thermodynamic){
+                    const double cap=skinCapacity(medium(substrate[i]),c)+w3d::Cl*c.water+w3d::Ci*c.snow;
+                    s.surfaceC+=(saltCp*spray*(f.tempC-s.surfaceC)-
+                        dissolution*(columnDissolvedGm2(c.water,c.salt)-dissolved))/cap;
+                    step.externalJ+=f.tempC*saltCp*spray*area;
+                }
+            }
+            const double incoming=liquid*w3d::Cl*f.tempC+frozen*(w3d::Ci*std::min(0.,f.tempC)-w3d::Lf0);
+            if(f.thermodynamic && marine){
+                // A change in tide can inundate a film, crust or snowpack.
+                // Route these stores and the new precipitation to the sea
+                // with their own enthalpy, without warming the seabed.
+                const double water=c.water+c.snow+liquid+frozen;
+                const double exported=(w3d::Cl*c.water+w3d::Ci*c.snow+saltCp*c.salt)*s.surfaceC
+                    -w3d::Lf0*c.snow+dissolution*columnDissolvedGm2(c.water,c.salt);
+                step.externalJ+=incoming*area;
+                step.exportedJ+=(exported+incoming)*area;
+                step.runoff+=water*area;
+                step.exportedSalt+=c.salt*area;
+                image[i].runoff+=float(0.001*water);
+                pulse|=water>0;
+                c.water=c.snow=c.salt=0;
+            } else {
+                c.snow+=frozen;
+                c.water+=liquid;
+            }
+            if(f.thermodynamic){
+                boundary.marine=marine;
+                boundary.heatWm2=f.boundary.heatWm2+heatWm2[i];
+                auto& memo=cache[2*int(substrate[i])+int(marine)];
+                const bool shared=f.reuse && heatWm2[i]==0 && c.water==0 && c.snow==0 &&
+                                  c.salt==0 && c.brine==0 && c.soil==0;
+                ColumnFlux flux;
+                if(shared && memo.valid && memo.before.surfaceC==s.surfaceC &&
+                   memo.before.deepC==s.deepC && memo.before.chargeCm2==s.chargeCm2){
+                    s=memo.after;
+                    flux=memo.flux;
+                    ++reused;
+                } else {
+                    const auto before=s;
+                    flux=advanceMaterialColumn<false>(s,substrate[i],c,boundary,dt);
+                    ++solved;
+                    if(shared && c.water==0 && c.snow==0) memo={true,before,s,flux};
+                }
+                const double delivered=marine ? 0 : incoming-flux.precipitationJm2;
+                step.externalJ+=(delivered+flux.netHeatJm2+flux.electricalWorkJm2)*area;
+                step.sensibleJ+=flux.sensibleJm2*area;
+                step.jouleJ+=flux.jouleJm2*area;
+                step.groundC+=flux.groundChargeCm2*area;
+                step.evaporation+=flux.evaporationKgM2*area;
+                surface[i]={float(s.surfaceC),float(flux.salinity),
+                            float(flux.conductivitySm),float(flux.potentialV)};
+            } else {
+                const double melt=marine ? c.snow : std::min(c.snow,thaw);
+                c.snow-=melt;
+                c.water+=melt;
+                if(!marine){
+                    const double loss=std::min(c.water,evap);
+                    c.water-=loss;
+                    step.evaporation+=loss*area;
+                }
+            }
+            if(marine) continue;
             const double infiltrated=std::min({c.water,soak,std::max(0.0,soilCapacity-c.soil)});
-            const double dissolved=infiltrated*std::min(solubility,c.salt/std::max(c.water,1e-15));
+            const double dissolved=std::min(c.salt,infiltrated*std::min(solubility,c.salt/std::max(c.water,1e-15)));
             c.water-=infiltrated; c.soil+=infiltrated;
             c.salt-=dissolved; c.brine+=dissolved;
+            if(f.thermodynamic && infiltrated>0){
+                const double carried=w3d::Cl*infiltrated+saltCp*dissolved;
+                s.deepC+=carried*(s.surfaceC-s.deepC)/deepCapacity(medium(substrate[i]),c);
+            }
+            mobile|=c.water>0.04;
             const double percolated=std::min(c.soil,drain);
-            const double leached=percolated*c.brine/std::max(c.soil,1e-15);
+            const double leached=std::min(c.brine,percolated*c.brine/std::max(c.soil,1e-15));
             c.soil-=percolated; c.brine-=leached;
             step.drainage+=percolated*dx*dx;
             step.leachedSalt+=leached*dx*dx;
+            if(f.thermodynamic){
+                step.exportedJ+=((w3d::Cl*percolated+saltCp*leached)*s.deepC+dissolution*leached)*area;
+                if(infiltrated>0 || percolated>0) updateProperties(i,boundary);
+            }
         }
 
         // Manning sheet flow. Every pair shares one transfer. Each donor
@@ -136,20 +260,36 @@ private:
             change[a].water-=water; change[b].water+=water;
             change[a].salt-=salt; change[b].salt+=salt;
         };
-        for(int j=0;j<nz;++j) for(int i=0;i<nx;++i) {
+        if(mobile) for(int j=0;j<nz;++j) for(int i=0;i<nx;++i) {
             const int k=j*nx+i;
             if(i+1<nx) flow(k,k+1);
             if(j+1<nz) flow(k,k+nx);
         }
         for(int i=0;i<count;++i) {
             auto& c=cells[i];
-            c.water+=change[i].water;
-            c.salt+=change[i].salt;
+            auto& s=columns[i];
+            boundary.marine=terrain[i]<f.tide;
+            if(f.thermodynamic && (change[i].water!=0 || change[i].salt!=0 || change[i].enthalpy!=0)){
+                const auto m=medium(substrate[i]);
+                const double h=skinEnergy(m,c,s.surfaceC)+change[i].enthalpy;
+                c.water+=change[i].water;
+                c.salt+=change[i].salt;
+                const double capacity=skinCapacity(m,c)+w3d::Cl*c.water+w3d::Ci*c.snow;
+                s.surfaceC=(h+w3d::Lf0*c.snow-dissolution*columnDissolvedGm2(c.water,c.salt))/capacity;
+                updateProperties(i,boundary);
+            } else {
+                c.water+=change[i].water;
+                c.salt+=change[i].salt;
+            }
             if(terrain[i]<f.tide) {
                 image[i].runoff+=float(0.001*c.water);
                 pulse|=c.water>0;
                 step.runoff+=c.water*dx*dx;
                 step.exportedSalt+=c.salt*dx*dx;
+                if(f.thermodynamic){
+                    step.exportedJ+=area*((w3d::Cl*c.water+saltCp*c.salt)*s.surfaceC+
+                                         dissolution*columnDissolvedGm2(c.water,c.salt));
+                }
                 c.water=c.salt=0;
             }
             image[i].snow=float(c.snow);
@@ -162,6 +302,11 @@ private:
         budget.marineSalt+=step.marineSalt;
         budget.exportedSalt+=step.exportedSalt;
         budget.runoff+=step.runoff;
+        budget.externalJ+=step.externalJ;
+        budget.exportedJ+=step.exportedJ;
+        budget.jouleJ+=step.jouleJ;
+        budget.groundC+=step.groundC;
+        budget.sensibleJ+=step.sensibleJ;
     }
 };
 

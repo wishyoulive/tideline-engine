@@ -8,7 +8,11 @@ namespace tl::phys {
 // A patch stores edits, never a second copy of the procedural heightfield.
 struct Fieldwork {
     struct Cut { double fraction=0, yaw=0, angle=0, speed=0; };
-    struct Camp { double x=0, y=0, z=0, fuel=0; bool roof=false; };
+    struct Camp {
+        double x=0, y=0, z=0, fuel=0;
+        bool roof=false;
+        double powerW=0; // burn rate for this tick, recomputed after loading
+    };
     struct Planting { double x,y,z; uint32_t seed; };
     std::map<uint32_t,float> elevation;
     std::map<uint32_t,Cut> cuts;
@@ -99,6 +103,7 @@ struct Fieldwork {
         sheltered=false;
         warmth=0;
         for (auto& c:camps) {
+            c.powerW=0;
             double range2=(c.x-x)*(c.x-x)+(c.z-z)*(c.z-z);
             if (c.roof) {
                 if (std::abs(c.x-x)<1.05 && std::abs(c.z-z)<0.94) sheltered=true;
@@ -107,7 +112,8 @@ struct Fieldwork {
                 const double rate=0.00032*(1+0.12*env.windSpeed);
                 double burn=std::min(rate,c.fuel/dt);
                 c.fuel=std::max(0.0,c.fuel-dt*(burn+0.008*env.rain));
-                warmth+=burn*16e6*0.20/(4*rd::kPi*(0.24+range2)*8);
+                c.powerW=burn*16e6;
+                warmth+=c.powerW*0.20/(4*rd::kPi*(0.24+range2)*8);
             }
         }
         if(sheltered){ env.rain*=0.05; env.windSpeed*=0.22; }

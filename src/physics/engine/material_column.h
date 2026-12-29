@@ -218,7 +218,7 @@ inline double columnEnergyJm2(const MaterialColumn& s, ColumnMaterial material,
                               const Cell& c) noexcept {
     using namespace column_detail;
     const Medium m=medium(material);
-    return skinEnergy(m,c,s.surfaceC)+deepCapacity(m,c)*s.deepC+
+    return skinEnergy(m,c,s.surfaceC)+deepCapacity(m,c)*s.deepC+dissolution*c.brine+
            0.5*s.chargeCm2*s.chargeCm2*pathM/(Constants::eps0*m.dielectric);
 }
 

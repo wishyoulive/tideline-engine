@@ -81,6 +81,8 @@ const Item kWater[] = {
     {"ocean.salinity", "Sea spray salinity"},
     {"weather.precipitation", "Precipitation (-1 live)"},
     {"weather.airTempC", "Temperature (-100 live)"},
+    {"weather.humidity", "Humidity (-1 live)"},
+    {"ocean.temperatureC", "Sea temperature (C)"},
     {"weather.lightning", "Lightning and thunder"},
     {"swash.friction", "Manning friction n"},
 };
@@ -105,6 +107,10 @@ const Item kSim[] = {
     {"foliage.growth", "Foliage live growth rate"},
     {"foliage.windResponse", "Foliage wind response"},
     {"foliage.density", "Foliage density (world start)"},
+    {"surface.energy", "Ground heat and brine"},
+    {"surface.current", "Ground current (nA/m2)"},
+    {"surface.heat", "Extra heat (W/m2)"},
+    {"debug.surface", "Ground diagnostic (0-4)"},
     {"sim.timeScale", "Time scale"},
     {"sim.maxDt", "Max frame dt"},
     {"core.gravity", "Gravity (m/s^2)"},
@@ -181,7 +187,7 @@ bool isToggle(const Param* p){
     const auto& key = p->path;
     return key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
-           key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl";
+           key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy";
 }
 bool inRect(int x, int y, int rx, int ry, int rw, int rh){
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
@@ -276,7 +282,7 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
                 float frac = clampf((float)(mx - L.trackX) / (float)std::max(1, L.trackW), 0.0f, 1.0f);
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
                 if(p->path == "render.quality" || p->path == "swash.substeps" ||
-                   p->path == "lod.maxLevel") nv = std::round(nv);
+                   p->path == "lod.maxLevel" || p->path == "debug.surface") nv = std::round(nv);
                 if(p->path == "render.textureMiB"){
                     int index = (int)std::round(frac * 6.0f);
                     nv = index ? (128 << index) : 0;

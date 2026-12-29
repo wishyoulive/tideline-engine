@@ -18,6 +18,8 @@ struct Region {
     std::map<uint32_t,uint32_t> footprints;
     std::map<uint32_t,phys::Hydrology::Cell> reservoirs;
     double hydroTime=0;
+    std::vector<phys::MaterialColumn> columns;
+    phys::Hydrology::Budget hydroBudget;
 
     std::vector<phys::fol::Crab> crabs;
 };

@@ -62,7 +62,7 @@ struct Archive {
     }
 };
 
-void region(Archive& a, Region& s){
+void region(Archive& a, Region& s, uint32_t version){
     auto& w=s.work;
     a(w.timber,w.sand,w.edge,w.exposure);
     a.good &= w.timber>=0 && w.sand>=0 && w.edge>=0 && w.edge<=1 && w.exposure>=0 && w.exposure<=1;
@@ -97,15 +97,28 @@ void region(Archive& a, Region& s){
             a.good &= c.snow>=0 && c.water>=0 && c.salt>=0 && c.soil>=0 &&
                       c.soil<=phys::Hydrology::soilCapacity+1e-8 && c.brine>=0;
         });
+    if(version>=2){
+        a.list(s.columns,phys::Hydrology::count,[&](auto& c){
+            a(c.surfaceC,c.deepC,c.chargeCm2);
+            a.good &= c.surfaceC>-273.15 && c.surfaceC<=1500 && c.deepC>-273.15 &&
+                      c.deepC<=1500 && std::abs(c.chargeCm2)<1e-3;
+        });
+        a.good &= s.columns.empty() || s.columns.size()==phys::Hydrology::count;
+        auto& b=s.hydroBudget;
+        a(b.precipitation,b.evaporation,b.drainage,b.marineSalt,b.runoff,b.exportedSalt,b.leachedSalt,
+          b.externalJ,b.exportedJ,b.jouleJ,b.groundC,b.sensibleJ);
+        a.good &= b.precipitation>=0 && b.drainage>=0 && b.marineSalt>=0 && b.runoff>=0 &&
+                  b.exportedSalt>=0 && b.leachedSalt>=0 && b.jouleJ>=0;
+    }
     a.list(s.crabs,64,[&](auto& c){
         a(c.x,c.z,c.vx,c.vz,c.yaw,c.gait,c.reserveKg,c.age,c.wasteKg,c.trait,c.generation,c.alive);
     });
 }
 
 bool encode(Archive& a, Checkpoint& s) {
-    uint32_t tag=0x45444954, version=1;
+    uint32_t tag=0x45444954, version=2;
     a(tag,version);
-    if(tag!=0x45444954 || version!=1) return false;
+    if(tag!=0x45444954 || version<1 || version>2) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||
@@ -114,7 +127,7 @@ bool encode(Archive& a, Checkpoint& s) {
     auto& p=s.player;
     a(p.waterKg,p.energyJ,p.stomachWaterKg,p.stomachFoodKg,p.stomachSaltKg,
       p.fatigue,p.wetness,p.chill,p.biteCooldown);
-    region(a,s);
+    region(a,s,version);
     uint32_t count=uint32_t(s.sectors.size());
     a(count);
     if(count>256 || !a.good) return false;
@@ -122,12 +135,12 @@ bool encode(Archive& a, Checkpoint& s) {
         int64_t id=0;
         a(id);
         if(!a.good || id< -150000 || id>150000 || s.sectors.count(id) || s.sector==id) return false;
-        region(a,s.sectors[id]);
+        region(a,s.sectors[id],version);
     } else for(auto& entry:s.sectors){
         int64_t id=entry.first;
         if(id< -150000 || id>150000 || id==s.sector) return false;
         a(id);
-        region(a,entry.second);
+        region(a,entry.second,version);
     }
     return a.good;
 }

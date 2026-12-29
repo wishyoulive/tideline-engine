@@ -751,7 +751,10 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 auto surface = renderer.surfaceAt(cam.pos.x,cam.pos.z);
                 phys::PlayerEnvironment env;
                 env.airTempC = precip.airTempC;
-                env.humidity = liveOk ? livePhysics.humidity : 0.62;
+                env.groundC=surface.surfaceC;
+                env.waterC=P.get("ocean.temperatureC",18);
+                env.humidity = P.get("weather.humidity",-1);
+                if(env.humidity<0) env.humidity=liveOk ? livePhysics.humidity : 0.62;
                 env.windSpeed = P.getf("wind.speed",4.5f);
                 env.rain = precip.liquid();
                 env.depth = std::max(0.0,surface.elevation()-ctl.walker.feet.y);
@@ -918,7 +921,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             fw.windSpeed = FP.get("wind.speed", 4.5);
             fw.windDirRad = FP.get("wind.angle", 0.0);
             fw.airTempC = precip.airTempC;
-            fw.humidity = liveOk ? (double)livePhysics.humidity : 0.62;
+            fw.humidity=P.get("weather.humidity",-1);
+            if(fw.humidity<0) fw.humidity=liveOk ? (double)livePhysics.humidity : 0.62;
             fw.rainRate = precip.intensity * Precipitation::maxFlux;
             fw.cloudCover = FP.get("sky.clouds", 0.16);
             fw.sunElevationRad = FP.get("sun.elevation", 12.0) * 3.14159265358979323846 / 180.0;

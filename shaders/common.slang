@@ -50,7 +50,7 @@ struct FrameUB {
     float4 p14;          // W5: x=flare strength, y=godray strength, z=bloom threshold, w=bloom knee
     float4 p15;          // W5: x=cloud base alt, y=cloud top alt, z,w=cloud wind xz [m/s]
     float4 p16;          // W5: x=cloud extinction sigma [1/m], y=cloud phase g, z=post saturation, w=cloud ambient
-    float4 p17;          // W5: x=renderScale, y=ocean lod, z=terrain detail, w=upscale sharpness
+    float4 p17;          // W5: x=renderScale, y=surface energy, z=surface diagnostic, w=upscale sharpness
     float4 reflVP_R0;    // W1: reflection camera view-projection rows (mirrored about sea level)
     float4 reflVP_R1;
     float4 reflVP_R2;

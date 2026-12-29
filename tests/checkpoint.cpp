@@ -45,6 +45,10 @@ int main(){
     s.strikes.push_back({3,{1,2,3},90});
     s.crabs.emplace_back().x=-17.3;
     s.reservoirs[150].snow=0.127;
+    s.columns.resize(phys::Hydrology::count);
+    s.columns[150]={-7.5,1.25,-0.3e-8};
+    s.hydroBudget.jouleJ=650;
+    s.hydroBudget.externalJ=-1300;
     s.footprints[27]=0xa23fee;
     s.sectors[1].work.elevation[7]=0.0625;
     assert(s.save("test.sav") && s.save("test.sav"));
@@ -55,7 +59,13 @@ int main(){
     assert(loaded.player.waterKg==1.4 && loaded.crabs[0].x==-17.3);
     assert(loaded.reservoirs[150].snow==0.127 && loaded.footprints[27]==0xa23fee);
     assert(loaded.sectors[1].work.elevation[7]==0.0625);
+    assert(loaded.columns.size()==phys::Hydrology::count && loaded.columns[150].surfaceC==-7.5);
+    assert(loaded.columns[150].deepC==1.25 && loaded.columns[150].chargeCm2==-0.3e-8);
+    assert(loaded.hydroBudget.jouleJ==650 && loaded.hydroBudget.externalJ==-1300);
     assert(loaded.save("copy.sav"));
+    loaded.columns.pop_back();
+    assert(!loaded.save("copy.sav"));
+    loaded.columns.push_back({});
     loaded.hydroTime=phys::Hydrology::interval;
     assert(!loaded.save("copy.sav"));
     loaded.hydroTime=0;

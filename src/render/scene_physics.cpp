@@ -34,6 +34,18 @@ phys::Surface Renderer::surfaceAt(double x, double z) const {
     s.normal = {n.x,n.y,n.z};
     s.material = world->materialIndexAt(float(x),float(z));
     s.hard = (uint32_t(world->materialRec(s.material).p[5].x) & MF_ROCK) != 0;
+    using Grid=phys::Hydrology;
+    if(!catchment.surface.empty() && x>=SWASH_X0 && z>=SWASH_Z0 &&
+       x<SWASH_X0+Grid::nx*Grid::dx && z<SWASH_Z0+Grid::nz*Grid::dx){
+        const int k=int((z-SWASH_Z0)/Grid::dx)*Grid::nx+int((x-SWASH_X0)/Grid::dx);
+        const auto& m=catchment.surface[k];
+        s.surfaceC=m.temperatureC;
+        s.salinity=m.salinity;
+        s.conductivitySm=m.conductivity;
+        s.potentialV=m.potential;
+        const auto& moisture=catchment.cells[k];
+        s.wetness=std::clamp(moisture.water*3,0.0,1.0);
+    }
     // Sample the same deformation map as canonicalBedElev in the swash kernel.
     if (footprintStamps && !s.hard) {
         const int u = int((x+80)*FOOTPRINT_RES/160), v = int((z+24)*FOOTPRINT_RES/160);
@@ -45,7 +57,7 @@ phys::Surface Renderer::surfaceAt(double x, double z) const {
     auto apply = [&](double depth, double qx, double qz, double wet, double dz) {
         if (!std::isfinite(depth+qx+qz+wet+dz)) return;
         s.depth = std::max(0.0,depth);
-        s.wetness = std::clamp(wet,0.0,1.0);
+        s.wetness = std::max(s.wetness,std::clamp(wet,0.0,1.0));
         if (!s.hard) s.bed += dz;
         if (depth>0.002) {
             s.current = {qx/depth,0,qz/depth};

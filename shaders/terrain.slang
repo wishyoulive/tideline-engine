@@ -18,6 +18,7 @@
 [[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 foam population: Ft,Fr,Gb,Nb
 [[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // w3 aux: dx,dz,Ns,age
 [[vk::binding(27, 0)]] Texture2D<float4> oceanFoamTex; // w3 reserved placeholder
+[[vk::binding(20, 0)]] Texture2D<float4> surfaceTex; // skin temperature, salinity, conductivity, potential
 [[vk::binding(19, 0)]] Texture2D<float4> catchmentTex; // snow, film, salt crust, runoff
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
@@ -189,6 +190,16 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // The catchment and swash grids cover the same footprint at different resolutions.
     float2 catchUV = (p-float2(SWASH_X0,SWASH_Z0))/float2(SWASH_X1-SWASH_X0,SWASH_Z1-SWASH_Z0);
     float3 stores = catchmentTex.SampleLevel(sampClamp,catchUV,0).xyz * domBlend;
+    float4 ground = surfaceTex.SampleLevel(sampClamp,catchUV,0);
+    if (u.p17.z>0.5 && u.p5.x<0.5) {
+        float a = u.p17.z<1.5 ? saturate((ground.x+15.0)/65.0) :
+                  u.p17.z<2.5 ? saturate(ground.y/70.0) :
+                  u.p17.z<3.5 ? saturate((log2(max(ground.z,1.0e-12))*0.30103+12.0)/13.0) :
+                  0.5+0.5*sign(ground.w)*saturate(log2(1.0+abs(ground.w))/12.0);
+        float3 cold = lerp(float3(0.01,0.02,0.28),float3(0.02,0.95,0.83),saturate(a*2.0));
+        float3 thermal = lerp(cold,float3(1.65,0.13,0.01),saturate(2.0*a-1.0));
+        return float4(thermal*domBlend,1.0);
+    }
     wet = max(wet,saturate(stores.y*3.0)*saturate(wetParam));
     float sedTint = saturate(sed * 20.0);          // bed.g [kg/m^2], cap 0.2
     float sheetCover = smoothstep(SWASH_DRY_EPS, 0.004, h);
@@ -504,7 +515,12 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float crust = smoothstep(0.08,1.4,stores.z)*(1.0-wet)*exposed;
         float3 irradiance = sunRad*sh*saturate(dot(Ns,L))/PI + amb;
         col = lerp(col, irradiance*float3(0.77,0.76,0.71),0.58*crust);
-        col = lerp(col,irradiance*float3(0.81,0.86,0.92)*(1.0-0.32*fpComp),snow);
+        // Partial melting exposes darker grains. Liquid salt suppresses
+        // freezing in a thin surface film even when the air is below zero.
+        float melt = u.p17.y * smoothstep(-1.4,0.8,ground.x+0.055*min(ground.y,70.0));
+        float glaze = melt*saturate(stores.y*7.0+fpComp);
+        float3 snowAlbedo=lerp(float3(0.81,0.86,0.92),float3(0.48,0.58,0.68),glaze);
+        col = lerp(col,irradiance*snowAlbedo*(1.0-0.32*fpComp),snow);
     }
 
     // ---------------- aerial haze / distance fog toward horizon sky (shared with ocean)

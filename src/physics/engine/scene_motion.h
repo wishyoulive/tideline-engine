@@ -12,6 +12,7 @@ struct Surface {
     rd::Vec3 normal{0,1,0};
     int material = 0;
     bool hard = false;
+    double surfaceC=20, salinity=0, conductivitySm=0, potentialV=0;
     double elevation() const { return bed + depth; }
 };
 struct Obstacle {
