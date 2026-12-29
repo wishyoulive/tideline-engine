@@ -39,20 +39,29 @@ struct VSOut {
     [[vk::location(3)]] float3 info : TEXCOORD3;
 };
 
+// Only the aggregate draw uses instance 1. Negative flags on the same
+// stream identify beach gravel that is independent of the parent rock.
+float3 aggregatePose(VSIn i, uint instance) {
+    float3 p=i.pos;
+    if(instance==1u && i.info.z>=0.0)
+        p.y+=worldData[0].rock[uint(i.info.y)].centerRad.w;
+    return p;
+}
+
 [shader("vertex")]
-VSOut rock_vs_main(VSIn i) {
+VSOut rock_vs_main(VSIn i, uint instance : SV_VulkanInstanceID) {
     VSOut o;
-    o.wp = i.pos;
+    o.wp = aggregatePose(i,instance);
     o.wn = i.nrm;
     o.localQ = i.localQ;
     o.info = i.info;
-    o.pos = worldToClip(i.pos);
+    o.pos = worldToClip(o.wp);
     return o;
 }
 
 [shader("vertex")]
-float4 depth_vs_main(VSIn i) : SV_Position {
-    return worldToClip(i.pos);
+float4 depth_vs_main(VSIn i, uint instance : SV_VulkanInstanceID) : SV_Position {
+    return worldToClip(aggregatePose(i,instance));
 }
 
 [shader("fragment")]

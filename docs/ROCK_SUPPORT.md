@@ -72,3 +72,44 @@ partial excavation, a single-texel ridge, bilinear saddles, destructive
 cuts, terrain boundaries, invalid inputs and cache reuse. A separate
 brute-force reference checks rock pairs using vertex projections and
 all projected edge crossings.
+
+## Live settlement
+
+**Q** removes sand. A shovel may reach 0.60 m beneath a boulder if the
+near edge on the player's side is open. **B** still needs exposed ground.
+The tool changes one sample in the bilinear bed. Breaking a supporting
+stone can also release its neighbours. A beach pebble follows the height
+change under its centre without rerolling the scatter for the whole beach.
+
+`RockDynamics` steps awakened boulders at 120 Hz, lower supports first.
+A falling boulder has one vertical degree of freedom. The model does
+not resolve tipping or lateral creep. Exposed partial supports can carry
+the full load. The downwards acceleration includes buoyancy from a
+submerged ellipsoid cap scaled to the remaining rock volume. Eight
+water probes around the perimeter estimate local free-surface height.
+Water drag uses the wet projected area and a quadratic resistance law.
+The implicit midpoint step measures gravitational work, buoyant work,
+drag dissipation and kinetic energy at first contact. A collision with
+another falling stone uses an inelastic normal impulse.
+
+The water solver receives a radial impulse from the drag budget. It does
+not solve flow beneath an overhang. Local bathymetry, hydraulic roughness,
+gas port heights, shadows, acoustic occlusion, impact sound and the contact
+mesh track the rock's changing height. The BVH keeps its triangle order
+and updates the bounding boxes. The render path reuses vertex buffers
+and applies offsets from a fixed bake pose, including on a mid-fall load.
+A cut still requires rebuilding the newly exposed geometry.
+
+Version 15 stores the solver clock, active set, descent and speed, and
+the depth when each cut was made. Older strikes start at the original
+pose. In each checkpoint, replay the cuts at their recorded depths
+before restoring the final pose and fragment motion.
+
+Run `python3 tests/run_features.py rock_support rock_dynamics checkpoint`.
+The CPU suite also moves an acoustic/contact mesh through 80 elevations
+and checks the original intersection and mineral properties on return.
+After a Linux build, `python3 tests/run_water_contact.py` exercises the
+shovel, sleep, save and restoration on both coast backends. Run
+`build/rock_fall_scene gpu build/drop` for six comparison images. On
+the Intel HD 630, the mid-air and landing frames each reproduced exactly
+after a reload in the dry test on both backends.

@@ -38,6 +38,13 @@ public:
     void reset(const RockRec&,const MaterialRec&,double tempC=15,double pressurePa=101325);
     GasFlux advance(double dt,const GasBoundary&);
     GasFlux recut(const RockRec&,const MaterialRec&,const GasBoundary& = {});
+    // Translate the pressure boundary without resetting conserved contents.
+    void translate(double dy) {
+        for(auto& c:cells) if(c.volume>0) {
+            c.lower+=dy; c.upper+=dy;
+            c.portLow+=dy; c.portHigh+=dy;
+        }
+    }
     GasInventory inventory(int index=-1) const;
     double pressurePa(int index=0) const;
     double temperatureC(int index=0) const;

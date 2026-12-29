@@ -59,6 +59,7 @@ class RockDynamics {
 public:
     void reset(const World& w);
     const RockMotionState& state() const { return current; }
+    float referenceY(size_t id) const {return reference.at(id).centerRad.y;}
     // Apply saved cuts to original coordinates, then apply the final drop.
     // This also makes repeatedly loading the same checkpoint idempotent.
     void rewind(World& w);

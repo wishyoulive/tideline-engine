@@ -18,7 +18,8 @@ public:
     };
 
     void build(const std::vector<float>& vertices, const std::vector<uint32_t>& indices,
-               const std::vector<RockRec>& rocks, const std::vector<MaterialRec>& materials) {
+               const std::vector<RockRec>& rocks, const std::vector<MaterialRec>& materials,
+               const GravelGeometry* gravel=nullptr) {
         triangles.clear();
         nodes.clear();
         restY.clear();
@@ -32,6 +33,7 @@ public:
             const float* v = vertices.data() + 12 * i;
             return V3{v[0], v[1], v[2]};
         };
+        size_t pebble=0;
         for (size_t i = 0; i + 2 < indices.size(); i += 3) {
             uint32_t a = indices[i], b = indices[i+1], c = indices[i+2];
             if (std::max({a,b,c}) >= vertices.size() / 12) continue;
@@ -39,7 +41,13 @@ public:
             if (rock >= rocks.size()) continue;
             int material = int(rocks[rock].ident.y);
             if (material < 0 || size_t(material) >= media.size()) continue;
-            const int target = vertices[12*a+11] < 0 ? -1 : int(rock);
+            int target = vertices[12*a+11] < 0 ? -1 : int(rock);
+            if(target<0 && gravel && a>=gravel->base) {
+                const auto& pieces=gravel->pieces;
+                while(pebble<pieces.size() && pieces[pebble].first+pieces[pebble].count<=a-gravel->base)
+                    ++pebble;
+                if(pebble<pieces.size()) target=-2-int(pebble);
+            }
             triangles.push_back({point(a), point(b), point(c), material, target});
             if (target>=0 && rock<bounds.size()) {
                 const auto& t=triangles.back();
@@ -66,8 +74,9 @@ public:
     // Match a vertical translation in the vertex shader. Reference
     // coordinates are captured only when the first rock moves. Keeping
     // them avoids drift over thousands of small translations.
-    void refitVertical(const std::vector<RockRec>& rocks,uint64_t mask) {
-        if(!mask || rocks.size()!=aggregate.size() || nodes.empty()) return;
+    void refitVertical(const std::vector<RockRec>& rocks,uint64_t mask,
+                       const GravelGeometry* gravel=nullptr) {
+        if((!mask && !gravel) || rocks.size()!=aggregate.size() || nodes.empty()) return;
         if(restY.empty()) {
             for(size_t i=0;i<bounds.size();++i) restCenter[i]=aggregate[i].centerRad.y;
             restY.reserve(triangles.size());
@@ -95,8 +104,13 @@ public:
             for(uint32_t j=n.first;j<n.end;++j) {
                 auto& t=triangles[j];
                 bool moved=unsigned(t.rock)<bounds.size() && (mask&(uint64_t(1)<<t.rock));
-                if(moved) {
-                    float d=shift[t.rock];
+                bool pebble=gravel && t.rock<=-2 && size_t(-t.rock-2)<gravel->pieces.size();
+                if(moved || pebble) {
+                    float d;
+                    if(pebble){
+                        const auto& p=gravel->pieces[-t.rock-2];
+                        d=p.offset-p.baked;
+                    } else d=shift[t.rock];
                     t.a.y=restY[j].x+d; t.b.y=restY[j].y+d; t.c.y=restY[j].z+d;
                 }
                 float y0=std::min({t.a.y,t.b.y,t.c.y}), y1=std::max({t.a.y,t.b.y,t.c.y});
@@ -143,7 +157,7 @@ private:
                 if (d <= (target>=0 ? 0.f : 0.001f) || d >= limit) continue;
                 limit = d;
                 const MaterialRec& m = media[t.material];
-                hit = {d, normalize(det > 0 ? cross(e,f) : cross(f,e)), t.material, m.p[0].w, m.p[5].w, t.rock};
+                hit = {d, normalize(det > 0 ? cross(e,f) : cross(f,e)), t.material, m.p[0].w, m.p[5].w, std::max(-1,t.rock)};
                 found = true;
             }
         }
@@ -196,7 +210,7 @@ public:
                 float distance2 = dot(d,d);
                 if (distance2>=best) continue;
                 best = distance2;
-                hit = {radius-std::sqrt(best),normalize(best>1e-16f ? d : n),t.material,0,0,t.rock};
+                hit = {radius-std::sqrt(best),normalize(best>1e-16f ? d : n),t.material,0,0,std::max(-1,t.rock)};
                 backFace = t.rock>=0 && best>1e-16f && dot(d,n)<0;
                 found = true;
             }

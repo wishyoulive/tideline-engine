@@ -2,6 +2,7 @@
 #include "sim/checkpoint.h"
 #include "physics/engine/fragments.h"
 #include "core/params.h"
+#include <bit>
 #include <cstring>
 
 namespace tl {
@@ -17,13 +18,23 @@ void Renderer::refreshRocks() {
     shadowDirty=true;
 }
 
-void Renderer::restoreRockStrikes(const Checkpoint& s) {
-    // Called once after generating the pristine rocks in a new region.
-    if(s.strikes.empty()) return;
-    for(const auto& strike:s.strikes)
-        fractureRock(*world,strike.rock,strike.point,strike.energy);
+bool Renderer::restoreRockStrikes(const Checkpoint& s) {
+    if(!s.rockMotion.valid(world->rocks.size())) return false;
+    bool rewind=!world->clasts.empty() || !settlement.state().rocks.empty();
+    if(!rewind && s.strikes.empty() && s.rockMotion.rocks.empty())
+        return settlement.restore(*world,s.rockMotion);
+    // A cut made after an earlier fall needs the centre used for the
+    // original world-space strike, before projecting it into mineral space.
+    settlement.rewind(*world);
+    for(const auto& hit:s.strikes){
+        if(!settlement.poseAtStrike(*world,hit.rock,hit.depth) ||
+           !fractureRock(*world,hit.rock,hit.point,hit.energy).massKg) return false;
+    }
+    if(!settlement.restore(*world,s.rockMotion)) return false;
     gpu->waitIdle();
-    for(const auto& r:world->rocks) if(r.pad[0].z>0) {
+    for(size_t i=0;i<world->rocks.size();++i){
+        const auto& r=world->rocks[i];
+        if(!rewind && r.pad[0].z==0 && !s.rockMotion.rocks.count(uint32_t(i))) continue;
         buildMaterialTexture(*world,world->matTex,&r);
         refreshBed(r.centerRad.x,r.centerRad.z,1.6f*std::max(r.radiiRot.x,r.radiiRot.z));
     }
@@ -42,6 +53,80 @@ void Renderer::restoreRockStrikes(const Checkpoint& s) {
         }
     }
     rebuildClasts();
+    return true;
+}
+
+void Renderer::publishRockPoses(uint64_t moved) {
+    rockAudioMesh.refitVertical(world->rocks,moved);
+    // Reuse the baked vertices. A moving rock publishes its aggregate
+    // record once for all shadow, reflected and primary draws.
+    gpu->immediateSubmit([&](VkCommandBuffer cmd){
+        for(uint64_t mask=moved;mask;mask&=mask-1){
+            unsigned i=std::countr_zero(mask);
+            auto r=world->rocks[i];
+            r.centerRad.w=r.centerRad.y-settlement.referenceY(i);
+            rockMargin=std::max(rockMargin,std::abs(r.centerRad.w));
+            vkCmdUpdateBuffer(cmd,worldDataBuf.handle,offsetof(WorldData,rock)+i*sizeof(r),sizeof(r),&r);
+        }
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             0,1,&barrier,0,nullptr,0,nullptr);
+    });
+    for(uint64_t mask=moved;mask;mask&=mask-1){
+        const auto& r=world->rocks[std::countr_zero(mask)];
+        buildMaterialTexture(*world,world->matTex,&r);
+        refreshBed(r.centerRad.x,r.centerRad.z,1.6f*std::max(r.radiiRot.x,r.radiiRot.z));
+    }
+    shadowDirty=true;
+}
+
+void Renderer::advanceRocks(double dt) {
+    if(!(dt>0) || !settlement.state().awake) return;
+    std::array<FallWater,64> water{};
+    std::array<float,64> previous{};
+    // Probe the water on either side, not the artificially dry column
+    // occupied by the stone. Nearby supports can wake within a tick.
+    const auto& p=Params::I();
+    double density=1000+0.75*std::clamp(p.get("ocean.salinity",35),0.,100.);
+    for(size_t i=0;i<world->rocks.size() && i<water.size();++i){
+        const auto& r=world->rocks[i];
+        previous[i]=r.centerRad.y;
+        const double radius=1.24*std::max(r.radiiRot.x,r.radiiRot.z)+0.22;
+        int count=0;
+        double level=0;
+        for(int j=0;j<8;++j){
+            double a=j*(double(PI)/4);
+            auto sample=surfaceAt(r.centerRad.x+radius*std::sin(a),r.centerRad.z-radius*std::cos(a));
+            if(sample.depth>0.006){level+=sample.elevation(); ++count;}
+        }
+        if(count) water[i]={level/count,density};
+    }
+    auto result=settlement.advance(*world,dt,std::max(0.,p.get("core.gravity",9.81)),water);
+    if(result.moved) publishRockPoses(result.moved);
+    for(size_t i=0;i<world->rocks.size() && i<water.size();++i){
+        const auto& r=world->rocks[i];
+        if(i<pores.size() && previous[i]!=r.centerRad.y)
+            pores[i].gas.translate(double(r.centerRad.y)-previous[i]);
+        if(result.dragNs[i]>0) {
+            // Spread reactions around the wetted perimeter. Never dump a
+            // water impulse into the dry obstacle column under the rock.
+            double radius=1.24*std::max(r.radiiRot.x,r.radiiRot.z)+0.22;
+            for(int j=0;j<8;++j){
+                double a=j*(double(PI)/4);
+                double x=r.centerRad.x+radius*std::sin(a),z=r.centerRad.z-radius*std::cos(a);
+                if(surfaceAt(x,z).depth>0.006) reactions.push_back({x,z,0,0,result.dragNs[i]/8});
+            }
+        }
+        const auto& hit=result.impacts[i];
+        auto& loud=foliage.motion.strongest;
+        if(hit.relativeSpeed>0.45 && hit.heatJ>loud.energy()){
+            double mass=2*hit.heatJ/(hit.relativeSpeed*hit.relativeSpeed);
+            loud={{hit.point.x,hit.point.y,hit.point.z},hit.relativeSpeed,mass,
+                  r.radiiRot.y,int(r.ident.y),false};
+        }
+    }
 }
 
 const char* Renderer::strikeRock(Checkpoint& s,const CameraState& cam) {
@@ -62,9 +147,10 @@ const char* Renderer::strikeRock(Checkpoint& s,const CameraState& cam) {
     const size_t first=world->clasts.size();
     auto result=fractureRock(*world,uint32_t(hit.rock),p,energy);
     if(!result.massKg) return "No chip released. Try another face";
-    s.strikes.push_back({uint32_t(hit.rock),p,energy});
+    s.strikes.push_back({uint32_t(hit.rock),p,energy,settlement.state().depth(uint32_t(hit.rock))});
     if(s.survival) s.work.edge=std::max(0.,s.work.edge-0.038);
     const auto& r=world->rocks[hit.rock];
+    settlement.wake(*world,r.centerRad.x,r.centerRad.z,1.6*std::max(r.radiiRot.x,r.radiiRot.z));
     if(size_t(hit.rock)<pores.size()){
         auto& site=pores[hit.rock];
         int land;

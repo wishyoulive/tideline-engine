@@ -689,11 +689,12 @@ void generateRockClastMeshData(const World& w,const RockClast& clast,
 }
 
 void generateRockMeshData(const World& w,std::vector<float>& v,std::vector<uint32_t>& idx,
-                          bool includeClasts) {
+                          bool includeClasts,GravelGeometry* gravel,std::span<const RockRec> bodies) {
     v.clear(); idx.clear();
-    for(size_t ri = 0; ri < w.boulders.size() && ri < w.rocks.size(); ri++){
+    if(bodies.empty()) bodies=w.rocks;
+    for(size_t ri = 0; ri < w.boulders.size() && ri < bodies.size(); ri++){
         const Boulder& b = w.boulders[ri];
-        const RockRec& r = w.rocks[ri];
+        const RockRec& r = bodies[ri];
         IcoCache edited;
         const auto& ico = aggregateFaces(r,b.subdiv,edited);
         V3 center = xyz(r.centerRad);
@@ -734,7 +735,22 @@ void generateRockMeshData(const World& w,std::vector<float>& v,std::vector<uint3
     if (includeClasts)
         for (const auto& clast:w.clasts) appendRockClast(w,clast,clast.center,v,idx);
 
-    // ---- loose pebbles / gravel scatter on the beach and around boulders (visual only; not swash obstacles) ----
+    // Loose pebbles share the ray and contact mesh. The individual
+    // stones are below the hydraulic grid's obstacle scale.
+    const size_t indexStart=idx.size();
+    if(gravel) {
+        gravel->base=uint32_t(v.size()/12);
+        if(!gravel->pieces.empty()) {
+            v.insert(v.end(),gravel->vertices.begin(),gravel->vertices.end());
+            for(auto& piece:gravel->pieces) {
+                piece.baked=piece.offset=w.heightAt(piece.x,piece.z)-piece.bed;
+                for(uint32_t k=0;k<piece.count;++k)
+                    v[12*(gravel->base+piece.first+k)+1]+=piece.offset;
+            }
+            for(auto vertex:gravel->indices) idx.push_back(gravel->base+vertex);
+            return;
+        }
+    }
     if(!w.rocks.empty() && !w.boulders.empty()){
         const IcoCache& ico0 = getIco(0);
         const IcoCache& ico1 = getIco(1);
@@ -811,6 +827,7 @@ void generateRockMeshData(const World& w,std::vector<float>& v,std::vector<uint3
             }
             float aoV = 0.82f + 0.18f * rnd(seed, 15u);
             uint32_t first = uint32_t(v.size()/12);
+            if(gravel) gravel->pieces.push_back({first-gravel->base,uint32_t(pos.size()),x,z,h});
             for(size_t i=0; i<pos.size(); ++i) {
                 V3 p=pos[i], n=normalize(vnrm[i]), q=lq[i];
                 v.insert(v.end(),{p.x,p.y,p.z, n.x,n.y,n.z, q.x,q.y,q.z, aoV,float(rid),-1.f});
@@ -819,15 +836,25 @@ void generateRockMeshData(const World& w,std::vector<float>& v,std::vector<uint3
             placed++;
         }
     }
+    if(gravel) {
+        gravel->vertices.assign(v.begin()+gravel->base*12,v.end());
+        gravel->indices.assign(idx.begin()+indexStart,idx.end());
+        for(auto& id:gravel->indices) id-=gravel->base;
+    }
 }
 
 void buildMaterialTexture(const World& w, std::vector<uint8_t>& out,const RockRec* patch){
+    if(!patch) return buildMaterialPatch(w,out,0,0,-1);
+    buildMaterialPatch(w,out,patch->centerRad.x,patch->centerRad.z,
+                       1.6f*std::max(patch->radiiRot.x,patch->radiiRot.z));
+}
+
+void buildMaterialPatch(const World& w,std::vector<uint8_t>& out,float x,float z,float reach){
     int i0=0,j0=0,i1=SHORE_NX,j1=SHORE_NZ;
-    if(patch && out.size()==size_t(SHORE_NX)*SHORE_NZ*4){
-        float reach=1.6f*std::max(patch->radiiRot.x,patch->radiiRot.z);
+    if(reach>=0 && out.size()==size_t(SHORE_NX)*SHORE_NZ*4){
         int n=int(std::ceil(reach/SHORE_CELL))+1;
-        int ix=int((patch->centerRad.x-SHORE_X0)/SHORE_CELL);
-        int iz=int((patch->centerRad.z-SHORE_Z0)/SHORE_CELL);
+        int ix=int((x-SHORE_X0)/SHORE_CELL);
+        int iz=int((z-SHORE_Z0)/SHORE_CELL);
         i0=std::max(0,ix-n); i1=std::min(i1,ix+n+1);
         j0=std::max(0,iz-n); j1=std::min(j1,iz+n+1);
     } else out.assign(size_t(SHORE_NX)*SHORE_NZ*4,0);

@@ -85,6 +85,7 @@ void Renderer::advanceLooseBodies(double dt){
     air.windSpeed=Params::I().get("wind.speed",4.5);
     air.windDirRad=Params::I().get("wind.angle",0);
     foliage.stepDetached(dt,air,clasts);
+    advanceRocks(dt);
     auto react=[&](const phys::RoundBody& b){
         const auto& j=b.waterReaction;
         if(j.x*j.x+j.z*j.z>1e-14 || b.entryImpulse>0)

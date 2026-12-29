@@ -117,7 +117,9 @@ void Renderer::recordProbes(VkCommandBuffer cmd) {
     for (const auto& p:clasts) if(p.resting && !p.inWater) request(float(p.pos[0]),float(p.pos[2]));
     // A newly opened cavity requires actual surface pressure rather than
     // the fallback tide. Give existing actor and clast requests priority.
-    for(const auto& r:world->rocks) if(r.pad[0].w>0){
+    for(size_t i=0;i<world->rocks.size() && i<64;++i){
+        const auto& r=world->rocks[i];
+        if(!r.pad[0].w && !(settlement.state().awake&(uint64_t(1)<<i))) continue;
         float d=1.24f*std::max(r.radiiRot.x,r.radiiRot.z)+0.22f;
         for(int k=0;k<8;++k)
             request(r.centerRad.x+std::sin(k*PI/4)*d,r.centerRad.z-std::cos(k*PI/4)*d);

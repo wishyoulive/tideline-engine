@@ -6,6 +6,7 @@
 #include "render/shadow_clipmaps.h"
 #include "audio/rock_mesh.h"
 #include "world/world.h"
+#include "world/rock_dynamics.h"
 #include "core/math.h"
 #include "core/detail.h"
 #include "sim/coast_contract.h"
@@ -131,7 +132,8 @@ public:
     bool restoreSession(Checkpoint&);
     const char* strikeRock(Checkpoint&, const CameraState&);
     std::span<const PoreSite> rockPores() const {return pores;}
-    void restoreRockStrikes(const Checkpoint&);
+    bool restoreRockStrikes(const Checkpoint&);
+    const RockMotionState& rockMotion() const {return settlement.state();}
     std::span<const phys::RoundBody> movingClasts() const { return clasts; }
     const char* useTool(Checkpoint&, const CameraState&, char action);
     void updateFieldwork(Checkpoint&, double dt);
@@ -183,6 +185,11 @@ private:
     void uploadAtmosphere(VkCommandBuffer cmd);
     Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
+    RockDynamics settlement;
+    GravelGeometry gravel;
+    float rockMargin=0;
+    void advanceRocks(double dt);
+    void publishRockPoses(uint64_t moved);
     Buf particlesBuf;
     // Small fractured bodies have their own dynamic vertex stream. They are
     // excluded from the static triangle BVH to avoid collisions with themselves.
@@ -460,6 +467,7 @@ private:
     void uploadWorldData();
     void refreshRocks();
     void refreshBed(float cx,float cz,float radius);
+    void refreshGround(float cx,float cz,bool all=false);
     void uploadHeightmap(int changed=-1);
     void initParticles();
     void updateUboBuffers(const CameraState& cam, double time, float dt);

@@ -3,6 +3,7 @@
 // Mirrors shaders/surface.slang and shaders/shore_state.slang (std430 float4 layout).
 #include <cstdint>
 #include <vector>
+#include <span>
 #include "core/math.h"
 
 namespace tl {
@@ -28,7 +29,7 @@ static_assert(sizeof(MaterialRec) == 128, "MaterialRec must be 128 bytes");
 
 // One boulder multi-phase aggregate record. 512 bytes = 32 float4 (matches shaders/surface.slang).
 struct alignas(16) RockRec {
-    F4 centerRad;   // xyz world centre, w unused
+    F4 centerRad;   // xyz world centre, w vertical offset from mesh bake (GPU only)
     F4 radiiRot;    // rx, ry, rz, rot [rad] (same transform as the mesh generator)
     F4 ident;       // x=seed (as float, exact for < 2^24), y=material index, z=flags, w=subdiv
     F4 mass;        // x=volume [m3], y=mass [kg], z=rho_bulk [kg/m3], w=porosity
@@ -103,6 +104,20 @@ FractureResult fractureRock(struct World& w, uint32_t rock, V3 point, float joul
 void buildMaterialTable(std::vector<MaterialRec>& mats);
 void buildRockSpecs(struct World& w);
 void buildMaterialTexture(const World& w, std::vector<uint8_t>& rgbaOut,const RockRec* patch=nullptr);
+void buildMaterialPatch(const World& w,std::vector<uint8_t>& rgbaOut,float x,float z,float reach);
+
+// Cache the original scatter in each sector. An edit can move a stone vertically
+// without re-running the placement filter or changing a distant stone's seed.
+struct GravelGeometry {
+    struct Piece {
+        uint32_t first, count;
+        float x,z,bed,baked=0,offset=0;
+    };
+    std::vector<Piece> pieces;
+    std::vector<float> vertices;
+    std::vector<uint32_t> indices;
+    uint32_t base=0;
+};
 
 // Deterministic boulder solid representation shared by mesh, swash obstacle, mass and shading.
 float rockSurfaceRadius(const RockRec& r, V3 dir);
@@ -112,7 +127,9 @@ float rockTopAtWorld(const RockRec& r, float wx, float wz);
 // centre in world axes. Omits material attributes, debris and gravel.
 // Invalid geometry or a subdivision outside 0..6 yields an empty mesh.
 void rockContactMesh(const RockRec& r,std::vector<V3>& offsets,std::vector<uint32_t>& triangles);
-void  generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uint32_t>& idx, bool includeClasts=true);
+void  generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uint32_t>& idx,
+                           bool includeClasts=true,GravelGeometry* gravel=nullptr,
+                           std::span<const RockRec> bodies={});
 void  generateRockClastMeshData(const World& w, const RockClast& clast,
                                 std::vector<float>& v, std::vector<uint32_t>& idx);
 

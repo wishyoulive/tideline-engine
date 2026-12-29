@@ -78,6 +78,7 @@ bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     s.density=Params::I().get("foliage.density",1);
     s.walking=Params::I().get("camera.walkMode",0)>0.5;
     s.items=foliage.detached;
+    s.rockMotion=settlement.state();
     s.fragments=clasts;
     s.pores.clear();
     for(auto& site:pores) s.pores.push_back({site.gas.snapshot(),site.flux});
@@ -114,7 +115,7 @@ bool Renderer::restoreSession(Checkpoint& s) {
     }
     foliageAccum=s.plantTime;
     if(!foliage.motion.restoreClock(s.contactTime,s.contactTicks,s.contactDropped)) return false;
-    if(!s.strikes.empty()) restoreRockStrikes(s);
+    if(!restoreRockStrikes(s)) return false;
     initPores(&s);
     if(!restoreCoast(s.coast)) return false;
     if(!s.atmosphere.empty()){
@@ -243,6 +244,40 @@ void Renderer::updateFieldwork(Checkpoint& s,double dt) {
     }
 }
 
+void Renderer::refreshGround(float cx,float cz,bool all) {
+    if(!all) buildMaterialPatch(*world,world->matTex,cx,cz,1.6f);
+    std::vector<size_t> changed;
+    for(size_t i=0;i<gravel.pieces.size();++i){
+        auto& p=gravel.pieces[i];
+        // One terrain sample affects a two-metre square under bilinear
+        // filtering. Keep each stone rigid and move it by its centre.
+        if(!all && (std::abs(p.x-cx)>1 || std::abs(p.z-cz)>1)) continue;
+        float offset=world->heightAt(p.x,p.z)-p.bed;
+        if(offset==p.offset) continue;
+        p.offset=offset;
+        rockMargin=std::max(rockMargin,std::abs(p.offset-p.baked));
+        changed.push_back(i);
+    }
+    if(changed.empty()) return;
+    rockAudioMesh.refitVertical(world->rocks,0,&gravel);
+    std::vector<float> patch;
+    gpu->immediateSubmit([&](VkCommandBuffer cmd){
+        for(auto i:changed) {
+            const auto& p=gravel.pieces[i];
+            const auto first=gravel.vertices.begin()+12*p.first;
+            patch.assign(first,first+12*p.count);
+            for(size_t k=1;k<patch.size();k+=12) patch[k]+=p.offset;
+            vkCmdUpdateBuffer(cmd,rockVB.handle,48*(gravel.base+p.first),
+                              patch.size()*sizeof(float),patch.data());
+        }
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                             0,1,&barrier,0,nullptr,0,nullptr);
+    });
+}
+
 // Patch coastal cell centres without restarting waves or erasing bed transport.
 void Renderer::refreshBed(float cx,float cz,float radius) {
     auto height=[&](float xx,float zz){return std::max(world->heightAt(xx,zz),world->rockTopAt(xx,zz));};
@@ -264,7 +299,7 @@ void Renderer::refreshBed(float cx,float cz,float radius) {
     const int ix=int((cx-SWASH_X0)/SWASH_CELL), iz=int((cz-SWASH_Z0)/SWASH_CELL);
     const int width=int(std::ceil(radius/SWASH_CELL))+(coast ? 8 : 1);
     int x0=std::max(0,ix-width),z0=std::max(0,iz-width);
-    int x1=std::min(SWASH_NX,ix+width),z1=std::min(SWASH_NZ,iz+width);
+    int x1=std::min(SWASH_NX,ix+width+1),z1=std::min(SWASH_NZ,iz+width+1);
     if(x1>x0 && z1>z0){
         std::vector<float> data((x1-x0)*(z1-z0));
         for(int b=z0;b<z1;++b) for(int a=x0;a<x1;++a){
@@ -272,8 +307,14 @@ void Renderer::refreshBed(float cx,float cz,float radius) {
             data[(b-z0)*(x1-x0)+a-x0]=coast ? displayElevation(a,b) : height(xx,zz);
         }
         auto& g=*gpu;
-        auto buf=g.createBuffer(data.size()*sizeof(float),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_ONLY,true);
-        g.writeBuffer(buf,data.data(),data.size()*sizeof(float));
+        const size_t bytes=data.size()*sizeof(float);
+        auto buf=g.createBuffer(2*bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_ONLY,true);
+        if(!buf.mapped){ g.destroyBuffer(buf); return; }
+        auto* staging=static_cast<uint8_t*>(buf.mapped);
+        std::memcpy(staging,data.data(),bytes);
+        for(int b=z0;b<z1;++b)
+            std::memcpy(staging+bytes+4*(b-z0)*(x1-x0),world->matTex.data()+4*(b*SWASH_NX+x0),4*(x1-x0));
+        vmaFlushAllocation(g.allocator,buf.alloc,0,2*bytes);
         g.immediateSubmit([&](VkCommandBuffer cmd){
             g.transition(cmd,swashElevTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -283,6 +324,14 @@ void Renderer::refreshBed(float cx,float cz,float radius) {
             copy.imageExtent={uint32_t(x1-x0),uint32_t(z1-z0),1};
             vkCmdCopyBufferToImage(cmd,buf.handle,swashElevTex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
             g.transition(cmd,swashElevTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+            // An exposed mineral or newly buried rock changes the same
+            // cell's hydraulic roughness and optical material.
+            copy.bufferOffset=bytes;
+            g.transition(cmd,matTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+            vkCmdCopyBufferToImage(cmd,buf.handle,matTex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+            g.transition(cmd,matTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
         });
         g.destroyBuffer(buf);
@@ -327,16 +376,26 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
     if(action=='R') return work.repair() ? "Tool repaired" : "Need timber and a worn tool";
     if(action=='Q' || action=='B'){
         const int i=int(std::floor(x-World::HM_MIN)), j=int(std::floor(z-World::HM_MIN));
-        if(i<0 || j<0 || i>=World::HM || j>=World::HM || surface.hard ||
-           world->rockTopAt(x,z)>surface.bed) return "Rock blocks the shovel";
+        if(i<0 || j<0 || i>=World::HM || j>=World::HM) return "Beyond the terrain";
+        bool covered=world->rockTopAt(x,z)>surface.bed;
+        // A blade can reach a short way beneath a stone from the exposed
+        // sand on the player's side. Never tunnel through a solid core.
+        if(covered) {
+            float px=x-0.60f*std::sin(yaw),pz=z+0.60f*std::cos(yaw);
+            if(action!='Q' || world->rockTopAt(px,pz)>world->heightAt(px,pz) ||
+               surfaceAt(px,pz).hard) return "Rock blocks the shovel";
+        } else if(surface.hard) return "Rock blocks the shovel";
         const uint32_t index=j*World::HM+i;
-        const double density=std::max(500.0f,world->materialRec(surface.material).p[0].x);
+        const double density=std::max(500.0f,world->materialRec(covered?MAT_SAND:surface.material).p[0].x);
         if(!work.earthwork(index,world->heights[index],density,surface.wetness,action=='B',creator))
             return action=='B' ? "No sand to deposit" : "Unload sand or repair the tool";
         gpu->waitIdle();
         world->heights[index]=work.elevation[index];
         uploadHeightmap(int(index));
-        refreshBed(i+0.5f+World::HM_MIN,j+0.5f+World::HM_MIN,1.f);
+        float cx=i+0.5f+World::HM_MIN,cz=j+0.5f+World::HM_MIN;
+        settlement.wake(*world,cx,cz,1.);
+        refreshGround(cx,cz);
+        refreshBed(cx,cz,1.6f);
         return action=='B' ? "Sand deposited" : "Sand excavated";
     }
     if(!foliageReady) return "Enable foliage for fieldwork";

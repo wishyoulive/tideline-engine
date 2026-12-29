@@ -200,6 +200,8 @@ bool Renderer::targetsReady() const {
 bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& shot, bool headlessMode){
     fprintf(stderr,"[dbg] renderer.init start\n"); fflush(stderr);
     gpu=&g; world=&w; W=width; H=height; shotPath=shot; headless=headlessMode;
+    settlement.reset(w);
+    gravel={};
     const auto& limits = g.props.limits;
     if(width <= 0 || height <= 0 || width > (int)std::min(limits.maxFramebufferWidth, limits.maxImageDimension2D) ||
        height > (int)std::min(limits.maxFramebufferHeight, limits.maxImageDimension2D)){
@@ -720,7 +722,10 @@ void Renderer::uploadWorldData(){
     wd.region[2]=uint32_t(uint64_t(world->planetSector)>>32);
     wd.region[3]=world->isPlanet ? World::sectorWidth : 0;
     for(int i=0;i<32 && i<(int)world->materials.size();i++) wd.mat[i] = world->materials[(size_t)i];
-    for(int i=0;i<64 && i<(int)world->rocks.size();i++) wd.rock[i] = world->rocks[(size_t)i];
+    for(int i=0;i<64 && i<(int)world->rocks.size();i++) {
+        wd.rock[i]=world->rocks[i];
+        wd.rock[i].centerRad.w=wd.rock[i].centerRad.y-settlement.referenceY(i);
+    }
     if(!worldDataBuf.handle) worldDataBuf = g.createBuffer(sizeof(WorldData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
     g.uploadToBuffer(worldDataBuf, &wd, sizeof(WorldData));
     size_t matBytes = (size_t)SHORE_NX * SHORE_NZ * 4;
@@ -753,6 +758,8 @@ bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
     } else if(std::any_of(foliage.detached.begin(),foliage.detached.end(),inPack)) return false;
     auto& g = *gpu;
     if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS || !world->loadSector(destination)) return false;
+    settlement.reset(*world);
+    gravel={};
     if(session){
         // A plant remains harvested in its home sector even when the player
         // drops the item somewhere else. Transfer the actual body just once.
@@ -825,6 +832,11 @@ void Renderer::restoreTerrain(const Checkpoint& session){
     if(session.work.elevation.empty()) return;
     for(auto [index,h]:session.work.elevation) world->heights.at(index)=h;
     uploadHeightmap();
+    // Rebuild the material map before seeding the current solver. The
+    // base plant placement and gravel seeds were frozen before this edit.
+    buildMaterialTexture(*world,world->matTex);
+    uploadWorldData();
+    refreshGround(0,0,true);
 }
 
 void Renderer::uploadHeightmap(int changed){
@@ -1052,8 +1064,21 @@ void Renderer::generateMeshes(bool rocksOnly){
     // Vertex layout 48 B: pos, nrm, localQ (normalized boulder frame), ao, rockId, fresh flags.
     {
         std::vector<float> v; std::vector<uint32_t> idx;
-        generateRockMeshData(*world, v, idx, false);
-        rockAudioMesh.build(v, idx, world->rocks, world->materials);
+        // Accumulate normals and bake triangle coordinates in a fixed
+        // reference pose. A reload in mid-air must use the same arithmetic
+        // as translating the original mesh, even after a fracture.
+        auto baked=world->rocks;
+        uint64_t moved=0;
+        rockMargin=0;
+        for(size_t i=0;i<baked.size() && i<64;++i){
+            float y=settlement.referenceY(i);
+            if(y!=baked[i].centerRad.y) moved|=uint64_t(1)<<i;
+            rockMargin=std::max(rockMargin,std::abs(y-baked[i].centerRad.y));
+            baked[i].centerRad.y=y;
+        }
+        generateRockMeshData(*world, v, idx, false,&gravel,baked);
+        rockAudioMesh.build(v,idx,baked,world->materials,&gravel);
+        if(moved) rockAudioMesh.refitVertical(world->rocks,moved);
         // Consecutive rock triangles share a local bounding box. Small groups
         // also cover partial visibility of large outcrops.
         rockBatches.clear();
@@ -2612,7 +2637,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             // Include moving fronts and terrain deformation, even when the
             // centres lie outside the view. The ocean keeps a wider vertical
             // range to accommodate a storm or a transient column of water.
-            const float dy=ocean ? std::max(32.0f,8*waveScale) : b.halfY+(grid?bedMargin:0);
+            const float dy=ocean ? std::max(32.0f,8*waveScale) : b.halfY+(grid?bedMargin:rockMargin);
             if(cull && !volumes[pass].box({b.x,y,b.z},{b.halfX,dy,b.halfZ})) continue;
             uint32_t next=b.first, n=b.count;
             if(grid){
@@ -2634,13 +2659,15 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                 }
             }
             if(count && first+count!=next){
-                vkCmdDrawIndexed(cmd,count,1,first,0,0);
+                vkCmdDrawIndexed(cmd,count,1,first,0,grid?0:1);
                 count=0;
             }
             if(!count) first=next;
             count+=n;
         }
-        if(count) vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
+        // Instance one selects aggregate translation in the shared vertex
+        // shader. Shelters, hands, gravel and clasts stay in world space.
+        if(count) vkCmdDrawIndexed(cmd, count, 1, first, 0, grid?0:1);
     };
     // foliage draw ranges visible in the active camera / shadow region (spatial cell culling)
     auto drawFoliagePass = [&](VkCommandBuffer c, int pass, VkPipeline pipe, VkDescriptorSet ds){
