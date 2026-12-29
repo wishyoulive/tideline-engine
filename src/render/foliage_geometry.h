@@ -92,6 +92,125 @@ struct OrganMesh {
         connect(coarse,2);
     }
 
+    // Root rings carry their local radius for bark shading. The vertex
+    // stage uses the actual root pose, including yaw and any uprooting.
+    struct RootRing { V3 centre; float radius; };
+    template<size_t N>
+    void rootTube(const std::array<RootRing,N>& rows, V3 side, int sides, bool crown=false) {
+        static_assert(N>=2);
+        const float tissue=crown?0.375f:0.25f;
+        const uint32_t base=uint32_t(vertices.size()/12);
+        uint32_t caps[2]{};
+        float along=0;
+        for(size_t j=0;j<N;++j) {
+            const auto& a=rows[j>0?j-1:0];
+            const auto& b=rows[std::min(j+1,N-1)];
+            const auto& p=rows[j];
+            V3 tangent=normalize(b.centre-a.centre);
+            side=side-tangent*dot(side,tangent);
+            if(dot(side,side)<1e-10f)
+                side=cross(tangent,std::abs(tangent.x)<0.8f?V3{1,0,0}:V3{0,0,1});
+            side=normalize(side);
+            V3 up=cross(side,tangent);
+            float taper=(a.radius-b.radius)/std::max(1e-7f,length(b.centre-a.centre));
+            if(j) along+=length(p.centre-a.centre);
+            for(int k=0;k<=sides;++k) {
+                float angle=TAU*(float(k%sides)+(sides==6?0.41f:0.0f))/sides;
+                V3 radial=side*std::cos(angle)+up*std::sin(angle);
+                vertex(p.centre+radial*p.radius,normalize(radial+tangent*taper),
+                       float(k)/sides,crown?p.centre.y:along,tissue,p.radius);
+            }
+        }
+        // A fallen tree can expose the entire underside, including the
+        // measured terminal diameter. Cap the rings in both index streams.
+        caps[0]=vertex(rows.front().centre,normalize(rows[0].centre-rows[1].centre),
+                       0.5f,0,tissue,rows.front().radius);
+        caps[1]=vertex(rows.back().centre,normalize(rows[N-1].centre-rows[N-2].centre),
+                       0.5f,along,tissue,rows.back().radius);
+        auto connect=[&](std::vector<uint32_t>& stream, uint32_t step) {
+            const uint32_t width=sides+1;
+            for(uint32_t k=0;k<uint32_t(sides);k+=step) {
+                uint32_t a=base+k;
+                stream.insert(stream.end(),{caps[0],a,a+step});
+                for(size_t j=1;j<N;++j) {
+                    uint32_t b=a+width;
+                    stream.insert(stream.end(),{a,b,a+step,a+step,b,b+step});
+                    a=b;
+                }
+                stream.insert(stream.end(),{caps[1],a+step,a});
+            }
+        };
+        connect(full,1);
+        if(crown) connect(coarse,1);
+        else if(sides==6) connect(coarse,2);
+    }
+
+    // Match the first stem's twelve-sided base ring in both index streams.
+    // A tapered heel surrounds the deeply driven primary roots.
+    void rootCrown(float r) {
+        rootTube(std::array<RootRing,5>{{
+            {{0,-1.23f*r,0},0.24f*r},{{0,-0.91f*r,0},0.70f*r},
+            {{0,-0.56f*r,0},0.95f*r},{{0,-0.24f*r,0},1.07f*r},{{},r}
+        }},{1,0,0},12,true);
+    }
+
+    void root(const phys::fol::SkeletonNode& n, float collar) {
+        const float r=float(n.radiusBase);
+        const bool woody=r>=0.012f;
+        // Preserve the straight axis used for tissue volume and pore
+        // contact. Fine roots use just a triangular prism at near LOD.
+        rootTube(std::array<RootRing,2>{{
+            {{},r},{{0,lengthM,0},float(n.radiusTip)}
+        }},{1,0,0},woody?6:3);
+        V3 radial{float(n.attach[0]),0,float(n.attach[2])};
+        if(!woody || collar<=0 || dot(radial,radial)<1e-10f) return;
+
+        // Resolve the shoulder inside the stem and the deeper lateral
+        // against this root's own axis. The rest frame keeps them aligned
+        // when a tilted plant is rebuilt from its save.
+        const auto& q=n.restQuat;
+        const phys::rd::Quat rest(q[3],q[0],q[1],q[2]);
+        auto local=[&](V3 p) {
+            auto v=rest.invRotate({p.x,p.y,p.z});
+            return V3{float(v.x),float(v.y),float(v.z)};
+        };
+        V3 out=local(normalize(radial)), up=local({0,1,0}), side=cross(out,up);
+        float turn=(random()-0.5f)*2.0f;
+        float spread=1.34f*collar+r*(3.5f+3.0f*random());
+        float reach=std::max(lengthM*(0.57f+0.35f*random()),spread);
+        float elbow=1.05f*collar;
+        float lift=r*(0.16f+0.72f*random());
+        float thick=r*(1.05f+0.34f*random());
+        float depth=lengthM*(0.58f+0.34f*random());
+        float outer=reach-elbow;
+        V3 collarStart=out*(0.46f*collar)+up*(0.61f*collar);
+        V3 shoulder=out*(0.74f*collar)+up*(lift+1.30f*r)+side*(turn*0.68f*r);
+        V3 fork=out*elbow+up*lift+side*(turn*1.5f*r);
+        V3 bend=out*(elbow+0.24f*outer)-up*(0.75f*r)+side*(turn*1.15f*r);
+        V3 knee=out*(elbow+0.45f*outer)-up*(0.32f*depth)+side*(turn*1.9f*r);
+        V3 dip=out*(elbow+0.67f*outer)-up*(0.62f*depth)+side*(turn*2.2f*r);
+        V3 end=out*reach-up*depth+side*(turn*3.8f*r);
+        rootTube(std::array<RootRing,7>{{
+            {collarStart,1.00f*thick},{shoulder,1.33f*thick},{fork,1.20f*thick},
+            {bend,0.67f*thick},{knee,0.42f*thick},{dip,0.30f*thick},{end,0.12f*thick}
+        }},side,6);
+        // Split into finer downward contacts near the exposed elbow.
+        float sign=turn<0?-1.0f:1.0f;
+        V3 branch=bend+side*(sign*2.2f*r)+out*(0.93f*r)-up*(0.95f*r);
+        V3 sink=branch+side*(sign*1.8f*r)+out*(1.5f*r)-up*(0.17f*lengthM);
+        V3 tip=sink+side*(sign*1.1f*r)+out*(0.38f*r)-up*(0.24f*lengthM);
+        rootTube(std::array<RootRing,4>{{
+            {bend,thick*0.45f},{branch,thick*0.29f},{sink,thick*0.16f},{tip,thick*0.07f}
+        }},out,3);
+        V3 start={0,0.19f*lengthM,0};
+        V3 joint=start+out*(0.72f*collar)-up*(0.11f*lengthM)-side*(sign*2.4f*r);
+        V3 contact=joint+out*(0.43f*collar)-up*(0.17f*lengthM)-side*(sign*1.8f*r);
+        V3 deep=contact+out*(0.82f*r)-up*(0.25f*lengthM)-side*(sign*1.1f*r);
+        rootTube(std::array<RootRing,4>{{
+            {start,0.89f*r},{joint,0.79f*r},{contact,0.51f*r},{deep,0.18f*r}
+        }},side,3);
+    }
+
     void grass() {
         // A constant-length circular blade with a helically rolled margin.
         std::array<Knot,6> rows;

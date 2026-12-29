@@ -40,6 +40,14 @@ void Renderer::rebuildFoliageMesh(){
         idx.push_back(a); idx.push_back(b); idx.push_back(c);
         idx.push_back(b); idx.push_back(d); idx.push_back(c);
     };
+    auto organReach = [&](size_t first) {
+        float maxSq=0;
+        for(size_t j=first;j<v.size();j+=12) {
+            V3 x{v[j],v[j+1],v[j+2]};
+            maxSq=std::max(maxSq,dot(x,x));
+        }
+        return std::sqrt(maxSq);
+    };
     for(size_t pi = 0; pi < foliage.plants.size(); ++pi){
         const auto& p = foliage.plants[pi];
         V3 anchor{float(p.x),float(p.y),float(p.z)};
@@ -48,20 +56,46 @@ void Renderer::rebuildFoliageMesh(){
         // Bound every orientation of a branch by the sum of attachment
         // lengths to its root. The foliage solver lists parents first.
         path.resize(p.nodes.size());
+        // First meristem and mature trunk can both be parentless.
+        float collar=0;
+        if(!p.animal && !p.construction && !p.looseOrgan) {
+            bool structural=false;
+            for(const auto& n:p.nodes) if(n.parent<0 && !n.separated()) {
+                if(n.kind==phys::fol::NodeKind::Stem) collar=std::max(collar,float(n.radiusBase));
+                if(n.kind==phys::fol::NodeKind::Root && n.radiusBase>=0.012) structural=true;
+            }
+            if(!structural) collar=0;
+        }
         float radius=p.animal?0.45f:0.0f;
         for(size_t ni = 0; ni < p.nodes.size(); ++ni){
             const auto& n = p.nodes[ni];
             path[ni]=length(V3{float(n.attach[0]),float(n.attach[1]),float(n.attach[2])});
             if(n.parent>=0) path[ni]+=path[n.parent];
             uint32_t gn = nodeBase + (uint32_t)ni;
-            if(n.kind == phys::fol::NodeKind::Root) continue;
-            if(n.kind == phys::fol::NodeKind::Stem || n.kind == phys::fol::NodeKind::Branch){
+            if(n.kind == phys::fol::NodeKind::Root) {
+                if(n.separated() || p.animal || p.construction || p.looseOrgan) continue;
+                size_t start=v.size();
+                canopy::OrganMesh mesh{v,cell.tris,cell.coarse,float(gn),float(pi),float(n.length),
+                                       2*float(n.radiusBase),(p.seed ^ (uint32_t(ni)*0x9e3779b9u)) | 1u};
+                mesh.root(n,collar);
+                // A lateral can reach farther than the root axis. Include
+                // the whole mesh for arbitrary plant yaw and fall angle.
+                radius=std::max(radius,path[ni]+organReach(start));
+            } else if(n.kind == phys::fol::NodeKind::Stem || n.kind == phys::fol::NodeKind::Branch){
                 const bool thick=n.kind==phys::fol::NodeKind::Stem && n.radiusBase>0.042;
                 auto& stream = cell.tubes[thick ? 0 : 1];
-                // A negative base radius marks a rooted collar, leaving animal
-                // joints, camp geometry and loose wood at their measured lengths.
+                // Keep the short collar extension for grasses and saplings.
+                // Structural roots instead meet a matching ring at stem height.
                 bool rooted=n.parent<0 && !p.animal && !p.construction && !p.looseOrgan;
-                float base=float(n.radiusBase)*(rooted?-1.0f:1.0f);
+                bool crown=rooted && collar>0 && float(n.radiusBase)==collar && !n.separated();
+                float base=float(n.radiusBase)*(rooted && !crown?-1.0f:1.0f);
+                if(crown) {
+                    size_t start=v.size();
+                    canopy::OrganMesh mesh{v,cell.tris,cell.coarse,float(gn),float(pi),float(n.length),
+                                           2*collar,p.seed};
+                    mesh.rootCrown(collar);
+                    radius=std::max(radius,path[ni]+organReach(start));
+                }
                 radius=std::max(radius,path[ni]+float(n.length+std::max(n.radiusBase,n.radiusTip)));
                 // Where the segment starts at its parent's tip, reuse that
                 // ring in the vertex shader. The fractional part of plantId
@@ -84,13 +118,8 @@ void Renderer::rebuildFoliageMesh(){
                                float(lf.width), (p.seed ^ (n.leafIndex*0x9e3779b9u)) | 1u};
                 const size_t start=v.size();
                 mesh.make(lf.shape,n.leafIndex);
-                float maxSq=0.0f;
-                for(size_t j=start;j<v.size();j+=12) {
-                    V3 x{v[j],v[j+1],v[j+2]};
-                    maxSq=std::max(maxSq,dot(x,x));
-                }
                 // Include the length error of the vertex bend approximation.
-                radius=std::max(radius,path[ni]+1.04f*std::sqrt(maxSq));
+                radius=std::max(radius,path[ni]+1.04f*organReach(start));
             }
         }
         reach[pi]=radius+0.18f;

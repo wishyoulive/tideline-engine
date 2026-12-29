@@ -174,13 +174,13 @@ Tissue makeBlade(float2 uv, float2 footprint, float id, float plant,
 
 // Bark uses local cylindrical UVs so open-air sway cannot slide the grain.
 // Transverse scars mark palm leaves shed on successive growth rings.
-Tissue makeBark(float2 uv, float2 footprint, float species, float node, float wet, float radius) {
+Tissue makeBark(float2 uv, float2 footprint, float species, float node, float wet, float radius, bool root) {
     float seed = frac(0.754877*node);
     float theta = uv.x*TAU;
     float2 around = float2(cos(theta), sin(theta));
     float3 surface;
     float2 slope = 0;
-    bool twig = species==4.0 && radius>0.0;
+    bool twig = (species==4.0 || root) && radius>0.0;
     float r = twig ? radius : 0.17;
     float3 cylinder = float3(around*r, uv.y + 3.41*seed);
     float footprintM = max(TAU*r*footprint.x,footprint.y);
@@ -203,7 +203,12 @@ Tissue makeBark(float2 uv, float2 footprint, float species, float node, float we
         if(fine>0.0) grit = fine*(vnoise3(cylinder*(twig ? float3(327,327,540) : float3(183,183,210)),816u)-0.5);
     }
     float pigment = saturate(0.53*patch+0.47*split+0.48*fibre+0.31*grit);
-    if (species==1.0) {
+    if (root) {
+        float3 plane = species==1.0 ? float3(0.221,0.177,0.130) : float3(0.150,0.102,0.068);
+        surface = plane * (0.61+0.74*pigment);
+        surface *= 0.93 + 0.12*smoothstep(0.14,0.53,split);
+        if (species==3.0) surface *= float3(1.24,1.38,0.94);
+    } else if (species==1.0) {
         float warp = vnoise2(float2(uv.y*5.8,seed*15),818u);
         float ridge = 8.3*uv.y + 0.20*around.y + 0.39*patch + 0.25*split
                     + 0.93*warp + seed + 0.13*fibre + 0.09*grit;
@@ -217,7 +222,7 @@ Tissue makeBark(float2 uv, float2 footprint, float species, float node, float we
         surface *= 0.58+0.57*smoothstep(0.14,0.53,split);
         if(species==3.0) surface = lerp(surface,float3(0.18,0.16,0.058),0.55);
     }
-    if (twig) {
+    if (twig && !root) {
         float pore = smoothstep(0.17,0.35,grit + 0.12*fibre);
         surface = lerp(surface,float3(0.40,0.34,0.23),0.40*pore);
         surface *= lerp(float3(0.79,1.13,0.73),float3(0.85,0.96,1.08),smoothstep(0.005,0.022,r));
@@ -225,6 +230,7 @@ Tissue makeBark(float2 uv, float2 footprint, float species, float node, float we
     } else surface *= 1.0+0.42*fibre+0.47*grit;
     slope.x = 0.28*(split-0.5)+0.82*fibre;
     slope.y += 0.72*grit;
+    if (root) slope *= 0.43;
     float lichen = smoothstep(0.62,0.85,patch+0.10*fibre)*(0.31+0.25*wet);
     Tissue m;
     m.albedo = lerp(surface,float3(0.164,0.180,0.085),lichen)*(1.0-0.38*wet);

@@ -7,6 +7,8 @@
 [[vk::binding(2, 0)]] Texture2D<float4> skyTex;
 [[vk::binding(3, 0)]] Texture2D<float> shadowTex;
 [[vk::binding(5, 0)]] Texture2D<float> heightTex;
+[[vk::binding(11, 0)]] Texture2D<float4> footprintTex;
+[[vk::binding(15, 0)]] Texture2D<float4> shoreTex;
 [[vk::binding(12, 0)]] Texture2D<float> swashElevTex;
 [[vk::binding(7, 0)]] SamplerState sampSky;
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
@@ -27,7 +29,7 @@ struct VSIn {
     [[vk::location(5)]] float2 ids : TEXCOORD3;    // node and packed plant/junction IDs
     [[vk::location(1)]] float3 nrm : NORMAL;
     [[vk::location(2)]] float2 uv : TEXCOORD0;
-    [[vk::location(3)]] float4 extra : TEXCOORD1; // x=nodeIndex, y=plantIndex, z=tissue, w=ao
+    [[vk::location(3)]] float4 extra : TEXCOORD1; // x=nodeIndex, y=plantIndex, z=tissue, w=ao or root radius
 };
 
 struct VSOut {
@@ -78,6 +80,12 @@ VSOut foliage_vs_main(VSIn i) {
     float3 delta = qrotF(q, i.pos * abs(sc));
     float3 normal = qrotF(q, i.nrm);
     float tissue = i.extra.z;
+    // The root and stem collar have different bark but share the same
+    // ground contact path. Neither receives the height clamp for leaves.
+    if (tissue == 0.25 || tissue == 0.375) {
+        radius = i.extra.w;
+        i.extra.w = tissue == 0.25 ? 0.90 : 0.62;
+    }
 
     // Positive attached leaves bend under wind load and water loss.
     // Coordinates along the organ replace UV height as the joint weight.
@@ -135,6 +143,26 @@ void foliage_depth_fs_main(VSOut i) {
 
 #include "foliage_optics.slang"
 
+// Terrain renders first and depth-tests the buried portion. Only exposed
+// root fragments need a soil contact estimate, with the same deformation
+// as terrain_vs_main. No per-root readback or reattachment after a dig.
+float rootContact(float3 wp, inout float wet) {
+    float ground = heightSample(heightTex,sampClamp,wp.xz);
+    if (u.p12.z>0.5) {
+        float inside;
+        float4 shore = shoreSample(shoreTex,wp.xz,inside);
+        if (inside>0.5) {
+            float4 stamp = footprintSample(footprintTex,wp.xz,inside);
+            float weight = swashDomainWeight(wp.xz,2.0);
+            ground += (shore.g - 0.026*stamp.r + 0.007*stamp.a)*weight;
+            wet = max(wet,weight*saturate(shore.r+stamp.b));
+        }
+    }
+    // Guard against the underside showing through a clipped near plane.
+    if (wp.y+0.004<ground) discard;
+    return 1.0 - smoothstep(0.0,0.058,wp.y-ground);
+}
+
 [shader("fragment")]
 float4 foliage_fs_main(VSOut i) : SV_Target {
     float3 wp = i.wp;
@@ -176,7 +204,15 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
             m.through = 0;
         } else {
             wet = saturate(ps.a.z);
-            m = makeBark(uv,footprint,ps.b.w,node,wet,i.uv.z);
+            bool root = tissue == 0.25;
+            bool crown = tissue == 0.375;
+            float contact = 0.0;
+            if (root || crown) contact = rootContact(wp,wet);
+            m = makeBark(uv,footprint,ps.b.w,node,wet,i.uv.z,root);
+            if (root || crown) {
+                m.albedo *= lerp(float3(0.86,0.88,0.90),float3(0.56,0.48,0.37),contact);
+                i.ao *= 1.0 - 0.55*contact;
+            }
         }
         if (ps.b.x < 0.0) {
             float pulse = 0.76 + 0.17*sin(13.0*u.p1.x+wp.x*19.0)+0.07*sin(23.0*u.p1.x+wp.z*14.0);
