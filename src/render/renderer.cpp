@@ -602,7 +602,7 @@ void Renderer::createImages(int width, int height){
     // (world x -80..80, z -24..136 -> 7.8 cm/texel), state updated by player footsteps.
     footprintImg = g.createImage(FOOTPRINT_RES, FOOTPRINT_RES, VK_FORMAT_R8G8B8A8_UNORM,
                                  VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    swReadBuf = g.createBuffer((VkDeviceSize)SWASH_NX * SWASH_NZ * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    swReadBuf = g.createBuffer((VkDeviceSize)SWASH_NX * SWASH_NZ * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
     probeBuffer = g.createBuffer(sizeof(F4)*2*patchCells*maxPatches,VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                  VMA_MEMORY_USAGE_GPU_TO_CPU,true);
     waveSignals = g.createBuffer(sizeof(float)*COAST_SIGNAL_TILES,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -613,9 +613,9 @@ void Renderer::createImages(int width, int height){
                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     for(int k=0;k<3;k++){
         swTileReadBuf[k] = g.createBuffer((VkDeviceSize)64 * 20 * 16,
-                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
         swTileShoreBuf[k] = g.createBuffer((VkDeviceSize)32 * 20 * 16,
-                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
     }
     {
         const VkDeviceSize stageBytes = (VkDeviceSize)SWASH_NX * (VkDeviceSize)SWASH_NZ * 16ull;
@@ -2432,6 +2432,7 @@ void Renderer::cmdSwashReadback(VkCommandBuffer cmd){
 void Renderer::consumeSwashReadback(){
     if(!swReadPending || !swReadBuf.mapped) return;
     swReadPending = false;
+    if(vmaInvalidateAllocation(gpu->allocator,swReadBuf.alloc,0,VK_WHOLE_SIZE)!=VK_SUCCESS) return;
     const float* S = (const float*)swReadBuf.mapped;
     const size_t n = (size_t)SWASH_NX * (size_t)SWASH_NZ;
     double sumSpd = 0.0, sumF = 0.0;
@@ -2747,11 +2748,25 @@ bool Renderer::saveLdrPng(const std::string& path){
     if(!gpu) return false;
     auto& g = *gpu;
     size_t bytes = (size_t)W * H * 4;
-    Buf stg = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    Buf stg = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
+    if(!stg.mapped){ g.destroyBuffer(stg); return false; }
     g.immediateSubmit([&](VkCommandBuffer cmd){
         g.copyImageToBuffer(cmd, ldrImg, stg.handle, W, H);
     });
-    int ok = writeRgbaPng(path, W, H, stg.mapped);
+    // PNG filtering rereads each row and its predecessor several times.
+    // Use the host cache even if the driver only provided uncached memory.
+    if(vmaInvalidateAllocation(g.allocator,stg.alloc,0,VK_WHOLE_SIZE)!=VK_SUCCESS){
+        g.destroyBuffer(stg);
+        return false;
+    }
+    VkMemoryPropertyFlags flags=0;
+    vmaGetAllocationMemoryProperties(g.allocator,stg.alloc,&flags);
+    std::vector<uint8_t> copy;
+    if(!(flags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)){
+        copy.resize(bytes);
+        std::memcpy(copy.data(),stg.mapped,bytes);
+    }
+    int ok = writeRgbaPng(path, W, H, copy.empty()?stg.mapped:copy.data());
     g.destroyBuffer(stg);
     if(ok) fprintf(stderr, "[tideline] wrote %s (%dx%d)\n", path.c_str(), W, H);
     else fprintf(stderr, "[tideline] PNG write failed: %s\n", path.c_str());
@@ -2772,8 +2787,13 @@ bool Renderer::saveReflDebugPng(const std::string& path){
     if(!gpu) return false;
     auto& g = *gpu;
     size_t bytes = (size_t)RW * RH * 8;
-    Buf stg = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    Buf stg = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
+    if(!stg.mapped){ g.destroyBuffer(stg); return false; }
     g.immediateSubmit([&](VkCommandBuffer cmd){ g.copyImageToBuffer(cmd, reflImg, stg.handle, RW, RH); });
+    if(vmaInvalidateAllocation(g.allocator,stg.alloc,0,VK_WHOLE_SIZE)!=VK_SUCCESS){
+        g.destroyBuffer(stg);
+        return false;
+    }
     std::vector<uint8_t> out((size_t)RW*RH*4);
     const uint16_t* src = (const uint16_t*)stg.mapped;
     for(size_t i=0;i<(size_t)RW*RH;i++){
@@ -3328,14 +3348,22 @@ bool Renderer::dumpSim(const std::string& prefix){
     const size_t n = (size_t)SWASH_NX * (size_t)SWASH_NZ;
     const VkDeviceSize bytes = (VkDeviceSize)n * 16;
     const bool canonicalShore = Params::I().get("shore.canonical", 1.0) > 0.5;
-    Buf stS = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    Buf stB = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    Buf stSh = g.createBuffer((VkDeviceSize)n * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    Buf stS = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
+    Buf stB = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
+    Buf stSh = g.createBuffer((VkDeviceSize)n * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
+    auto release=[&](){ g.destroyBuffer(stS); g.destroyBuffer(stB); g.destroyBuffer(stSh); };
+    if(!stS.mapped || !stB.mapped || !stSh.mapped){ release(); return false; }
     g.immediateSubmit([&](VkCommandBuffer cmd){
         g.copyImageToBuffer(cmd, swashTex[swashCur], stS.handle, SWASH_NX, SWASH_NZ);
         g.copyImageToBuffer(cmd, bedTex[swashCur], stB.handle, SWASH_NX, SWASH_NZ);
         if(canonicalShore) g.copyImageToBuffer(cmd, shoreTex[swashCur], stSh.handle, SHORE_NX, SHORE_NZ);
     });
+    for(auto* b:{&stS,&stB,&stSh}){
+        if(vmaInvalidateAllocation(g.allocator,b->alloc,0,VK_WHOLE_SIZE)!=VK_SUCCESS){
+            release();
+            return false;
+        }
+    }
     const float* S = (const float*)stS.mapped;
     const float* B = (const float*)stB.mapped;
     const float* SH = (const float*)stSh.mapped;
@@ -3398,9 +3426,7 @@ bool Renderer::dumpSim(const std::string& prefix){
     }
     mix(S, (size_t)bytes);
     mix(B, (size_t)bytes);
-    g.destroyBuffer(stS);
-    g.destroyBuffer(stB);
-    g.destroyBuffer(stSh);
+    release();
     double drift = (simInitVolume > 1e-9) ? 100.0 * (vol - simInitVolume) / simInitVolume : 0.0;
     bool saved = true;
     if(!prefix.empty()){
