@@ -78,6 +78,7 @@ void CoastWorldSim::readParams() {
     p.foamStrandScale = P.getf("swash.foam.strandScale", 0.02f);
     p.foamKStrandMul = P.getf("swash.foam.kStrandMul", 1.2f);
     p.foamCWind = P.getf("swash.foam.C_wind", 0.25f);
+    p.foamCRock = P.getf("swash.foam.C_rock", 1.0f);
     p.foamAdvMax = P.getf("swash.foam.advMax", 32.0f);
     p.foamAgeMax = P.getf("swash.foam.ageMax", 600.0f);
     p.foamInitFt = P.getf("swash.foam.initFt", 0.0f);
@@ -97,6 +98,7 @@ phys::CoastalMaterial CoastWorldSim::materialAt(const World& world,double x,doub
         const uint8_t* px = &world.matTex[gk * 4u];
         const uint32_t flags = px[1];
         cm.rock = (flags & MF_ROCK) != 0 || (flags & MF_OBSTACLE) != 0 || (flags & MF_CLIFF) != 0;
+        cm.obstacle = (flags & MF_OBSTACLE) != 0;
         cm.erodible = ((flags & MF_ERODIBLE) != 0) && !cm.rock;
         cm.gravel = (flags & MF_GRAVEL) != 0;
         cm.d50 = 5.0e-5 * std::pow(2.0, (px[2] / 255.0) * 11.0);

@@ -81,7 +81,7 @@ SwashParams readSwashParams() {
     p.foamGbMax      = P.getf("swash.foam.GbMax", 0.05);
     p.foamNsMax      = P.getf("swash.foam.NsMax", 1.0e12);
     p.foamCWind      = P.getf("swash.foam.C_wind", 0.25);
-    p.foamCRock      = P.getf("swash.foam.C_rock", 0.0);
+    p.foamCRock      = P.getf("swash.foam.C_rock", 1.0);
     p.foamInitFt     = P.getf("swash.foam.initFt", 0.0);
     p.foamInitFr     = P.getf("swash.foam.initFr", 0.0);
     p.foamInitGb     = P.getf("swash.foam.initGb", 0.0);

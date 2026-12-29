@@ -172,7 +172,7 @@ static void defineParams(){
     P.define("swash.foam.GbMax", 0.0002, "m", "Submerged bubble-column air thickness cap", 0.0, 1.0);
     P.define("swash.foam.NsMax", 1.0e12, "1/m^2", "Surface/submerged bubble number cap", 1.0e6, 1.0e16);
     P.define("swash.foam.C_wind", 0.25, "1", "Wind aeration scale (Monahan W(U10) excess)", 0.0, 5.0);
-    P.define("swash.foam.C_rock", 0.0, "m", "Rock wake/cavity aeration scale (needs w2 mask; reserved)", 0.0, 5.0);
+    P.define("swash.foam.C_rock", 1.0, "1", "Air entrainment from drag at exposed rock wakes (0 disables)", 0.0, 5.0);
     P.define("swash.foam.initFt", 0.0, "m", "Initial thick foam thickness injected on wet cells (tests)", 0.0, 0.08);
     P.define("swash.foam.initFr", 0.0, "m", "Initial raft foam thickness injected on wet cells (tests)", 0.0, 0.03);
     P.define("swash.foam.initGb", 0.0, "m", "Initial submerged bubble gas column injected on wet cells (tests)", 0.0, 0.05);

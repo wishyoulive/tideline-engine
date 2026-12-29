@@ -47,6 +47,44 @@ inline double sstep(double a, double b, double x) {
     double t = saturate((x - a) / std::max(b - a, 1e-12));
     return t * t * (3.0 - 2.0 * t);
 }
+
+// Mirror rockWakeGas in coast_gpu_sim.slang. Only a raised, ventilated
+// obstacle can supply air. The lee gets a full wake, each flank half and
+// the stagnation face none. A corner can spend the drag loss only once.
+inline double rockWakeGas(const CoastalSim& sim, int i, int j, size_t k, double h,
+                          double u, double v, double speed, double dtDrag, double fric) {
+    const double gh = sim.gravity * h, speed2 = speed * speed;
+    if (speed2 <= 0.18 * 0.18 * gh) return 0.0;
+    const double head = std::min(0.8 * h, 0.5 * speed2 / sim.gravity);
+    const auto& bed = sim.grid->bed;
+    auto face = [&](size_t n, double away) {
+        if (!sim.material[n].obstacle) return 0.0;
+        const double rise = bed[n] - bed[k];
+        const double vent = 1.0 - sstep(0.0, head, h - rise);
+        return saturate(rise / h) * vent * saturate(0.5 + 0.5 * away / speed);
+    };
+    double wake = 0.0;
+    if (i > 0)          wake = std::max(wake, face(k - 1, u));
+    if (i + 1 < sim.nx) wake = std::max(wake, face(k + 1, -u));
+    if (j > 0)          wake = std::max(wake, face(k - sim.nx, v));
+    if (j + 1 < sim.ny) wake = std::max(wake, face(k + sim.nx, -v));
+    if (wake <= 0.0) return 0.0;
+
+    const auto& p = sim.params;
+    constexpr double sigmaRho = 0.072 / 1000.0;
+    const double weber = speed2 * std::min(h, sim.cell) / sigmaRho;
+    wake *= sstep(0.18*0.18, 0.55*0.55, speed2 / gh) * sstep(100.0, 400.0, weber);
+    const double sub = saturate(p.foamSubFrac);
+    const double aSurf = clampd(p.foamAInjSurf, 2e-5, 4e-3);
+    const double aSub = clampd(p.foamAInjSub, 1e-5, 2e-3);
+    // Surface energy per gas volume plus lifting displaced water from h/2,
+    // divided by water density. Use 1-f^2 = dt*drag*f*(1+f) at small dt.
+    const double cost = 3.0 * sigmaRho * ((1.0-sub)/aSurf + sub/aSub) + 0.5 * gh * sub;
+    const double loss = 0.5 * h * speed2 * dtDrag * fric * (1.0 + fric);
+    const double efficiency = std::min(0.25, 0.04 * p.foamCRock * (p.foamGen / 0.25));
+    return efficiency * wake * loss / cost;
+}
+
 inline double mcLimiter(double a, double b) {
     if (a * b <= 0.0) return 0.0;
     double s = a > 0.0 ? 1.0 : -1.0;
@@ -604,6 +642,8 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 const double drag = gravity * manning * manning * speed / std::max(h13 * hc, 1e-8);
                 const double fric = 1.0 / (1.0 + dt * drag);
                 double qxn = qx[k] * fric, qyn = qy[k] * fric;
+                if (!wakeGas_.empty() && hc > std::max(params.foamMinDepth, 0.02))
+                    wakeGas_[k] += rockWakeGas(*this, i, j, k, hc, u, v, speed, dt * drag, fric);
                 // wind stress
                 const double wdx = std::sin(params.windAngle), wdz = std::cos(params.windAngle);
                 const double tau = params.windDrag * RHO_AIR_OVER_WATER * params.windSpeed * params.windSpeed;
@@ -1033,6 +1073,22 @@ void CoastalSim::updateFoamAndStranding(double dt) {
                 Ns += dFt / (FOUR_PI_3 * std::pow(g.foamAInjSurf, 3.0));
                 Nb += dGb / (FOUR_PI_3 * std::pow(g.foamAInjSub, 3.0));
             }
+            if (!wakeGas_.empty() && wakeGas_[k] > 0.0 && hc > std::max(params.foamMinDepth, 0.02)) {
+                // Clip the incoming number and gas together, without displacing
+                // any previous bubbles or resetting their material coordinates.
+                const double vs = FOUR_PI_3 * std::pow(g.foamAInjSurf, 3.0);
+                const double vb = FOUR_PI_3 * std::pow(g.foamAInjSub, 3.0);
+                const double dFt = std::max(0.0, std::min({(1.0-g.foamSubFrac)*wakeGas_[k],
+                    g.foamFTMax-Ft, (g.foamNSMax-Ns)*vs}));
+                const double dGb = std::max(0.0, std::min({g.foamSubFrac*wakeGas_[k],
+                    g.foamGBMax-Gb, (g.foamNSMax-Nb)*vb}));
+                if (dFt > 0.0) {
+                    const double keep = (Ft+Fr)/(Ft+Fr+dFt);
+                    foamDx[k] *= keep; foamDz[k] *= keep;
+                    g.foamAge[k] = keep*g.foamAge[k] + (1.0-keep)*dt;
+                }
+                Ft += dFt; Gb += dGb; Ns += dFt/vs; Nb += dGb/vb;
+            }
             Ft = clampd(safeVal(Ft), 0.0, g.foamFTMax);
             Fr = clampd(safeVal(Fr), 0.0, g.foamFRMax);
             Gb = clampd(safeVal(Gb), 0.0, g.foamGBMax);
@@ -1085,6 +1141,13 @@ void CoastalSim::step(double frameDt, double time) {
     int nsub = std::max(requested, static_cast<int>(std::ceil(frameDt / std::max(cflT, 1e-6) - 1e-6)));
     nsub = std::clamp(nsub, 1, 64);
     const double dtSub = frameDt / nsub;
+    // Foam population transport runs once per CPU frame. Integrate the
+    // energy removed at each hydraulic substep, even for adaptive CFL.
+    if (params.canonical && params.foamPopulation && params.foamGen > 0.0 &&
+        params.foamCRock > 0.0 && params.friction > 0.0)
+        wakeGas_.assign(grid->h.size(), 0.0);
+    else
+        wakeGas_.clear();
     for (int s = 0; s < nsub; ++s) {
         const double tw = time - frameDt + (s + 1) * dtSub;
         substep(dtSub, tw, s, dtSub);

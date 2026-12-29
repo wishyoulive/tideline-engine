@@ -35,7 +35,7 @@
 #include "surface.slang"
 //
 // w3 foam population bindings (interface agreement w1/w2/w4/w5):
-//   7 = matTex (w2, reserved in descriptor layout)   8 = WaveUB (w1, reserved)
+//   7 = matTex (bed drag and solid obstacle mask)   8 = WaveUB (shared wave forcing)
 //   9 = foamIn (SAMPLED RGBA32F: Ft,Fr,Gb,Nb)
 //  10 = foamAuxIn (SAMPLED RGBA32F: dx,dz,Ns,age)
 //  11 = foamOut (STORAGE RGBA32F), 12 = foamAuxOut (STORAGE RGBA32F)
@@ -545,9 +545,44 @@ float foamRadiusFrom(float gasThickness, float numberDensity) {
     return pow(3.0 * gasThickness / (4.0 * SW_PI * numberDensity), 0.3333333333);
 }
 
+// Mirror rockWakeGas in coastal.cpp. Existing stencil heights reject
+// submerged or flat faces before loading any additional material texels.
+float rockWakeFace(int2 p, float rise, float away, float h, float speed, float head) {
+    if (h - rise >= head) return 0.0;
+    if ((matFlagsFromTex(matTex.Load(int3(p, 0))) & MF_OBSTACLE) == 0) return 0.0;
+    float vent = 1.0 - smoothstep(0.0, head, h - rise);
+    return saturate(rise / h) * vent * saturate(0.5 + 0.5 * away / speed);
+}
+
+float rockWakeGas(int2 p, float4 rise, float h, float2 velocity, float speed,
+                  float dtDrag, float fric, float g, float cell, float foamGen) {
+    float gh = g * h, speed2 = speed * speed;
+    if (speed2 <= 0.18 * 0.18 * gh) return 0.0;
+    float head = min(0.8 * h, 0.5 * speed2 / g);
+    // One drag budget per receiver, even where two boulders meet. The
+    // boundary ghosts have the same elevation as the receiver (rise=0).
+    float wake = rockWakeFace(p + int2(-1, 0), rise.x,  velocity.x, h, speed, head);
+    wake = max(wake, rockWakeFace(p + int2(1, 0), rise.y, -velocity.x, h, speed, head));
+    wake = max(wake, rockWakeFace(p + int2(0, -1), rise.z, velocity.y, h, speed, head));
+    wake = max(wake, rockWakeFace(p + int2(0, 1), rise.w, -velocity.y, h, speed, head));
+    if (wake <= 0.0) return 0.0;
+
+    const float sigmaRho = 0.072 / 1000.0;
+    float weber = speed2 * min(h, cell) / sigmaRho;
+    wake *= smoothstep(0.18*0.18, 0.55*0.55, speed2 / gh) * smoothstep(100.0, 400.0, weber);
+    float sub = saturate(fub.f[0].w);
+    float aSurf = clamp(fub.f[1].w, 2e-5, 4e-3), aSub = clamp(fub.f[1].z, 1e-5, 2e-3);
+    float cost = 3.0 * sigmaRho * ((1.0-sub)/aSurf + sub/aSub) + 0.5 * gh * sub;
+    // Exact Manning energy loss per area / density. This form of 1-fric^2
+    // keeps precision when dt*drag is small in single precision.
+    float loss = 0.5 * h * speed2 * dtDrag * fric * (1.0 + fric);
+    float efficiency = min(0.25, 0.04 * fub.f[6].y * (foamGen / 0.25));
+    return efficiency * wake * loss / cost;
+}
+
 void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float windBreaking, float kNew,
                 float dt, float foamGen, float windSpeed, float foamStrand, float foamMinDepth,
-                float foamMax, inout float strandNew, out float legacyF) {
+                float foamMax, float wakeGas, inout float strandNew, out float legacyF) {
     float4 f0 = fub.f[0], f1 = fub.f[1], f2 = fub.f[2], f3 = fub.f[3];
     float4 f4 = fub.f[4], f5 = fub.f[5], f6 = fub.f[6];
     float kThick0 = max(f0.x, 0.0), kRaft = max(f0.y, 0.0), raftYield = f0.z, subFrac = saturate(f0.w);
@@ -716,6 +751,21 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float w
     float k_strand = kStrandMul * kRaft;
     strandNew *= exp(-max(k_strand, 0.0) * dt);
     strandNew = clamp(safeVal(strandNew), 0.0, strandCap);
+
+    // Add fresh wake bubbles after transport. Limit gas and number together,
+    // and retain the old surface population's share of its age/displacement.
+    if (wakeGas > 0.0 && h > max(foamMinDepth, 0.02)) {
+        float vs = fourPi3 * aInjSurf * aInjSurf * aInjSurf;
+        float vb = fourPi3 * aInjSub * aInjSub * aInjSub;
+        float dFt = max(0.0, min((1.0-subFrac)*wakeGas, min(FtMax-Ft, (NsMax-Ns)*vs)));
+        float dGb = max(0.0, min(subFrac*wakeGas, min(GbMax-Gb, (NsMax-Nb)*vb)));
+        if (dFt > 0.0) {
+            float keep = (Ft+Fr)/(Ft+Fr+dFt);
+            dx *= keep; dz *= keep;
+            age = keep*age + (1.0-keep)*dt;
+        }
+        Ft += dFt; Gb += dGb; Ns += dFt/vs; Nb += dGb/vb;
+    }
 
     // ---- 8. clamps / sanitise ----
     Ft = clamp(safeVal(Ft), 0.0, FtMax);
@@ -985,6 +1035,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float nuT = 1e-5;
     float strainMag = 0.0;
     float h13 = 0.0;
+    float wakeGas = 0.0;
 
     if (h > minDepth) {
         h13 = pow(h, 0.3333333333);
@@ -995,6 +1046,11 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         float drag = g * manningCell * manningCell * speed / max(h13 * h, 1e-8);
         float fric = 1.0 / (1.0 + dt * drag);
         qx *= fric; qy *= fric;
+        if (canonical > 0.5 && usePop && foamGen > 0.0 && fub.f[6].y > 0.0 &&
+            manning > 0.0 && h > max(foamMinDepth, 0.02)) {
+            float4 rise = float4(cL1.z, cR1.z, cD1.z, cU1.z) - cM.z;
+            wakeGas = rockWakeGas(int2(i, j), rise, h, float2(u, v), speed, dt*drag, fric, g, cell, foamGen);
+        }
 
         // ---- surface wind stress (rho_air/rho_water folded into RHO_AIR_OVER_WATER) ----
         float2 wdir = float2(sin(windAngle), cos(windAngle));
@@ -1168,7 +1224,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         }
         float legacyF = 0.0;
         evolveFoam(fState, h, speed, foamBrk, breakInt, kNew, dt, foamGen, windSpeed, foamStrand, foamMinDepth,
-                   foamMax, strandNew, legacyF);
+                   foamMax, wakeGas, strandNew, legacyF);
         foam = legacyF;
         foamOut[int2(i, j)] = fState.q;
         foamAuxOut[int2(i, j)] = fState.aux;

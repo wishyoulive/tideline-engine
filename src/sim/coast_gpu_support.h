@@ -89,7 +89,7 @@ struct SwashParams {
     float foamGbMax = 0.0002f;
     float foamNsMax = 1.0e12f;
     float foamCWind = 0.25f;
-    float foamCRock = 0.0f;
+    float foamCRock = 1.0f;
     // CPU-side initial injection (debug / validation tests; default 0 = zero foam)
     float foamInitFt = 0.0f;
     float foamInitFr = 0.0f;

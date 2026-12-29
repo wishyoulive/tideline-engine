@@ -20,6 +20,7 @@ struct CoastalMaterial {
     bool rock = false;
     bool erodible = true;
     bool gravel = false;
+    bool obstacle = false; // raised boulder in the flow bed (MF_OBSTACLE)
 };
 
 struct CoastalWaveComponent {
@@ -98,6 +99,7 @@ struct CoastalParams {
     double foamStrandScale = 0.02;
     double foamKStrandMul = 0.5;
     double foamCWind = 0.25;
+    double foamCRock = 1.0; // multiplier of wake aeration from resolved drag loss
     double foamAdvMax = 32.0;
     double foamAgeMax = 600.0;
     double foamInitFt = 0.0;
@@ -151,6 +153,11 @@ public:
     void setInitialState(int mode, double seaLevelIn, double capillary);
     void superposeIncidentWaves(const CoastalWaveForcing& wf, double time);
     void step(double frameDt, double time);
+    bool restoreClock(double seconds) {
+        if(!grid || !(seconds>=0 && seconds<1e14)) return false;
+        grid->simTime=simTime_=seconds;
+        return true;
+    }
     double volume() const;
     double maxDepth() const;
     double maxSpeed() const;
@@ -167,6 +174,7 @@ private:
     std::vector<double> fhx, fxmxx, fymxx, fhxR, fxmxxR, fymxxR; // x faces (nx+1)*ny
     std::vector<double> fhz, fmxzz, fmyzz, fhzR, fmxzzR, fmyzzR; // z faces nx*(ny+1)
     std::vector<double> strain_, nuT_, breakInt_, theta_, ux_, vz_;
+    std::vector<double> wakeGas_; // gas column [m] accumulated across hydraulic substeps
     double simTime_ = 0.0;
 
     struct Cell {

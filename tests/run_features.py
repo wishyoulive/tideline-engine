@@ -11,6 +11,9 @@ MOTION = ["src/physics/engine/scene_motion.cpp", "src/physics/engine/rigid_dem.c
 WORLD = ["src/world/world.cpp", "src/world/rock_gen.cpp", "src/world/planet_stream.cpp",
          "src/physics/engine/planet.cpp"]
 PLANTS = ["src/physics/engine/foliage.cpp", "src/physics/engine/ecology.cpp", *MOTION]
+COAST = ["src/physics/engine/coastal.cpp", "src/physics/engine/physics_engine.cpp",
+         "src/physics/engine/fluid_grid.cpp", "src/core/params.cpp", "-ffunction-sections",
+         "-fdata-sections", "-Wl,--gc-sections"]
 CASES = {
     "checkpoint": ["tests/checkpoint.cpp", "src/sim/checkpoint.cpp", "src/core/params.cpp",
                    "src/physics/engine/mechanics.cpp", "src/physics/engine/fabric.cpp", *MOTION,
@@ -53,9 +56,9 @@ CASES = {
     "salt": ["tools/physics/rock_salt_test.cpp"],
     "weather": ["tools/audio/weather_test.cpp", *AUDIO],
     "audio": ["tools/audio/audio_test.cpp", *AUDIO],
-    "coast": ["tools/physics/coastal_test.cpp", "src/physics/engine/coastal.cpp",
-              "src/physics/engine/physics_engine.cpp", "src/physics/engine/fluid_grid.cpp",
-              "src/core/params.cpp", "-ffunction-sections", "-Wl,--gc-sections"],
+    "coast": ["tools/physics/coastal_test.cpp", *COAST],
+    "rock_wake": ["tests/rock_wake.cpp", *COAST],
+    "cpu_coast_archive": ["tests/cpu_coast_archive.cpp", *COAST],
 }
 
 
