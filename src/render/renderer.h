@@ -89,6 +89,10 @@ public:
     bool swashReady() const { return swashInited; }
     double swashInitialVolume() const { return simInitVolume; }
     AcousticRockMesh rockAudioMesh;
+    phys::SceneQuery sceneQuery();
+    phys::Surface surfaceAt(double x, double z) const;
+    const phys::Impact& lastImpact() const { return foliage.motion.strongest; }
+    size_t waterProbeCount() const { return probes.size(); }
     const float* shoreAudioTiles() const { return coastBackend == 1 && swTileShoreValid ? swTileShoreData.data() : nullptr; }
     const SwashAudioStats& swashAudioStats() const { return swAudio; }
     const WaveUboData& waveField() const { return waveData; }
@@ -159,6 +163,14 @@ private:
     // GPU tile reduction for audio: 32x20 RGBA32F tiles, triple-buffered 10 KB readback (~20 Hz)
     Img swashTilesImg;
     Img swashTilesShoreImg;
+    // Sparse copies of the actual conserved fields at the player and loose bodies.
+    static constexpr int patchSide = 12, patchCells = patchSide*patchSide, maxPatches = 64;
+    struct Probe { int x, z; };
+    std::vector<Probe> probes, pendingProbes;
+    std::vector<F4> probeData;
+    Buf probeBuffer;
+    void recordProbes(VkCommandBuffer cmd);
+    void consumeProbes();
     Buf swTileReadBuf[3];
     Buf swTileShoreBuf[3];
     int swTileWrite = 0;
@@ -187,7 +199,7 @@ private:
     bool foliageWeatherExternal = false;
     bool foliageReady = false;
     double foliageAccum = 0.0;
-    bool foliageFirstStep = true;
+    std::vector<phys::CoastalParams::Reaction> reactions;
     std::vector<phys::fol::FoliageLocalEnv> foliageLocals;
     uint64_t foliageMeshVersion = 0;
     uint32_t foliageIndexCount = 0, foliageVertexCount = 0;

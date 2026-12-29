@@ -922,9 +922,7 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                             const double rs = rr / 0.55;
                             const double rsr = (rs - 1.15) / 0.32;
                             const double bump = std::exp(-rs * rs * 2.2) - 0.32 * std::exp(-rsr * rsr);
-                            const double amp = 0.016 * (0.35 + 0.65 * saturate(hc / 0.12));
-                            hc += params.footImpulse * amp * bump;
-                            if (hc < 0.0) hc = 0.0;
+                            // Pressure is a momentum source. Continuity alone changes h.
                             const double cwave = std::sqrt(gravity * std::max(hc, 1e-3));
                             qxc += rdx * params.footImpulse * 0.020 * bump * cwave;
                             qyc += rdz * params.footImpulse * 0.020 * bump * cwave;
@@ -1048,6 +1046,29 @@ void CoastalSim::updateFoamAndStranding(double dt) {
 // ---------------------------------------------------------------- public step / diagnostics
 void CoastalSim::step(double frameDt, double time) {
     if (!grid || !(frameDt > 0.0)) return;
+    // Scatter drag to the four neighbouring cell centres. Truncate at
+    // dry cells and domain boundaries, preserving the existing speed limit.
+    for (const auto& r : params.reactions) {
+        const double fx = (r.x-x0)/cell-0.5, fz = (r.z-z0)/cell-0.5;
+        if (!(fx>=-1 && fx<nx && fz>=-1 && fz<ny)) continue;
+        const int cx = int(std::floor(fx+0.5)), cz = int(std::floor(fz+0.5));
+        for (int j=cz-1;j<=cz+1;++j)
+        for (int i=cx-1;i<=cx+1;++i) {
+            if (i<0 || i>=nx || j<0 || j>=ny) continue;
+            const int k = j*nx+i;
+            if (grid->h[k]<=params.minDepth) continue;
+            const double w = std::max(0.0,1-std::abs(i-fx))*std::max(0.0,1-std::abs(j-fz));
+            const double radial = std::abs(i-cx)+std::abs(j-cz)==1 ? r.radial*0.25 : 0;
+            auto& qx = grid->qx[k];
+            auto& qz = grid->qy[k];
+            qx += (w*r.jx + radial*(i-cx))/(1025*cell*cell);
+            qz += (w*r.jz + radial*(j-cz))/(1025*cell*cell);
+            double limit = grid->h[k]*params.maxSpeed;
+            double flux = std::hypot(qx,qz);
+            if (flux>limit && flux>0) { qx*=limit/flux; qz*=limit/flux; }
+        }
+    }
+    params.reactions.clear();
     grid->manning = params.friction;
     grid->windDrag = params.windDrag;
     const int requested = std::max(1, static_cast<int>(std::llround(params.substeps)));

@@ -1,3 +1,4 @@
+#include "physics/engine/timestep.h"
 // Rigid-body + granular DEM implementation. See rigid_dem.h for references and model notes.
 #include "physics/engine/rigid_dem.h"
 
@@ -464,7 +465,7 @@ std::vector<std::pair<int, int>> broadphaseBruteForce(const std::vector<RigidBod
     const int n = (int)bodies.size();
     for (int i = 0; i < n; ++i) {
         for (int j = i + 1; j < n; ++j) {
-            if (bodies[i].isStatic && bodies[j].isStatic) continue;
+            if (bodies[i].externalShape || bodies[j].externalShape || (bodies[i].isStatic && bodies[j].isStatic)) continue;
             if (boxes[i].overlaps(boxes[j])) pairs.emplace_back(i, j);
         }
     }
@@ -488,7 +489,7 @@ std::vector<std::pair<int, int>> broadphaseSweepAndPrune(const std::vector<Rigid
         for (int jj = ii + 1; jj < n; ++jj) {
             int j = order[jj];
             if (boxes[j].min.x > boxes[i].max.x) break;
-            if (bodies[i].isStatic && bodies[j].isStatic) continue;
+            if (bodies[i].externalShape || bodies[j].externalShape || (bodies[i].isStatic && bodies[j].isStatic)) continue;
             if (boxes[i].overlaps(boxes[j])) pairs.emplace_back(i, j);
         }
     }
@@ -517,6 +518,7 @@ std::vector<std::pair<int, int>> broadphaseSpatialHash(const std::vector<RigidBo
     std::vector<int> large;
     const double inv = 1.0 / cellSize;
     for (int i = 0; i < n; ++i) {
+        if (bodies[i].externalShape) continue;
         int x0 = (int)std::floor(boxes[i].min.x * inv);
         int y0 = (int)std::floor(boxes[i].min.y * inv);
         int z0 = (int)std::floor(boxes[i].min.z * inv);
@@ -548,7 +550,7 @@ std::vector<std::pair<int, int>> broadphaseSpatialHash(const std::vector<RigidBo
         for (size_t a = 0; a < cell.size(); ++a) {
             for (size_t b = a + 1; b < cell.size(); ++b) {
                 int i = cell[a], j = cell[b];
-                if (bodies[i].isStatic && bodies[j].isStatic) continue;
+                if (bodies[i].externalShape || bodies[j].externalShape || (bodies[i].isStatic && bodies[j].isStatic)) continue;
                 if (boxes[i].overlaps(boxes[j])) pairs.emplace_back(i, j);
             }
         }
@@ -556,7 +558,7 @@ std::vector<std::pair<int, int>> broadphaseSpatialHash(const std::vector<RigidBo
     // large objects against everything
     for (int li : large) {
         for (int j = 0; j < n; ++j) {
-            if (li == j) continue;
+            if (li == j || bodies[j].externalShape) continue;
             if (bodies[li].isStatic && bodies[j].isStatic) continue;
             if (boxes[li].overlaps(boxes[j])) pairs.emplace_back(li, j);
         }
@@ -1518,6 +1520,7 @@ int RigidWorld::addBody(const RigidBody& body) {
 }
 
 void RigidWorld::clear() {
+    remainder_ = 0;
     bodies.clear();
     manifolds.clear();
     cache_.clear();
@@ -1526,9 +1529,9 @@ void RigidWorld::clear() {
     lastSolverResidual = 0.0;
 }
 
-void RigidWorld::updateContacts() {
+void RigidWorld::updateContacts(std::span<const ContactManifold> external) {
     stats = RigidStepStats();
-    std::vector<std::pair<int, int>> pairs = broadphaseSpatialHash(bodies, solver.broadphaseCellSize);
+    auto pairs = bodies.size() <= 12 ? broadphaseBruteForce(bodies) : broadphaseSpatialHash(bodies, solver.broadphaseCellSize);
     stats.broadphasePairs = (int)pairs.size();
     manifolds.clear();
     for (const auto& pr : pairs) {
@@ -1545,6 +1548,15 @@ void RigidWorld::updateContacts() {
         if (!hit) continue;
         m.bodyA = i;
         m.bodyB = j;
+        manifolds.push_back(m);
+    }
+    for (const auto& m : external) {
+        if (m.count > 0 && m.count <= 8 && m.bodyA != m.bodyB &&
+            size_t(m.bodyA) < bodies.size() && size_t(m.bodyB) < bodies.size())
+            manifolds.push_back(m);
+    }
+    for (auto& m : manifolds) {
+        int i = m.bodyA, j = m.bodyB;
         m.normal = safeNormalized(m.normal, Vec3(0, 1, 0));
         const RigidBody& A = bodies[i];
         const RigidBody& B = bodies[j];
@@ -1565,7 +1577,6 @@ void RigidWorld::updateContacts() {
             if (m.points[k].penetration > stats.maxPenetration) stats.maxPenetration = m.points[k].penetration;
         }
         stats.contacts += m.count;
-        manifolds.push_back(m);
     }
     stats.manifolds = (int)manifolds.size();
 }
@@ -1573,7 +1584,7 @@ void RigidWorld::updateContacts() {
 void RigidWorld::solveVelocities(double dt) {
     lastSolverIterations = 0;
     lastSolverResidual = 0.0;
-    if (manifolds.empty() || solver.velocityIterations <= 0) return;
+    if (manifolds.empty() || solver.velocityIterations <= 0) { cache_.clear(); return; }
     const int n = (int)bodies.size();
     std::vector<Mat3> invI(n);
     std::vector<Vec3> omg(n);
@@ -1913,9 +1924,10 @@ void RigidWorld::solvePositions() {
     stats.positionIterations = solver.positionIterations;
 }
 
-void RigidWorld::step() {
+void RigidWorld::step(std::span<const ContactManifold> external) {
     const double dt = solver.dt;
-    updateContacts();
+    if (!(dt > 0) || !std::isfinite(dt)) return;
+    updateContacts(external);
     // Capture each contact's tangential velocity at the end of the previous step (before
     // this step's gravity/force integration). Used for timestep-independent static/dynamic
     // friction classification in solveVelocities().
@@ -1955,9 +1967,7 @@ void RigidWorld::step() {
 }
 
 int RigidWorld::advance(double timeSeconds) {
-    if (!(solver.dt > 0.0)) return 0;
-    int steps = (int)std::ceil(timeSeconds / solver.dt - 1e-9);
-    if (steps < 1) steps = 1;
+    const int steps = consumeTicks(remainder_, timeSeconds, solver.dt, std::numeric_limits<int>::max());
     for (int i = 0; i < steps; ++i) step();
     return steps;
 }
@@ -2074,10 +2084,13 @@ void DEMSystem::addBoxWalls(const Vec3& minCorner, const Vec3& maxCorner, int ma
 }
 
 void DEMSystem::clear() {
+    remainder_ = 0;
     particles.clear();
     walls.clear();
     contacts.clear();
     tangentialDisp_.clear();
+    rolling_.clear();
+    rollingTorque_.clear();
     lastCandidatePairs = 0;
     lastContactCount = 0;
     lastNeighborComparisons = 0;
@@ -2216,10 +2229,13 @@ void DEMSystem::resolveParticleContact(const std::pair<int, int>& pr, double dt,
     double mur = std::sqrt(std::max(0.0, pi.rollingFriction) * std::max(0.0, pj.rollingFriction)) *
                  config.rollingFrictionScale;
     if (mur > 0.0 && FnEl > 0.0) {
+        rolling_.push_back({i,j,mur*Reff*FnEl});
         Vec3 wrel = pj.angVel - pi.angVel;
         double wm = length(wrel);
         if (wm > 1e-12) {
             Vec3 tau = wrel * (-(mur * Reff * FnEl) / wm);
+            rollingTorque_[j] += tau;
+            rollingTorque_[i] -= tau;
             pj.torque += tau;
             pi.torque -= tau;
         }
@@ -2312,9 +2328,12 @@ void DEMSystem::resolveWallContact(int piIdx, int wi, double dt,
 
     double mur = p.rollingFriction * config.rollingFrictionScale;
     if (mur > 0.0 && FnEl > 0.0) {
+        rolling_.push_back({piIdx,-1,mur*Reff*FnEl});
         double wm = length(p.angVel);
         if (wm > 1e-12) {
-            p.torque += p.angVel * (-(mur * Reff * FnEl) / wm);
+            Vec3 tau = p.angVel * (-(mur * Reff * FnEl) / wm);
+            p.torque += tau;
+            rollingTorque_[piIdx] += tau;
         }
     }
 
@@ -2335,6 +2354,8 @@ void DEMSystem::resolveWallContact(int piIdx, int wi, double dt,
 }
 
 void DEMSystem::computeForces() {
+    rolling_.clear();
+    rollingTorque_.assign(particles.size(),Vec3{});
     for (DEMParticle& p : particles) {
         p.force = config.gravity * p.mass;
         p.torque = Vec3(0, 0, 0);
@@ -2359,9 +2380,28 @@ void DEMSystem::computeForces() {
 }
 
 void DEMSystem::integrate(double dt) {
-    for (DEMParticle& p : particles) {
+    // Preserve instantaneous torque for diagnostics. Integrate rolling separately
+    // so even several contacts at once cannot drive relative spin through zero.
+    for (size_t i=0; i<particles.size(); ++i) {
+        auto& p = particles[i];
         p.vel += p.force * (p.invMass * dt);
-        p.angVel += p.torque * (p.invInertia * dt);
+        p.angVel += (p.torque-rollingTorque_[i]) * (p.invInertia * dt);
+    }
+    auto roll = [&](const RollingContact& c) {
+        auto& a = particles[c.i];
+        auto* b = c.j < 0 ? nullptr : &particles[c.j];
+        Vec3 w = a.angVel - (b ? b->angVel : Vec3{});
+        double inv = a.invInertia + (b ? b->invInertia : 0);
+        double speed = length(w);
+        if (speed <= 1e-15 || inv <= 0) return;
+        Vec3 impulse = w * std::min(c.limit*0.5*dt/speed,1.0/inv);
+        a.angVel -= impulse*a.invInertia;
+        if (b) b->angVel += impulse*b->invInertia;
+    };
+    // Symmetric sweeps limit dependence on the ordering of grains in a stack.
+    for (auto& c : rolling_) roll(c);
+    for (auto it=rolling_.rbegin(); it!=rolling_.rend(); ++it) roll(*it);
+    for (auto& p : particles) {
         if (config.globalDamping > 0.0) {
             double f = std::exp(-config.globalDamping * dt);
             p.vel *= f;
@@ -2380,9 +2420,7 @@ void DEMSystem::step() {
 }
 
 int DEMSystem::advance(double timeSeconds) {
-    if (!(config.dt > 0.0)) return 0;
-    int steps = (int)std::ceil(timeSeconds / config.dt - 1e-9);
-    if (steps < 1) steps = 1;
+    const int steps = consumeTicks(remainder_, timeSeconds, config.dt, std::numeric_limits<int>::max());
     for (int i = 0; i < steps; ++i) step();
     return steps;
 }

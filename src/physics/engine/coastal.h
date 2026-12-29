@@ -109,6 +109,9 @@ struct CoastalParams {
     double playerVX = 0.0, playerVZ = 0.0;
     double playerRadius = 0.36;
     double footImpulse = 0.0;
+    // World-space drag reaction, consumed once per frame. Units are metres and N s.
+    struct Reaction { double x, z, jx, jz, radial = 0; };
+    std::vector<Reaction> reactions;
 };
 
 struct CoastalThreadPool;

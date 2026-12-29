@@ -1,0 +1,280 @@
+#include "physics/engine/scene_motion.h"
+#include "physics/engine/timestep.h"
+#include <algorithm>
+#include <cmath>
+
+namespace tl::phys {
+using namespace rd;
+
+Surface SceneQuery::sample(double x, double z, double ground) const {
+    if (surface) return surface(user,x,z);
+    Surface s;
+    s.bed = ground;
+    if (groundAt) {
+        const double h = groundAt(groundUser,x,z);
+        if (std::isfinite(h)) s.bed = h;
+        const double dx = groundAt(groundUser,x-0.05,z) - groundAt(groundUser,x+0.05,z);
+        const double dz = groundAt(groundUser,x,z-0.05) - groundAt(groundUser,x,z+0.05);
+        if (std::isfinite(dx+dz)) s.normal = normalized({dx,0.1,dz});
+    }
+    s.depth = std::max(0.0,seaLevel-s.bed);
+    return s;
+}
+
+namespace {
+enum Boundary { Sand, WetSand, Rock, Person, Count };
+Vec3 load(const double v[3]) { return {v[0],v[1],v[2]}; }
+void store(double v[3], Vec3 value) { for(int i=0;i<3;++i) v[i] = value[i]; }
+}
+
+void SceneMotion::record(Impact event) {
+    if (event.speed > 0.45 && event.energy() > strongest.energy()) strongest = event;
+}
+
+void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const SceneQuery& scene,
+                          Vec3 wind) {
+    strongest = {};
+    const int steps = consumeTicks(remainder,elapsed,interval,30,&dropped);
+    for (RoundBody* p : objects) { p->waterReaction = {}; p->entryImpulse = 0; }
+    if (!steps || objects.empty()) return;
+    // Keep the same solver indices while an object is held. Its convex shape
+    // is disabled, so moving a hand cannot inject unbounded collision impulses.
+    if (world.bodies.empty()) {
+        for (int i = 0; i < Count; ++i) {
+            auto ground = makeStaticBody(Shape::sphere(0.01), i==Rock ? RIGID_GRANITE : RIGID_SAND);
+            ground.externalShape = true;
+            ground.restitution = i==Rock ? 0.48 : (i==WetSand ? 0.025 : 0.08);
+            ground.staticFriction = i==WetSand ? 0.5 : 0.78;
+            ground.dynamicFriction = ground.staticFriction*0.8;
+            world.addBody(ground);
+        }
+        world.solver.baumgarte = 0; // positional correction must not launch embedded bodies
+        world.solver.penetrationSlop = 0.0001;
+        world.solver.velocityIterations = 8;
+        world.solver.positionIterations = 4;
+        world.solver.positionCorrection = 0.85;
+        world.solver.restitutionVelocityThreshold = 0.32;
+    }
+    world.gravity = {0,-scene.gravity,0};
+    auto& person = world.bodies[Person];
+    person.externalShape = scene.walkerHeight<=0;
+    if (!person.externalShape) {
+        const double radius = std::min(0.28,scene.walkerHeight*0.45);
+        const double half = (scene.walkerHeight+0.10)*0.5;
+        person.shape = Shape::capsule(radius,half);
+        person.linVel = scene.walkerVelocity;
+        person.pos = scene.walkerFeet+Vec3{0,half,0}-person.linVel*(steps*interval);
+        person.restitution = 0.05;
+    }
+    world.bodies.resize(Count+objects.size());
+    surfaces.resize(objects.size());
+    for (size_t i=0; i<objects.size(); ++i) {
+        RoundBody& p = *objects[i];
+        auto& b = world.bodies[Count+i];
+        const double radius = std::max(p.radius,0.001);
+        if (b.id < 0 || p.massKg != b.mass || radius != b.shape.radius) {
+            b = makeDynamicBody(Shape::sphere(radius), RIGID_OAK, std::max(p.massKg,1e-6));
+            b.id = int(Count+i);
+            b.restitution = 0.42;
+        }
+        b.externalShape = b.isStatic = p.held;
+        b.pos = load(p.pos);
+        b.linVel = load(p.vel);
+        b.orient = Quat(p.quat[3],p.quat[0],p.quat[1],p.quat[2]).normalized();
+        b.setAngularVelocity(load(p.angVel));
+    }
+    for (int step=0; step<steps; ++step) {
+        // Bound motion relative to collider thickness even for fast throws.
+        double ratio = 1;
+        for (const auto& b : world.bodies) if (!b.isStatic)
+            ratio = std::max(ratio, length(b.linVel)*interval/(0.45*b.shape.radius));
+        const int slices = int(std::ceil(std::min(16.0,ratio)));
+        world.solver.dt = interval/slices;
+        for (int j=0; j<slices; ++j) {
+            auto& kinematic = world.bodies[Person];
+            if (!kinematic.externalShape) kinematic.pos += kinematic.linVel*world.solver.dt;
+            substep(objects,scene,wind);
+        }
+        ++ticks;
+    }
+    for (size_t i=0; i<objects.size(); ++i) {
+        RoundBody& p = *objects[i];
+        p.ageS += steps*interval;
+        if (p.held) { p.stillTime = 0; p.inWater = false; continue; }
+        const auto& b = world.bodies[Count+i];
+        store(p.pos,b.pos);
+        store(p.vel,b.linVel);
+        store(p.angVel,b.angularVelocity());
+        p.quat[0]=b.orient.x; p.quat[1]=b.orient.y; p.quat[2]=b.orient.z; p.quat[3]=b.orient.w;
+    }
+}
+
+void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene, Vec3 wind) {
+    const double dt = world.solver.dt;
+    contacts.clear();
+    for (size_t i=0; i<objects.size(); ++i) {
+        auto& b = world.bodies[Count+i];
+        RoundBody& p = *objects[i];
+        if (b.isStatic) continue;
+        const double r = b.shape.radius;
+        Surface& s = surfaces[i];
+        s = scene.sample(b.pos.x,b.pos.z,p.groundY);
+        const double fraction = s.depth > 0 ? submergedFraction(s.elevation(),b.pos.y,r)
+                                           - submergedFraction(s.bed,b.pos.y,r) : 0;
+        // Archimedes plus quadratic drag relative to each medium. Integrate
+        // drag implicitly so low mass and high flow cannot reverse relative speed.
+        constexpr double rho = 1025.0;
+        const double displaced = rho*(4*kPi/3)*r*r*r*fraction;
+        Vec3 v = b.linVel + Vec3{0,scene.gravity*(displaced*b.invMass-1)*dt,0};
+        const double airK = 0.5*1.225*1.1*(1-fraction)*p.dragArea*length(wind-v);
+        const double wetK = 0.5*rho*0.85*fraction*kPi*r*r*length(s.current-v);
+        Vec3 next = (v*b.mass + (wind*airK + s.current*wetK)*dt)/(b.mass+(airK+wetK)*dt);
+        // Approximate heave radiation damping from the local waterplane
+        // stiffness dF/dy = rho*g*A. This term vanishes when fully submerged.
+        if (fraction>0 && fraction<1) {
+            const double offset = s.elevation()-b.pos.y;
+            const double area = kPi*std::max(0.0,r*r-offset*offset);
+            const double heave = 0.48*std::sqrt(b.mass*rho*scene.gravity*area);
+            next.y /= 1+dt*heave*b.invMass;
+        }
+        p.waterReaction += (next-s.current)*(dt*wetK);
+        b.applyForce((next-b.linVel)*(b.mass/dt) - world.gravity*b.mass);
+        b.angularDamping = 0.35 + 4*fraction;
+        if (!p.inWater && fraction > 0 && b.linVel.y < -0.45) {
+            // Couple a fraction of incident vertical momentum into a radial pulse.
+            p.entryImpulse += 0.35*b.mass*(-b.linVel.y);
+            record({b.pos,-b.linVel.y,b.mass,r,s.material,true});
+        }
+        p.inWater = fraction > 0;
+        auto contact = [&](Boundary boundary, Vec3 normal, double pen) {
+            auto& m = contacts.emplace_back();
+            m.bodyA = boundary;
+            m.bodyB = int(Count+i);
+            m.normal = normal;
+            m.count = 1;
+            auto& cp = m.points[0];
+            cp.pointB = b.pos-normal*r;
+            cp.pointA = cp.pointB+normal*pen;
+        };
+        const double pen = r-(b.pos.y-s.bed)*s.normal.y;
+        if (pen >= 0)
+            contact(s.hard ? Rock : (s.depth>0 || s.wetness>0.55 ? WetSand : Sand),s.normal,pen);
+        Obstacle hit;
+        if (scene.overlap && scene.overlap(scene.user,b.pos,r,hit)) {
+            contact(Rock,hit.normal,hit.penetration);
+            s.material = hit.material;
+        }
+        p.resting = false;
+    }
+    world.step(contacts);
+    for (const auto& m : world.manifolds) {
+        const auto& cp = m.points[0];
+        auto& b = world.bodies[m.bodyB];
+        const size_t index = m.bodyB-Count;
+        auto& p = *objects[index];
+        record({cp.point,-cp.initialVn,cp.normalMass,b.shape.radius,surfaces[index].material,false});
+        if (m.bodyA >= Person || m.normal.y < 0.35 || cp.normalImpulse <= 0) continue;
+        // Rolling resistance torque, limited to the momentum needed to stop.
+        double rolling = m.bodyA==Rock ? 0.024 : (m.bodyA==WetSand ? 0.075 : 0.135);
+        const double loss = rolling * cp.normalImpulse * b.shape.radius;
+        b.angMom *= std::max(0.0,1.0-loss/std::max(1e-16,length(b.angMom)));
+        if (lengthSq(b.linVel) < 0.018*0.018 && lengthSq(b.angularVelocity()) < 0.16*0.16)
+            p.resting = true;
+    }
+    for (size_t i=0; i<objects.size(); ++i) {
+        auto& p = *objects[i];
+        p.stillTime = p.resting ? p.stillTime+dt : 0;
+        p.resting = p.stillTime >= 0.12;
+        // Re-test supports and forces next tick so a rising tide, a kick or
+        // erosion can start a previously resting body moving again.
+        if (p.resting) {
+            auto& b = world.bodies[Count+i];
+            b.linVel = b.angMom = {};
+        }
+    }
+}
+
+void Walker::advance(double dt, const SceneQuery& scene, Vec3 desired, bool jump, double height) {
+    landingSpeed = 0;
+    if (jump && dt>0) jumpBuffer = 0.12;
+    const int steps = consumeTicks(remainder,dt,SceneMotion::interval,30);
+    for (int i=0;i<steps;++i) tick(SceneMotion::interval,scene,desired,height);
+}
+
+void Walker::tick(double dt, const SceneQuery& scene, Vec3 desired, double height) {
+    const double radius = std::min(0.28,height*0.45);
+    const Surface before = scene.sample(feet.x,feet.z);
+    if (!initialized) {
+        feet.y = std::max(before.bed, before.elevation()-height*0.77);
+        grounded = feet.y <= before.bed;
+        initialized = true;
+    }
+    const double immersed = std::max(0.0,before.elevation()-feet.y);
+    const double draft = height*0.77;
+    swimming = before.depth > draft && immersed > draft*0.65;
+    const double wet = std::clamp(immersed/draft,0.0,1.0);
+    const double traction = swimming ? 3 : grounded ? (onRock ? 11 : 15) : 1.6;
+    Vec3 target = desired + before.current*(wet*wet*(swimming ? 0.85 : 0.35));
+    const double blend = -std::expm1(-traction*dt);
+    velocity.x += (target.x-velocity.x)*blend;
+    velocity.z += (target.z-velocity.z)*blend;
+    if (jumpBuffer > 0 && grounded && !swimming) {
+        velocity.y = std::sqrt(2*scene.gravity*0.44);
+        jumpBuffer = 0;
+        grounded = false;
+    }
+    jumpBuffer = std::max(0.0,jumpBuffer-dt);
+    if (swimming) {
+        const double a = scene.gravity * std::clamp((immersed-draft)*4.0,-1.0,1.0);
+        velocity.y = (velocity.y + a*dt)/(1+dt*6.5);
+    } else velocity.y -= scene.gravity*dt;
+
+    // A stack of overlapping spheres approximates the upright capsule. Sweep
+    // in short slices, projecting inward velocity away from each contacted face.
+    int slices = int(std::ceil(std::clamp(length(velocity)*dt/(0.4*radius),1.0,32.0)));
+    const bool wasGrounded = grounded;
+    for (int sub=0;sub<slices;++sub) {
+        Vec3 previous = feet;
+        feet += velocity*(dt/slices);
+        grounded = onRock = false;
+        auto support = [&](bool rock) {
+            if (!wasGrounded) landingSpeed = std::max(landingSpeed,-velocity.y);
+            velocity.y = std::max(velocity.y,0.0);
+            grounded = true;
+            onRock = rock;
+        };
+        Surface s = scene.sample(feet.x,feet.z);
+        if (feet.y <= s.bed) {
+            if (s.normal.y < 0.64 && s.bed > previous.y && !swimming) {
+                feet.x = previous.x;
+                feet.z = previous.z;
+                const Vec3 wall = normalized({s.normal.x,0,s.normal.z});
+                velocity -= wall*std::min(0.0,dot(wall,velocity));
+                s = scene.sample(feet.x,feet.z);
+            }
+            feet.y = s.bed;
+            support(s.hard);
+        }
+        if (!scene.overlap) continue;
+        const int count = int(std::ceil((height-radius)/radius));
+        for (int pass=0;pass<3;++pass) {
+            bool clear = true;
+            for (int k=0;k<=count;++k) {
+                Vec3 center = feet+Vec3{0,radius+(height-radius)*k/count,0};
+                Obstacle hit;
+                if (!scene.overlap(scene.user,center,radius,hit)) continue;
+                clear = false;
+                feet += hit.normal*(hit.penetration+1e-6);
+                if (k==0 && hit.normal.y >= 0.64 && velocity.y <= 0) support(true);
+                else {
+                    Vec3 n = hit.normal;
+                    if (n.y>0 && n.y<0.64) n = normalized({n.x,0,n.z});
+                    velocity -= n*std::min(0.0,dot(velocity,n));
+                }
+            }
+            if (clear) break;
+        }
+    }
+}
+
+} // namespace tl::phys

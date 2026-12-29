@@ -1,3 +1,4 @@
+#include "physics/engine/timestep.h"
 #include "render/renderer.h"
 #include <cstdlib>
 #include "core/params.h"
@@ -376,6 +377,7 @@ void Renderer::destroyImages(){
     for(int k=0;k<5;k++) g.destroyBuffer(coastStage[k]);
     g.destroyBuffer(footprintStaging);
     g.destroyBuffer(swReadBuf);
+    g.destroyBuffer(probeBuffer);
     for(int k=0;k<3;k++){ g.destroyBuffer(swTileReadBuf[k]); g.destroyBuffer(swTileShoreBuf[k]); }
     di(swashTilesImg);
     di(swashTilesShoreImg);
@@ -577,6 +579,8 @@ void Renderer::createImages(int width, int height){
     footprintImg = g.createImage(FOOTPRINT_RES, FOOTPRINT_RES, VK_FORMAT_R8G8B8A8_UNORM,
                                  VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     swReadBuf = g.createBuffer((VkDeviceSize)SWASH_NX * SWASH_NZ * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    probeBuffer = g.createBuffer(sizeof(F4)*2*patchCells*maxPatches,VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                 VMA_MEMORY_USAGE_GPU_TO_CPU,true);
     swashTilesImg = g.createImage(32, 20, VK_FORMAT_R32G32B32A32_SFLOAT,
                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     swashTilesShoreImg = g.createImage(32, 20, VK_FORMAT_R32G32B32A32_SFLOAT,
@@ -842,7 +846,7 @@ void Renderer::generateMeshes(){
     {
         std::vector<float> v; std::vector<uint32_t> idx;
         generateRockMeshData(*world, v, idx);
-        if(!headless) rockAudioMesh.build(v, idx, world->rocks, world->materials);
+        rockAudioMesh.build(v, idx, world->rocks, world->materials);
         // Consecutive rock triangles share a local bounding box. Small groups
         // also cover partial visibility of large outcrops.
         rockBatches.clear();
@@ -1463,13 +1467,11 @@ static Precipitation scenePrecipitation(const phys::fol::FoliageWeather& weather
 }
 
 void Renderer::stepFoliage(double time, float dt){
+    reactions.clear();
+    foliage.motion.strongest = {};
     if(!gpu || !world || !foliageReady) return;
     auto& P = Params::I();
-    // terrain height callback for detached harvested organs (ground collision/resting)
-    foliageWeather.groundAt = +[](void* user, double x, double z) -> double {
-        return (double)((World*)user)->heightAt((float)x, (float)z);
-    };
-    foliageWeather.groundUser = world;
+    static_cast<phys::SceneQuery&>(foliageWeather) = sceneQuery();
     if(P.get("foliage.enabled", 1.0) <= 0.5) return;
     // Live parameters always reflected; external weather supplies temperature/humidity/rain/soil.
     foliageWeather.windSpeed = P.getf("wind.speed", 4.5f) * P.getf("foliage.windResponse", 1.0f);
@@ -1487,16 +1489,9 @@ void Renderer::stepFoliage(double time, float dt){
     }
     foliageWeather.time = time;
     double growth = std::max(0.0, (double)P.getf("foliage.growth", 1.0f));
-    // Full cellular physiology + wind spring step at ~20 Hz (fixed dt accumulation); per-pixel
-    // shader flutter and continuous weather interpolation keep motion smooth at 60 fps while
-    // cutting CPU cost ~3-4x.
-    foliageAccum += (double)std::max(0.0f, dt);
-    bool doStep = foliageFirstStep || foliageAccum >= 0.05;
-    if(doStep){
-        double fdt = foliageFirstStep ? std::max(0.05, foliageAccum) : std::min(foliageAccum, 0.20);
-        if(fdt > 0.25) fdt = 0.25;
-        foliageAccum = 0.0;
-        foliageFirstStep = false;
+    // Cellular growth and rigid contacts run on independent fixed clocks.
+    const int plantsDue = phys::consumeTicks(foliageAccum,dt,0.05,5);
+    if(plantsDue){
         const std::vector<phys::fol::FoliageLocalEnv>* localsPtr = nullptr;
         if(swTileShoreValid && swTileShoreData.size() == 32u * 20u * 4u && !foliage.plants.empty()){
             foliageLocals.assign(foliage.plants.size(), phys::fol::FoliageLocalEnv{});
@@ -1522,14 +1517,24 @@ void Renderer::stepFoliage(double time, float dt){
         const auto precip = scenePrecipitation(foliageWeather);
         localWeather.rainRate = precip.liquid() * Precipitation::maxFlux;
         localWeather.airTempC = precip.airTempC;
-        foliage.step(fdt, localWeather, growth, localsPtr);
+        for(int tick=0;tick<plantsDue;++tick){
+            localWeather.time = time - foliageAccum - (plantsDue-tick-1)*0.05;
+            foliage.stepPlants(0.05,localWeather,growth,localsPtr);
+        }
+        foliage.updateSnapshot();
         if(foliage.structureVersion != foliageMeshVersion){
             rebuildFoliageMesh();
             shadowDirty = true;
         }
     }
+    foliage.stepDetached(dt,foliageWeather);
+    for (const auto& part : foliage.detached) {
+        const auto& j = part.waterReaction;
+        if (j.x*j.x+j.z*j.z>1e-14 || part.entryImpulse>0)
+            reactions.push_back({part.pos[0],part.pos[2],j.x,j.z,part.entryImpulse});
+    }
     if(!foliage.detached.empty()){
-        if(!doStep) foliage.updateDetachedTransforms();
+        foliage.updateDetachedTransforms();
         // A carried or dropped organ can travel beyond its parent cell's bounds.
         for(auto& range : foliageRanges) range.radius = range.plantRadius;
         for(const auto& part : foliage.detached){
@@ -2777,6 +2782,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     if(!gpu) return false;
     auto& g = *gpu;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    consumeProbes();
     stepFoliage(time, dt);
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
@@ -3018,6 +3024,7 @@ void Renderer::startCpuFallback(const char* reason){
 }
 
 void Renderer::initSwash(const std::string& mode, float seaLevel){
+    probes.clear(); pendingProbes.clear();
     if(!gpu || !world) return;
     refreshWaveField();
     writeWaveUbo();
@@ -3157,6 +3164,23 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
         bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
         ub.u[10][0] = playerFeet.x; ub.u[10][1] = playerFeet.z; ub.u[10][2] = 0.36f; ub.u[10][3] = wading ? 1.0f : 0.0f;
         ub.u[11][0] = playerVel.x; ub.u[11][1] = playerVel.z; ub.u[11][2] = playerFootImpulse; ub.u[11][3] = 0.0f;
+        if(s==0 && !reactions.empty()){
+            // Keep the largest impulses under a bounded GPU uniform budget.
+            const size_t count = std::min<size_t>(8,reactions.size());
+            if(count<reactions.size())
+                std::partial_sort(reactions.begin(),reactions.begin()+count,reactions.end(),
+                    [](auto a, auto b){ return a.jx*a.jx+a.jz*a.jz+a.radial*a.radial > b.jx*b.jx+b.jz*b.jz+b.radial*b.radial; });
+            ub.u[11][3] = float(count);
+            for(size_t i=0;i<count;++i){
+                auto& r = reactions[i];
+                float* u = ub.u[12+i];
+                swashWorldToCell(float(r.x),float(r.z),u[0],u[1]);
+                u[2] = float(r.jx/(1025*swashCellArea()));
+                u[3] = float(r.jz/(1025*swashCellArea()));
+                ub.u[20+i/4][i%4] = float(0.25*r.radial/(1025*swashCellArea()));
+            }
+            reactions.clear();
+        }
         g.writeBuffer(uboSwash, &ub, sizeof(ub), (size_t)s * (size_t)swashUboStride);
         if(canonical){
             ShoreUB sh{};
@@ -3206,11 +3230,13 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
     if(P.get("swash.enabled", 1.0) < 0.5) return;
     if(coastBackend == 1){
         recordGpuCoastCompute(cmd, time, dt, nsub);
+        recordProbes(cmd);
         return;
     }
     if(!coast) return;
     const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
     const double rainFlux = scenePrecipitation(foliageWeather).liquid() * Precipitation::maxFlux;
+    coast->sim.params.reactions.swap(reactions);
     coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse, rainFlux);
     fillCoastStaging();
     recordCoastUpload(cmd);
@@ -3254,6 +3280,7 @@ void Renderer::stepSwash(double time, float dt){
     if(!coast) return;
     const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
     const double rainFlux = scenePrecipitation(foliageWeather).liquid() * Precipitation::maxFlux;
+    coast->sim.params.reactions.swap(reactions);
     coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse, rainFlux);
     ++simFrame;
 }
@@ -3654,6 +3681,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
     if(tsPending){ tsReadback(); tsPending = false; }
     consumeCoastTiles();
+    consumeProbes();
     stepFoliage(time, dt);
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);

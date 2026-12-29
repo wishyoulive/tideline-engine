@@ -66,7 +66,8 @@ VSOut foliage_vs_main(VSIn i) {
     }
     float4 q = normalize(nd.quat);
     float sc = nd.posScale.w;
-    float3 localScaled = lpos * sc;
+    // Negative scale encodes a detached body. Its solver owns all contact.
+    float3 localScaled = lpos * abs(sc);
     float3 wp = nd.posScale.xyz + qrotF(q, localScaled);
     // Per-leaf terrain / rock collision: keep photosynthetic blades, fronds and reproductive
     // parts from sinking through the sand or boulder obstacle surface.

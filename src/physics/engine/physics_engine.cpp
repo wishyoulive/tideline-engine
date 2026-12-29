@@ -1,3 +1,4 @@
+#include "physics/engine/timestep.h"
 #include "physics/engine/physics_engine.h"
 #include <algorithm>
 #include <chrono>
@@ -274,53 +275,47 @@ void PhysicsEngine::accumulateExternalGravity(ForceAccum& acc, const Entity& e, 
     for(int c = 0; c < 3; c++) acc.gravity[c] += f[c];
 }
 
-void PhysicsEngine::applyMediumForces(ForceAccum& acc, const Entity& e, double dt) {
-    if(config.fluidDensityKgM3 <= 0.0 || e.kind == EntityKind::PointMass) return;
-    double rho = config.fluidDensityKgM3;
-    double mu = std::max(config.fluidViscosityPas, 1e-12);
-    double wind[3] = { config.windVelocity[0], config.windVelocity[1], config.windVelocity[2] };
+void PhysicsEngine::applyMediumForces(ForceAccum& acc, const Entity& e, double dt, const double gravityForce[3]) {
+    if(e.kind == EntityKind::PointMass || !(e.massKg > 0)) return;
+    const double r = std::max(e.radiusM, 1e-9);
+    const double ambient = std::max(0.0, config.fluidDensityKgM3);
+    const double viscosity = std::max(config.fluidViscosityPas, 1e-12);
+    double water = 0, density = 0, flow[3]{};
     for(const auto& fg : fluids_) {
-        if(fg.inDomain(e.pos[0], e.pos[2]) && fg.nx > 0 && fg.ny > 0) {
-            double eta = fg.sampleBed(e.pos[0], e.pos[2]) + fg.sampleH(e.pos[0], e.pos[2]);
-            double r = std::max(e.radiusM, 1e-9);
-            double frac = std::clamp((eta - (e.pos[1] - r)) / (2.0 * r), 0.0, 1.0);
-            if(frac > 0.0) {
-                rho = fg.rhoWater;
-                mu = std::max(mu * 55.0, 1e-4);
-                wind[0] = fg.sampleVelX(e.pos[0], e.pos[2]);
-                wind[1] = 0.0;
-                wind[2] = fg.sampleVelZ(e.pos[0], e.pos[2]);
-                break;
-            }
-        }
+        if(fg.nx <= 0 || fg.ny <= 0 || !fg.inDomain(e.pos[0], e.pos[2])) continue;
+        const double h = fg.sampleH(e.pos[0], e.pos[2]);
+        if(h <= 0) continue;
+        const double bed = fg.sampleBed(e.pos[0], e.pos[2]);
+        water = submergedFraction(bed + h, e.pos[1], r) - submergedFraction(bed, e.pos[1], r);
+        if(water <= 0) continue;
+        density = fg.rhoWater;
+        flow[0] = fg.sampleVelX(e.pos[0], e.pos[2]);
+        flow[2] = fg.sampleVelZ(e.pos[0], e.pos[2]);
+        break;
     }
+    const double mu = (1-water)*viscosity + water*1.0e-3;
     if(config.enableDrag) {
-        double vrel[3] = { wind[0] - e.vel[0], wind[1] - e.vel[1], wind[2] - e.vel[2] };
-        double sp = v3len(vrel);
-        if(sp > 1e-12) {
-            double rr = std::max(e.radiusM, 1e-9);
-            double Re = rho * sp * (2.0 * rr) / mu;
-            double fmag;
-            if(Re < 1.0) fmag = 6.0 * Constants::pi * mu * rr * sp;
-            else fmag = 0.5 * rho * config.dragCd * Constants::pi * rr * rr * sp * sp;
-            for(int c=0;c<3;c++) acc.fluidDrag[c] += vrel[c] / sp * fmag;
-        }
+        // Backward relaxation per medium. The sum of both impulse weights is
+        // bounded by one even for tiny particles crossing the air/water interface.
+        double force[3]{}, damping = 0;
+        auto drag = [&](double fraction, double rho, double visc, const double velocity[3]) {
+            if(fraction <= 0 || rho <= 0) return;
+            double v[3] = {velocity[0]-e.vel[0], velocity[1]-e.vel[1], velocity[2]-e.vel[2]};
+            const double speed = v3len(v);
+            const double k = fraction * (rho*speed*2*r < visc ? 6*Constants::pi*visc*r :
+                0.5*rho*config.dragCd*Constants::pi*r*r*speed);
+            damping += k;
+            for(int c=0;c<3;++c) force[c] += k*v[c];
+        };
+        drag(1-water,ambient,viscosity,config.windVelocity);
+        drag(water,density,1e-3,flow);
+        for(int c=0;c<3;++c) acc.fluidDrag[c] += force[c]/(1 + damping*dt/e.massKg);
     }
     if(config.enableBuoyancy) {
-        double gext[3];
-        if(config.enableExternalGravity) {
-            gext[0]=gext[1]=gext[2]=0.0;
-            for(const auto& s : gravSources_) {
-                double d[3] = { s.pos[0]-e.pos[0], s.pos[1]-e.pos[1], s.pos[2]-e.pos[2] };
-                double r2 = std::max(d[0]*d[0]+d[1]*d[1]+d[2]*d[2], 1e-18);
-                double r = std::sqrt(r2);
-                double a = Constants::G * s.massKg / r2;
-                gext[0]+=d[0]/r*a; gext[1]+=d[1]/r*a; gext[2]+=d[2]/r*a;
-            }
-            double vol = 4.0 / 3.0 * Constants::pi * std::pow(std::max(e.radiusM, 1e-9), 3.0);
-            for(int c=0;c<3;c++) acc.buoyancy[c] += -rho * vol * gext[c];
-        }
+        double displaced = (4.0/3.0)*Constants::pi*r*r*r*((1-water)*ambient + water*density);
+        for(int c=0;c<3;++c) acc.buoyancy[c] -= gravityForce[c]*(displaced/e.massKg);
     }
+    if(ambient <= 0 && water <= 0) return;
     if(config.enableBrownian && dt > 0.0 && e.tempK > 0.0) {
         // Fluctuation-dissipation: stochastic force variance 2*gamma*kB*T/dt (sphere Stokes drag gamma)
         double rr = std::max(e.radiusM, 1e-9);
@@ -346,7 +341,7 @@ void PhysicsEngine::computeForces(double dt) {
         Entity& e = bodies_[i];
         double gext[3];
         accumulateExternalGravity(accum_[i], e, gext);
-        applyMediumForces(accum_[i], e, dt);
+        applyMediumForces(accum_[i], e, dt, gext);
         accum_[i].integrateAccum();
     }
 }
@@ -384,11 +379,12 @@ void PhysicsEngine::integrate(double dt) {
 }
 
 void PhysicsEngine::stepOnce(double dt) {
+    if (!(dt > 0) || !std::isfinite(dt)) return;
     if(tick_ == 0) rngState_ = config.rngSeed;
     auto t0 = std::chrono::high_resolution_clock::now();
     if(dt > 0.0) {
         for(auto& fg : fluids_) {
-            if(fg.nx > 0 && fg.ny > 0) fg.step(dt, config.windVelocity, (double)tick_ * dt);
+            if(fg.nx > 0 && fg.ny > 0) fg.step(dt, config.windVelocity, simTime_);
         }
         if(config.enableThermo) {
             const FluidGrid2D* fptr = fluids_.empty() ? nullptr : &fluids_[0];
@@ -427,21 +423,10 @@ void PhysicsEngine::stepOnce(double dt) {
 }
 
 void PhysicsEngine::step(double frameDt) {
-    if(!(config.fixedDt > 0.0)) return;
-    double dt = std::clamp(frameDt, 0.0, config.maxFrameDt);
-    accumulator += dt;
-    int n = 0;
     auto t0 = std::chrono::high_resolution_clock::now();
-    while(accumulator >= config.fixedDt && n < std::max(1, config.maxSubsteps)) {
-        stepOnce(config.fixedDt);
-        accumulator -= config.fixedDt;
-        ++n;
-    }
-    if(accumulator >= config.fixedDt) {
-        uint64_t dropped = (uint64_t)std::floor(accumulator / config.fixedDt);
-        accumulator -= (double)dropped * config.fixedDt;
-        stats_.droppedSubsteps += dropped;
-    }
+    const int n = consumeTicks(accumulator, std::min(frameDt, config.maxFrameDt),
+                               config.fixedDt, std::max(1,config.maxSubsteps), &stats_.droppedSubsteps);
+    for(int i=0; i<n; ++i) stepOnce(config.fixedDt);
     auto t1 = std::chrono::high_resolution_clock::now();
     stats_.lastSubsteps = n;
     stats_.lastStepMs = std::chrono::duration<double, std::milli>(t1 - t0).count();

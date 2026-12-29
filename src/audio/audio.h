@@ -26,7 +26,8 @@ struct FootstepContact {
 // Spatial acoustics: game thread supplies the real scene (terrain heightfield, rock
 // obstacles, water plane, shoreline surf emitters, listener pose) a few times per second.
 // The engine ray-traces early reflections / occlusion / late reverb from this geometry.
-class AcousticRockMesh;
+class RockMesh;
+using AcousticRockMesh = RockMesh;
 // Optional analytic primitives for synthetic scenes and legacy callers.
 struct AcousticObstacle {
     float x = 0, y = 0, z = 0;       // ellipsoid centre (world)

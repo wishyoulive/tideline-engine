@@ -8,6 +8,7 @@
 // mechanical stiffness, turgor, chlorophyll/optics and carbon/water budgets. Live weather
 // (wind, rain, temperature, humidity, cloud, sun, salt, soil moisture) acts through the
 // same cell/tissue state. Consumers read immutable snapshots (node transforms + plant state).
+#include "physics/engine/scene_motion.h"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -25,7 +26,7 @@ enum class NodeKind : uint8_t { Stem = 0, Branch = 1, Root = 2, Leaf = 3 };
 enum class LeafShape : uint8_t { GrassBlade = 0, BroadLeaf = 1, PalmFrond = 2, PineCluster = 3,
     FlowerCluster = 4, SeedHead = 5, CoconutCluster = 6, PineCone = 7 };
 
-struct FoliageWeather {
+struct FoliageWeather : SceneQuery {
     double windSpeed = 4.5;        // m/s at 10 m
     double windDirRad = 0.0;       // direction wind blows toward (rad)
     double airTempC = 20.0;
@@ -35,28 +36,18 @@ struct FoliageWeather {
     double sunElevationRad = 0.25; // radians above horizon
     double sunAzimuthRad = 0.0;    // sun azimuth (rad)
     double sunIntensity = 1.0;     // relative solar irradiance
-    double seaLevel = 0.0;
     double soilMoisture = 0.62;    // 0..1 root-zone water availability
     double saltSpray = 0.10;       // 0..1 airborne salt deposition rate
     double time = 0.0;
     double playerX = 0.0, playerZ = 0.0, playerRadius = 0.0, playerPush = 0.0;
-    double (*groundAt)(void*, double x, double z) = nullptr; // terrain height for detached debris
-    void* groundUser = nullptr;
 };
 
 // A detached harvestable organ (flower, seed head, coconut cluster, cone) simulated as a
 // rigid ballistic body with wind drag, angular motion, gravity, ground/water contact.
-struct DetachedPart {
+struct DetachedPart : RoundBody {
     uint32_t plant = 0, node = 0, leaf = 0;
     uint8_t shape = 0;
-    double pos[3] = {0,0,0};
-    double vel[3] = {0,0,0};
-    double quat[4] = {0,0,0,1};
-    double angVel[3] = {0,0,0};
     double centerLocal[3] = {0,0,0};
-    double massKg = 0.05, radius = 0.08, dragArea = 0.01;
-    double ageS = 0.0, groundY = 0.0;
-    bool resting = false, held = false;
     // The storage tissue belongs to this object even after dropping it. Salt is
     // included in the wet mass. Consumed dry matter excludes structural fibre.
     double waterKg = 0, dryFoodKg = 0, saltKg = 0;
@@ -174,7 +165,7 @@ struct Plant {
 
 // Device snapshot structs (must match shaders/foliage.slang)
 struct FoliageGpuNode {
-    float pos[3]; float scale;
+    float pos[3]; float scale; // magnitude is size, negative marks rigid motion
     float quat[4];
 };
 struct FoliageGpuPlant {
@@ -207,6 +198,9 @@ struct FoliageSystem {
     std::vector<DetachedPart> detached; // harvested organs in free rigid motion
     void step(double dt, const FoliageWeather& env, double growthScale = 1.0,
               const std::vector<FoliageLocalEnv>* locals = nullptr);
+    SceneMotion motion;
+    void stepPlants(double dt, const FoliageWeather& env, double growthScale,
+                    const std::vector<FoliageLocalEnv>* locals);
     void stepDetached(double dt, const FoliageWeather& env);
     // Detach the nearest reachable flower / seed head / coconut cluster / cone around (x,z).
     // Returns leaf shape value (4..7) on success, -1 if nothing is in reach.

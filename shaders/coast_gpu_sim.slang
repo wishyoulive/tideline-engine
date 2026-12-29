@@ -20,7 +20,7 @@
 //     production from shear + breaking, advected foam with breaking generation / decay /
 //     stranding / re-entrainment, Shields-parameter sediment resuspension + settling.
 //
-// SwashUB layout (matches src/sim/swash.h, 192 bytes = float4 u[12]):
+// SwashUB layout (matches src/sim/coast_gpu_support.h, 352 bytes = float4 u[22]):
 //   u[0]=(nx,nz,substep,frame) u[1]=(x0,z0,cell,dt) u[2]=(time,seaLevel,g,manning_n)
 //   u[3]=(infiltration,evaporation,drainage,foamGen)
 //   u[4]=(foamDecay,foamStrand,foamMinDepth,foamMax)
@@ -28,7 +28,9 @@
 //   u[6]=(inflowAmp2,inflowPeriod2,inflowPhase,minDepth)
 //   u[7]=(sedimentErode,sedimentDeposit,maxSpeed,pad)
 //   u[8]=(turbCs,turbDamp,shieldsCrit,settling) u[9]=(windDrag,windSpeed,windAngle,pad)
-//   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,pad)
+//   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,count)
+//   u[12..19]=(cellX,cellZ,deltaQx,deltaQz) for body drag impulses
+//   u[20..21]=outward discharge per neighbour at water entry
 //   u[7].w = canonical shore/material flag (1 = matTex + shoreTex canonical bed, 0 = legacy hash path)
 
 #include "surface.slang"
@@ -42,7 +44,7 @@
 // Legacy scalar F branch is bit-preserved behind FoamUB.f[6].z (swash.foam.population=0).
 
 struct SwashUB {
-    float4 u[12];
+    float4 u[22];
 };
 struct FoamUB {
     float4 f[12];
@@ -1193,14 +1195,31 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
                 float rs = rr / 0.55;
                 float rsr = (rs - 1.15) / 0.32;
                 float bump = exp(-rs * rs * 2.2) - 0.32 * exp(-rsr * rsr);
-                float amp = 0.016 * (0.35 + 0.65 * saturate(h / 0.12));
-                h += footImpulse * amp * bump;
-                if (h < 0.0) h = 0.0;
+                // Pressure changes momentum. Continuity redistributes the water.
                 float cwave = sqrt(g * max(h, 1e-3));
                 qx += radDir.x * footImpulse * 0.020 * bump * cwave;
                 qy += radDir.y * footImpulse * 0.020 * bump * cwave;
             }
         }
+    }
+
+    // A body returns the opposite horizontal drag impulse on the first
+    // substep. Bilinear weights sum to one in the wet interior.
+    if (ub.u[11].w > 0.0 && h > minDepth) {
+        float2 delta = float2(0,0);
+        for (int b=0; b<int(ub.u[11].w); ++b) {
+            float4 impulse = ub.u[12+b];
+            float2 w = saturate(1.0-abs(float2(i,j)-impulse.xy));
+            delta += (w.x*w.y)*impulse.zw;
+            // Symmetric four-cell pressure pulse with zero net horizontal impulse.
+            float2 dir = float2(i,j)-floor(impulse.xy+0.5);
+            if (dot(dir,dir)==1.0)
+                delta += dir*ub.u[20+b/4][b%4];
+        }
+        float2 q = float2(qx,qy)+delta;
+        q *= min(1.0, h*maxSpeed/max(length(q),1e-10));
+        qx = q.x;
+        qy = q.y;
     }
 
     // final sanitisation and write

@@ -42,6 +42,7 @@
 #include <cmath>
 #include <vector>
 #include <utility>
+#include <span>
 #include <unordered_map>
 
 namespace tl::phys::rd {
@@ -378,6 +379,8 @@ struct RigidBody {
     double linearDamping = 0.0;  // 1/s (exponential)
     double angularDamping = 0.0; // 1/s (exponential)
     bool isStatic = false;
+    // Terrain/mesh proxies supply manifolds directly, without a second convex shape.
+    bool externalShape = false;
 
     Mat3 rotationMatrix() const { return orient.toMat3(); }
     Mat3 worldInertia() const;         // R I_body R^T
@@ -548,8 +551,8 @@ public:
     void clear();
 
     // Narrowphase at current positions (also updates stats.broadphasePairs/manifolds/contacts/maxPenetration).
-    void updateContacts();
-    void step();                        // one solver step of length solver.dt
+    void updateContacts(std::span<const ContactManifold> external = {});
+    void step(std::span<const ContactManifold> external = {});
     int advance(double timeSeconds);    // splits into substeps of solver.dt; returns number of steps
 
     Vec3 totalLinearMomentum() const;
@@ -563,6 +566,7 @@ public:
     double lastSolverResidual = 0.0;
 
 private:
+    double remainder_ = 0;
     struct CachedImpulse { double jn = 0.0; Vec3 jt{0, 0, 0}; };
     std::unordered_map<uint64_t, CachedImpulse> cache_;
 
@@ -692,7 +696,11 @@ public:
 
 private:
     // tangential spring displacement per persistent contact (world frame)
+    double remainder_ = 0;
     std::unordered_map<uint64_t, Vec3> tangentialDisp_;
+    struct RollingContact { int i,j; double limit; };
+    std::vector<RollingContact> rolling_;
+    std::vector<Vec3> rollingTorque_;
     void integrate(double dt);
     long long buildContactsSpatialHash(std::vector<std::pair<int, int>>& pairs) const;
     long long buildContactsBruteForce(std::vector<std::pair<int, int>>& pairs) const;

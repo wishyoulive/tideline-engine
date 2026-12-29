@@ -1,6 +1,6 @@
 #pragma once
 // Interactive camera controller: free-fly (WASD + Space/Ctrl + Shift boost, mouse look)
-// and walk mode (F toggles; follows terrain, never sinks under the sea surface).
+// and walk mode (F toggles; ground contact, jumping, wading and swimming).
 // Platform-neutral header; key codes are Win32 VK_* values from InputState.
 #include "core/math.h"
 #include "platform/window.h"
@@ -17,10 +17,10 @@ struct CameraCtl {
     float lookSens = 0.10f;     // deg per raw mouse count (read from camera.lookSens)
     float walkSpeed = 3.2f, runSpeed = 7.0f, flySpeed = 9.0f, flyBoost = 3.0f;
     float eyeHeight = 1.70f;
-    float groundRate = 12.0f;   // walk eye-follow smoothing (1/s)
+    phys::Walker walker;
 
     void resetFromParams(Params& P);
-    void update(const InputState& in, float dt, const World& world, CameraState& cam, Params& P, float walkingFactor = 1.0f);
+    void update(const InputState& in, float dt, Renderer& renderer, CameraState& cam, Params& P, float walkingFactor = 1.0f);
 };
 
 } // namespace tl

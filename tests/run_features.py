@@ -7,12 +7,14 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build" / "features"
 AUDIO = ["src/audio/audio.cpp", "src/audio/acoustics.cpp", "src/core/params.cpp"]
+MOTION = ["src/physics/engine/scene_motion.cpp", "src/physics/engine/rigid_dem.cpp"]
 CASES = {
+    "motion": ["tests/scene_motion.cpp", *MOTION],
     "settings": ["tests/settings_input.cpp", "src/ui/settings.cpp", "src/ui/ui.cpp", "src/core/params.cpp"],
     "hud": ["tests/hud_upload.cpp", "src/ui/ui.cpp"],
     "scenes": ["tests/scene_seed.cpp", "src/world/world.cpp", "src/world/rock_gen.cpp"],
-    "player": ["tests/player.cpp", "src/physics/engine/foliage.cpp"],
-    "foliage": ["tools/physics/foliage_test.cpp", "src/physics/engine/foliage.cpp"],
+    "player": ["tests/player.cpp", "src/physics/engine/foliage.cpp", *MOTION],
+    "foliage": ["tools/physics/foliage_test.cpp", "src/physics/engine/foliage.cpp", *MOTION],
     "salt": ["tools/physics/rock_salt_test.cpp"],
     "weather": ["tools/audio/weather_test.cpp", *AUDIO],
     "audio": ["tools/audio/audio_test.cpp", *AUDIO],

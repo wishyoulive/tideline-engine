@@ -26,6 +26,8 @@ const char* swashInitModeName(SwashInitMode m) {
 void CoastWorldSim::readParams() {
     auto& P = Params::I();
     auto& p = sim.params;
+    sim.gravity = std::max(0.0,P.get("core.gravity",9.81));
+    if(sim.grid) sim.grid->gravity = sim.gravity;
     p.friction = P.getf("swash.friction", 0.025f);
     p.infiltration = P.getf("swash.infiltration", 2e-4f);
     p.evaporation = P.getf("swash.evaporation", 0.004f);

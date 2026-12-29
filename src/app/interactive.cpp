@@ -468,6 +468,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     double lastEscTime = -10.0;
 
     phys::Player player;
+    bool selftestJump = false;
     std::string walkHint;
     auto hudStatus = [&]() {
         return console.status.empty() && ctl.walkMode && !gui.open && !console.open
@@ -546,6 +547,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(f == 176) key('F', true);
             if(f == 177) key('F', false);
             if(f == 178) key('W', true);
+            if(f == 190) key(VK_SPACE, true);
+            if(f == 191) key(VK_SPACE, false);
             if(f == 238) key('W', false);
             if(f == 240) key(VK_F12, true);         // scene with footprints after walking
             if(f == 241) key(VK_F12, false);
@@ -687,25 +690,24 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             auto& parts = renderer.harvestedParts();
             auto* held = Player::held(parts);
             V3 start = cam.pos;
-            float bed = world.heightAt(start.x,start.z);
-            float sea = P.getf("ocean.tide",0.0f);
-            float factor = float(player.speedFactor(held ? held->massKg : 0, sea-bed));
-            ctl.update(in, dtSim, world, cam, P, factor);
+            auto startSurface = renderer.surfaceAt(start.x,start.z);
+            float factor = float(player.speedFactor(held ? held->massKg : 0, startSurface.depth));
+            ctl.update(in, dtSim, renderer, cam, P, factor);
             if(!ctl.walkMode && held){
                 Player::release(*held,0,0);
                 renderer.shadowDirty = true;
             }
             if(ctl.walkMode){
-                float ground = world.heightAt(cam.pos.x,cam.pos.z);
+                auto surface = renderer.surfaceAt(cam.pos.x,cam.pos.z);
                 phys::PlayerEnvironment env;
                 env.airTempC = precip.airTempC;
                 env.humidity = liveOk ? livePhysics.humidity : 0.62;
                 env.windSpeed = P.getf("wind.speed",4.5f);
                 env.rain = precip.liquid();
-                env.depth = std::max(0.0f,sea-ground);
+                env.depth = std::max(0.0,surface.elevation()-ctl.walker.feet.y);
                 env.gravity = P.getf("core.gravity",9.81f);
                 player.advance(dtSim, std::hypot(cam.pos.x-start.x,cam.pos.z-start.z),
-                    std::max(ground,sea)-std::max(bed,sea), held ? held->massKg : 0, env);
+                    surface.bed-startSurface.bed, held ? held->massKg : 0, env);
 
                 V3 forward,right,up;
                 World::cameraBasis(cam.yawDeg,cam.pitchDeg,forward,right,up);
@@ -713,9 +715,18 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 float side = std::min(0.34f,0.55f*halfH*ui.w/std::max(1,ui.h));
                 V3 hand = cam.pos + forward*0.72f + right*side - up*(0.62f*halfH);
                 auto* nearPart = held ? nullptr : Player::reachable(parts, cam.pos.x, cam.pos.y-ctl.eyeHeight*0.58f,cam.pos.z);
-                if(in.keyPressed['G']){
+                if(nearPart){
+                    V3 toPart{float(nearPart->pos[0])-cam.pos.x,float(nearPart->pos[1])-cam.pos.y,
+                              float(nearPart->pos[2])-cam.pos.z};
+                    RockMesh::Hit hit;
+                    if(renderer.rockAudioMesh.intersect(cam.pos,normalize(toPart),length(toPart)-float(nearPart->radius),hit))
+                        nearPart = nullptr;
+                }
+                if(in.keyPressed['G'] || (held && in.keyPressed['T'])){
                     if(held){
-                        Player::release(*held, ctl.vel.x + forward.x, ctl.vel.z + forward.z);
+                        const float speed = in.keyPressed['T'] ? float(std::min(12.0,std::sqrt(90.0/held->massKg))) : 1.0f;
+                        Player::release(*held, ctl.vel.x + speed*forward.x, ctl.vel.z + speed*forward.z);
+                        held->vel[1] = ctl.vel.y + speed*forward.y;
                         held = nullptr;
                     } else if(nearPart){
                         held = nearPart;
@@ -723,7 +734,13 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     renderer.shadowDirty = true;
                 }
                 if(held){
-                    hand.y = std::max(hand.y, world.heightAt(hand.x,hand.z)+float(held->radius));
+                    const float radius = float(held->radius);
+                    const V3 reach = hand-cam.pos;
+                    RockMesh::Hit hit;
+                    if(renderer.rockAudioMesh.intersect(cam.pos,normalize(reach),length(reach)+radius,hit))
+                        hand = cam.pos + normalize(reach)*std::max(0.0f,hit.t-radius);
+                    if(renderer.rockAudioMesh.overlap(hand,radius,hit)) hand += hit.normal*hit.t;
+                    hand.y = std::max(hand.y, float(renderer.surfaceAt(hand.x,hand.z).bed)+radius);
                     Player::grip(*held,hand.x,hand.y,hand.z);
                 }
                 if(in.keyPressed['X']){
@@ -750,7 +767,12 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     walkHint += organName(nearPart->shape);
                 } else walkHint += "E harvest  G lift  Shift run";
                 float hs = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
-                if(hs > 0.35f && dtSim > 0.0f){
+                if(held) walkHint += "  T throw";
+                if(ctl.walker.swimming) walkHint += "  Swimming";
+                if(ctl.walker.landingSpeed>1.5 && ctl.walker.grounded){
+                    footImp = clampf(float(ctl.walker.landingSpeed/2.0),1.0f,2.0f);
+                    stepCooldown = 0.28;
+                } else if(ctl.walker.grounded && hs > 0.35f && dtSim > 0.0f){
                     // Human step cadence: stride length grows with speed; cap at ~3.3 steps/s.
                     stepCooldown -= (double)dtSim;
                     if(stepCooldown <= 0.0){
@@ -774,26 +796,23 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         {
             V3 feet = cam.pos;
             V3 pvel{0.0f, 0.0f, 0.0f};
-            feet.y = world.heightAt(cam.pos.x, cam.pos.z);
+            feet.y = ctl.walkMode ? float(ctl.walker.feet.y) : world.heightAt(cam.pos.x,cam.pos.z);
             float fi = 0.0f;
             if(ctl.walkMode && !gui.open && !console.open){
                 float yawR = radians(cam.yawDeg);
                 float lat = stepFoot ? 0.15f : -0.15f;
                 feet.x += std::cos(yawR) * lat; feet.z += std::sin(yawR) * lat;
-                pvel = V3{ctl.vel.x, 0.0f, ctl.vel.z};
+                if(ctl.walker.grounded || ctl.walker.swimming) pvel = V3{ctl.vel.x, 0.0f, ctl.vel.z};
                 fi = footImp;
             }
             renderer.setPlayerInteraction(feet, pvel, fi);
             if(fi > 0.0f && ctl.walkMode){
-                float ground = world.heightAt(feet.x, feet.z);
-                float sea = P.getf("ocean.tide", 0.0f);
-                if(ground > sea - 0.30f){
-                    // Only genuinely wet substrate (below tide or inside the capillary fringe)
-                    // imprints wetness; dry sand footprints stay dry with no water sheen.
-                    float wetness = 0.0f;
-                    if(ground < sea) wetness = 0.95f;
-                    else if(ground < sea + 0.12f) wetness = 0.75f * clampf(1.0f - (ground - sea) / 0.12f, 0.0f, 1.0f);
-                    renderer.stampFootprint(feet.x, feet.z, radians(cam.yawDeg), 0.95f, wetness);
+                const auto surface = renderer.surfaceAt(feet.x,feet.z);
+                float ground = float(surface.bed);
+                float sea = float(surface.elevation());
+                if(!ctl.walker.onRock && !surface.hard && surface.depth<0.30){
+                    renderer.stampFootprint(feet.x, feet.z, radians(cam.yawDeg),
+                        std::min(1.0f,0.95f*fi), float(surface.depth>0 ? 0.95 : surface.wetness));
                 }
                 if(audioOk && audio.isRunning()){
                     // Build the physical substrate contact state at the foot strike:
@@ -804,6 +823,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     float hs = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
                     float cadence = std::min(std::max(hs / 5.0f, 0.0f), 1.0f);
                     fc.impactSpeed = std::sqrt(2.0f * grav * 0.085f) * (0.55f + 0.45f * cadence);
+                    fc.impactSpeed = std::max(fc.impactSpeed,float(ctl.walker.landingSpeed));
                     fc.effectiveMassKg = 1.1f;
                     fc.contactAreaM2 = 0.009f;
                     fc.pan = stepFoot ? 0.22f : -0.22f;
@@ -814,8 +834,9 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                         material = rock.material;
                         ground = top - rock.t;
                     }
-                    auto tile = sampleShoreAudio(renderer.shoreAudioTiles(), feet.x, feet.z);
-                    applyShoreContact(fc, world.materialRec(material), tile, ground, sea);
+                    applyShoreContact(fc, world.materialRec(material), {}, ground, sea);
+                    fc.moisture = float(surface.depth>0 ? 1 : surface.wetness);
+                    fc.compaction = 0.15f+0.55f*fc.moisture;
                     audio.triggerFootstep(fc, 0.72f);
                 }
             }
@@ -839,7 +860,12 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             fw.soilMoisture = clampf(0.42 + 0.30 * precip.liquid() + 0.18 * hum, 0.06, 1.0);
             fw.saltSpray = clampf(0.035 + 0.010 * fw.windSpeed + 0.05 * std::max(0.0, fw.seaLevel), 0.0, 0.8);
             fw.playerX = cam.pos.x; fw.playerZ = cam.pos.z;
-            fw.playerRadius = 0.60;
+            fw.playerRadius = ctl.walkMode ? 0.60 : 0.0;
+            if (ctl.walkMode && ctl.walker.initialized) {
+                fw.walkerFeet = ctl.walker.feet;
+                fw.walkerHeight = ctl.eyeHeight;
+                if (!gui.open && !console.open) fw.walkerVelocity = ctl.walker.velocity;
+            }
             float pspd = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
             fw.playerPush = clampf((double)pspd / 2.2, 0.0, 1.8);
             renderer.setFoliageWeather(fw);
@@ -853,9 +879,29 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
         }
 
+        // The previous completed physics frame supplies impulse energy to the
+        // acoustic field and the same procedural contact synth used for feet.
+        const auto& hit = renderer.lastImpact();
+        V3 delta = V3{float(hit.point.x),float(hit.point.y),float(hit.point.z)}-cam.pos;
+        const float distance = length(delta);
+        double incident = hit.energy()/(1+distance*distance);
+        if(audioOk && audio.isRunning() && incident>0.00025){
+            const auto surface = renderer.surfaceAt(hit.point.x,hit.point.z);
+            FootstepContact c;
+            c.impactSpeed = float(hit.speed);
+            c.effectiveMassKg = float(hit.effectiveMass);
+            c.contactAreaM2 = float(0.15*PI*hit.radius*hit.radius);
+            V3 f,r,u;
+            World::cameraBasis(cam.yawDeg,cam.pitchDeg,f,r,u);
+            c.pan = clampf(dot(normalize(delta),r),-1,1);
+            applyShoreContact(c,world.materialRec(hit.material),{},float(surface.bed),float(surface.elevation()));
+            c.moisture = float(hit.water ? 1 : surface.wetness);
+            audio.triggerFootstep(c,0.7f/(1+distance));
+        }
         // ---------------- live physics modules (all engine domains) ----------------
         if(liveOk && P.get("physics.live", 1.0) > 0.5){
-            livePhysics.step(dtReal, tSim, cam.pos);
+            const auto& swash = renderer.swashAudioStats();
+            livePhysics.step(dtSim,tSim,cam.pos,incident,swash.valid ? swash.foam + 0.2*swash.shoreFlow : 0);
             if(P.get("physics.live.couple", 1.0) > 0.5){
                 auto& PP = Params::I();
                 PP.set("sky.clouds", livePhysics.cloudCover, false);
@@ -1100,7 +1146,11 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(f == 177){
                 st.check(ctl.walkMode, "walk_mode_toggle", "F toggled walk mode");
             }
+            if(f>=190 && f<210 && ctl.walker.velocity.y>0.5) selftestJump = true;
             if(f == 239){
+                st.check(selftestJump,"physics_jump","grounded Space press produced upward motion");
+                st.check(renderer.waterProbeCount()>0 || P.get("physics.gpu",1.0)<0.5,
+                         "physics_water","walking consumes the local water field");
                 char d[96]; snprintf(d, sizeof(d), "footprint_stamps=%d", renderer.footprintStampCount());
                 st.check(renderer.footprintStampCount() > 0, "sand_footprints_stamped", d);
             }

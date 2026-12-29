@@ -16,7 +16,7 @@ public:
     LivePhysicsRuntime& operator=(const LivePhysicsRuntime&) = delete;
 
     bool init();
-    void step(double dt, double simTime, const V3& camPos);
+    void step(double dt, double simTime, const V3& camPos, double impactJ = 0, double surf = 0);
 
     // Live coupled outputs.
     float cloudCover = 0.16f;
@@ -35,6 +35,7 @@ public:
     std::string status;
 
 private:
+    void tick(double dt, double simTime, const V3& camPos, double surf);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

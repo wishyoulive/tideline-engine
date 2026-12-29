@@ -1,0 +1,136 @@
+#include "render/renderer.h"
+#include "core/params.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace tl {
+
+phys::SceneQuery Renderer::sceneQuery() {
+    phys::SceneQuery scene;
+    scene.user = this;
+    scene.walkerHeight = foliageWeather.walkerHeight;
+    scene.walkerFeet = foliageWeather.walkerFeet;
+    scene.walkerVelocity = foliageWeather.walkerVelocity;
+    scene.seaLevel = Params::I().get("ocean.tide",0.0);
+    scene.gravity = std::max(0.0,Params::I().get("core.gravity",9.81));
+    scene.surface = [](void* user, double x, double z) {
+        return static_cast<Renderer*>(user)->surfaceAt(x,z);
+    };
+    scene.overlap = [](void* user, phys::rd::Vec3 p, double radius, phys::Obstacle& out) {
+        RockMesh::Hit hit;
+        if (!static_cast<Renderer*>(user)->rockAudioMesh.overlap(
+                {float(p.x),float(p.y),float(p.z)},float(radius),hit)) return false;
+        out = {{hit.normal.x,hit.normal.y,hit.normal.z},hit.t,hit.material};
+        return true;
+    };
+    return scene;
+}
+
+phys::Surface Renderer::surfaceAt(double x, double z) const {
+    phys::Surface s;
+    s.bed = world->heightAt(float(x),float(z));
+    V3 n = world->normalAt(float(x),float(z));
+    s.normal = {n.x,n.y,n.z};
+    s.material = world->materialIndexAt(float(x),float(z));
+    s.hard = (uint32_t(world->materialRec(s.material).p[5].x) & MF_ROCK) != 0;
+    // Sample the same deformation map as canonicalBedElev in the swash kernel.
+    if (footprintStamps && !s.hard) {
+        const int u = int((x+80)*FOOTPRINT_RES/160), v = int((z+24)*FOOTPRINT_RES/160);
+        if (u>=0 && v>=0 && u<FOOTPRINT_RES && v<FOOTPRINT_RES) {
+            const uint8_t* fp = &footprintCpu[(v*FOOTPRINT_RES+u)*4];
+            s.bed += (-0.026*fp[0]+0.007*fp[3])/255.0;
+        }
+    }
+    auto apply = [&](double depth, double qx, double qz, double wet, double dz) {
+        if (!std::isfinite(depth+qx+qz+wet+dz)) return;
+        s.depth = std::max(0.0,depth);
+        s.wetness = std::clamp(wet,0.0,1.0);
+        if (!s.hard) s.bed += dz;
+        if (depth>0.002) {
+            s.current = {qx/depth,0,qz/depth};
+            const double speed = phys::rd::length(s.current);
+            if (speed>20) s.current *= 20/speed;
+        }
+    };
+    if (coastBackend==0 && coast && coast->sim.grid && coast->sim.grid->inDomain(x,z)) {
+        const auto& sim = coast->sim;
+        const auto& grid = *sim.grid;
+        const int i = std::clamp(int((x-sim.x0)/sim.cell),0,sim.nx-1);
+        const int j = std::clamp(int((z-sim.z0)/sim.cell),0,sim.ny-1);
+        const int k = j*sim.nx+i;
+        apply(grid.h[k],grid.qx[k],grid.qy[k],sim.wetness[k],grid.bed[k]-sim.baseElev[k]);
+        return s;
+    }
+    float fx, fz;
+    if (coastBackend==1 && swashWorldToCell(float(x),float(z),fx,fz)) {
+        for (size_t p=0;p<probes.size();++p) {
+            const float u = clampf(fx,0,SWASH_NX-1)-probes[p].x;
+            const float v = clampf(fz,0,SWASH_NZ-1)-probes[p].z;
+            if (u<0 || v<0 || u>patchSide-1 || v>patchSide-1) continue;
+            const int i = std::min(int(u),patchSide-2), j = std::min(int(v),patchSide-2);
+            const F4* cells = &probeData[p*patchCells*2+j*patchSide+i];
+            double h=0,qx=0,qz=0,wet=0,dz=0;
+            // Interpolate conserved momentum before dividing by depth at a wet front.
+            for (int b=0;b<2;++b) for (int a=0;a<2;++a) {
+                const float w = (a ? u-i : 1-u+i)*(b ? v-j : 1-v+j);
+                auto state = cells[b*patchSide+a], shore = cells[patchCells+b*patchSide+a];
+                h+=state.x*w; qx+=state.y*w; qz+=state.z*w;
+                wet+=shore.x*w; dz+=shore.y*w;
+            }
+            apply(h,qx,qz,wet,dz);
+            return s;
+        }
+    }
+    // First frame, teleports and locations outside the actively simulated area.
+    s.depth = std::max(0.0,Params::I().get("ocean.tide",0.0)-s.bed);
+    return s;
+}
+
+void Renderer::recordProbes(VkCommandBuffer cmd) {
+    pendingProbes.clear();
+    if (!probeBuffer.mapped) return;
+    auto request = [&](float x,float z) {
+        float fx,fz;
+        if (pendingProbes.size()>=maxPatches || !swashWorldToCell(x,z,fx,fz)) return;
+        for (auto p : pendingProbes)
+            if (fx>=p.x+3 && fx<=p.x+patchSide-4 && fz>=p.z+3 && fz<=p.z+patchSide-4) return;
+        pendingProbes.push_back({std::clamp(int(fx)-patchSide/2,0,SWASH_NX-patchSide),
+                                 std::clamp(int(fz)-patchSide/2,0,SWASH_NZ-patchSide)});
+    };
+    if (!headless) request(playerFeet.x,playerFeet.z);
+    for (auto& p : foliage.detached) if(!p.held) request(float(p.pos[0]),float(p.pos[2]));
+    if (pendingProbes.empty()) return;
+    VkBufferImageCopy regions[maxPatches]{};
+    auto copy = [&](Img& image, int channel) {
+        for (size_t i=0;i<pendingProbes.size();++i) {
+            auto& c = regions[i];
+            c.bufferOffset = (2*i+channel)*patchCells*sizeof(F4);
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+            c.imageOffset = {pendingProbes[i].x,pendingProbes[i].z,0};
+            c.imageExtent = {patchSide,patchSide,1};
+        }
+        gpu->transition(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        vkCmdCopyImageToBuffer(cmd,image.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            probeBuffer.handle,uint32_t(pendingProbes.size()),regions);
+        gpu->transition(cmd,image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_SHADER_READ_BIT);
+    };
+    copy(swashTex[swashCur],0);
+    copy(shoreTex[swashCur],1);
+}
+
+void Renderer::consumeProbes() {
+    // Called after the existing frame fence. No mapped memory escapes to consumers.
+    if (pendingProbes.empty()) return;
+    probes.swap(pendingProbes);
+    pendingProbes.clear();
+    probeData.resize(2*patchCells*probes.size());
+    vmaInvalidateAllocation(gpu->allocator,probeBuffer.alloc,0,VK_WHOLE_SIZE);
+    std::memcpy(probeData.data(),probeBuffer.mapped,probeData.size()*sizeof(F4));
+}
+
+} // namespace tl

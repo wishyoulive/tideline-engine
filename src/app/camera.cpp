@@ -21,10 +21,12 @@ void CameraCtl::resetFromParams(Params& P){
     flySpeed  = std::max(0.05f, P.getf("camera.flySpeed", 9.0f));
     lookSens  = std::max(0.001f, P.getf("camera.lookSens", 0.10f));
     eyeHeight = std::max(0.1f, P.getf("camera.eyeHeight", 1.70f));
+    walker = {};
     vel = V3{0,0,0};
 }
 
-void CameraCtl::update(const InputState& in, float dt, const World& world, CameraState& cam, Params& P, float walkingFactor){
+void CameraCtl::update(const InputState& in, float dt, Renderer& renderer, CameraState& cam, Params& P, float walkingFactor){
+    const World& world = *renderer.world;
     if(dt < 0.0f) dt = 0.0f;
     if(dt > 0.25f) dt = 0.25f;
 
@@ -42,11 +44,13 @@ void CameraCtl::update(const InputState& in, float dt, const World& world, Camer
     eyeHeight = std::max(0.1f, pEye);
     if(pWalkMode != walkMode){
         walkMode = pWalkMode;
+        walker = {};
         vel = V3{0,0,0};
     }
     if(in.keyPressed['F']){
         walkMode = !walkMode;
         P.set("camera.walkMode", walkMode ? 1.0 : 0.0, false);
+        walker = {};
         vel = V3{0,0,0};
     }
 
@@ -91,21 +95,26 @@ void CameraCtl::update(const InputState& in, float dt, const World& world, Camer
         V3 wish = fwdH * mz + rightH * mx;
         if(length(wish) > 1e-4f) wish = normalize(wish);
         const float spd = (run ? runSpeed : walkSpeed) * walkingFactor;
-        const V3 target = wish * spd;
-        const float k = 1.0f - std::exp(-14.0f * dt);
-        V3 vh{ vel.x, 0.0f, vel.z };
-        vh = vh + (target - vh) * k;
-        vel = V3{ vh.x, 0.0f, vh.z };
-        cam.pos.x += vel.x * dt;
-        cam.pos.z += vel.z * dt;
-        const float ground = world.heightAt(cam.pos.x, cam.pos.z);
-        const float sea = P.getf("ocean.tide", 0.0f);
-        const float targetY = std::max(ground, sea) + eyeHeight;
-        const float kg = 1.0f - std::exp(-groundRate * dt);
-        cam.pos.y = cam.pos.y + (targetY - cam.pos.y) * kg;
+        // A console teleport or preset change invalidates the old contacts.
+        if(!walker.initialized || std::hypot(cam.pos.x-walker.feet.x,cam.pos.z-walker.feet.z)>0.01 ||
+           std::abs(cam.pos.y-eyeHeight-walker.feet.y)>0.05){
+            walker = {};
+            walker.feet = {cam.pos.x,cam.pos.y-eyeHeight,cam.pos.z};
+            const auto surf = renderer.surfaceAt(cam.pos.x,cam.pos.z);
+            const float top = renderer.rockAudioMesh.top()+0.1f;
+            RockMesh::Hit hit;
+            if(renderer.rockAudioMesh.intersect({cam.pos.x,top,cam.pos.z},{0,-1,0},top-float(surf.bed),hit)){
+                walker.feet.y = top-hit.t;
+                walker.initialized = walker.grounded = walker.onRock = true;
+            }
+        }
+        walker.advance(dt,renderer.sceneQuery(),{wish.x*spd,0,wish.z*spd},in.keyPressed[VK_SPACE],eyeHeight);
+        const auto& v = walker.velocity;
+        vel = {float(v.x),float(v.y),float(v.z)};
+        cam.pos = {float(walker.feet.x),float(walker.feet.y)+eyeHeight,float(walker.feet.z)};
     }
 
-    if(in.keyPressed['R']) vel = V3{0,0,0};
+    if(in.keyPressed['R']) { vel = {}; walker.velocity = {}; }
 
     // ---- domain clamp (keeps terrain/shadow focus valid; fly mode may dive under the sea surface)
     cam.pos.x = clampf(cam.pos.x, -280.0f, 280.0f);
