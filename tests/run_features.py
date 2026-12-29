@@ -43,6 +43,8 @@ CASES = {
     "succession": ["tests/succession.cpp","src/physics/engine/succession.cpp",*PLANTS],
     "canopy_topology": ["tests/canopy_topology.cpp", *PLANTS],
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],
+    "rock_support": ["tests/rock_support.cpp", "src/world/world.cpp", "src/world/rock_gen.cpp",
+                     "src/world/rock_support.cpp"],
     "column": ["tests/material_column.cpp"],
     "fracture": ["tests/fracture.cpp", *WORLD],
     "fracture_gas": ["tests/fracture_gas.cpp","src/physics/engine/fracture_gas.cpp",*WORLD],

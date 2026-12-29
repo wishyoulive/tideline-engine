@@ -108,6 +108,10 @@ void buildMaterialTexture(const World& w, std::vector<uint8_t>& rgbaOut,const Ro
 float rockSurfaceRadius(const RockRec& r, V3 dir);
 bool  rockSolidLocal(const RockRec& r, V3 q);
 float rockTopAtWorld(const RockRec& r, float wx, float wz);
+// Same impact-refined surface as the visible aggregate, relative to its
+// centre in world axes. Omits material attributes, debris and gravel.
+// Invalid geometry or a subdivision outside 0..6 yields an empty mesh.
+void rockContactMesh(const RockRec& r,std::vector<V3>& offsets,std::vector<uint32_t>& triangles);
 void  generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uint32_t>& idx, bool includeClasts=true);
 void  generateRockClastMeshData(const World& w, const RockClast& clast,
                                 std::vector<float>& v, std::vector<uint32_t>& idx);

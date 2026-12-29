@@ -6,6 +6,8 @@
 //   - matTex per-cell lithology + flags used by solver/shore_step/terrain/audio
 #include "world/world.h"
 #include "world/rock_aggregate.h"
+#include <array>
+#include <bit>
 #include <cmath>
 #include <algorithm>
 #include <cstring>
@@ -599,6 +601,58 @@ static void refineImpacts(IcoCache& ico,const RockRec& r) {
     }
 }
 
+static const IcoCache& aggregateFaces(const RockRec& r,int subdiv,IcoCache& edited) {
+    const IcoCache& base=getIco(subdiv);
+    if(!r.pad[0].z) return base;
+    edited=base;
+    refineImpacts(edited,r);
+    return edited;
+}
+
+static V3 aggregateOffset(const RockRec& r,V3 q,float cy,float sy) {
+    V3 lp=vmul(q,xyz(r.radiiRot));
+    return {lp.x*cy+lp.z*sy,lp.y,-lp.x*sy+lp.z*cy};
+}
+
+static bool validContactGeometry(const RockRec& r) {
+    // Validate before any float-to-index conversion in the shared
+    // aggregate sampler or refinement of an externally loaded record.
+    for(float v:std::bit_cast<std::array<float,128>>(r))
+        if(!std::isfinite(v)) return false;
+    auto index=[](float x,float high) { return x>=0 && x<=high && x==std::floor(x); };
+    auto a=r.radiiRot;
+    if(!index(r.ident.x,0xffffff) || !index(r.ident.y,31) ||
+       !index(r.ident.w,6) || !index(r.pad[0].z,15) ||
+       a.x<=0 || a.y<=0 || a.z<=0 || std::max({a.x,a.y,a.z})>World::HM_SPAN ||
+       r.strataColA.w<0 || r.strataColA.w>1 || r.clast.x<0 || r.clast.y<0) return false;
+    for(auto j:r.joints) if(j.w<0) return false;
+    for(int i=1;i<=int(r.pad[0].z);++i)
+        if(r.pad[i].w<=0 || r.pad[i].w>1) return false;
+    // The unit radial shell fits inside 1.5 radii. Bound both the bed
+    // number and the stretched lattice cell index within signed int.
+    double tilt=1.5*(1.+std::abs(r.strata.x)+std::abs(r.strata.y));
+    double extent=std::max(1.5*(a.x+a.z),2.7*tilt*a.y);
+    double pitch=std::clamp(double(r.clast.x),1e-6,1e-4);
+    return tilt*std::abs(r.strata.z)+std::abs(r.strata.w)<2.e9 && extent/pitch<2.e9;
+}
+
+void rockContactMesh(const RockRec& r,std::vector<V3>& offsets,std::vector<uint32_t>& triangles) {
+    if(!validContactGeometry(r)) {
+        offsets.clear();
+        triangles.clear();
+        return;
+    }
+    IcoCache edited;
+    const auto& ico=aggregateFaces(r,int(r.ident.w),edited);
+    float cy=std::cos(r.radiiRot.w),sy=std::sin(r.radiiRot.w);
+    offsets.resize(ico.verts.size());
+    for(size_t i=0;i<offsets.size();++i) {
+        V3 d=ico.verts[i];
+        offsets[i]=aggregateOffset(r,d*rockSurfaceRadius(r,d),cy,sy);
+    }
+    triangles=ico.faces;
+}
+
 // Shared by the baked rock mesh and rigid debris draws. The geometry is
 // centred on the clast, while mineral coordinates stay in the parent rock.
 static void appendRockClast(const World& w,const RockClast& clast,V3 center,
@@ -640,12 +694,10 @@ void generateRockMeshData(const World& w,std::vector<float>& v,std::vector<uint3
     for(size_t ri = 0; ri < w.boulders.size() && ri < w.rocks.size(); ri++){
         const Boulder& b = w.boulders[ri];
         const RockRec& r = w.rocks[ri];
-        const IcoCache& base = getIco(b.subdiv);
         IcoCache edited;
-        if (r.pad[0].z) { edited=base; refineImpacts(edited,r); }
-        const IcoCache& ico = r.pad[0].z ? edited : base;
+        const auto& ico = aggregateFaces(r,b.subdiv,edited);
         V3 center = xyz(r.centerRad);
-        float cy = std::cos(b.rot), sy = std::sin(b.rot);
+        float cy = std::cos(r.radiiRot.w), sy = std::sin(r.radiiRot.w);
         uint32_t first = uint32_t(v.size()/12);
         std::vector<V3> pos(ico.verts.size()), nrm(ico.verts.size());
         for(size_t i = 0; i < ico.verts.size(); ++i) {
@@ -654,8 +706,7 @@ void generateRockMeshData(const World& w,std::vector<float>& v,std::vector<uint3
             float cut = damagedRadius(r,d,outer);
             float exposed = exposedRadius(r,d,cut);
             V3 q = d*exposed;
-            V3 lp = vmul(q,xyz(r.radiiRot));
-            V3 p = center + V3{lp.x*cy+lp.z*sy,lp.y,-lp.x*sy+lp.z*cy};
+            V3 p = center + aggregateOffset(r,q,cy,sy);
             pos[i] = p;
             float plane = 10, cavity = 10;
             for (F4 j:r.joints) plane = std::min(plane,std::fabs(dot(q,xyz(j))-j.w));
