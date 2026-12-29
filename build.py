@@ -4,7 +4,7 @@ Windows uses Zig, Linux uses system C/C++ compilers. Both use Slang for SPIR-V.
 Compiles shaders -> embeds SPIR-V -> compiles changed C++ units -> links standalone exe.
 """
 from concurrent.futures import ThreadPoolExecutor
-import os, sys, subprocess, time, glob, shutil, hashlib
+import os, sys, subprocess, time, re, shutil, hashlib
 from tools.setup import DEST as SLANG_DIR
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +64,42 @@ def run(cmd, **kw):
         sys.exit(r.returncode)
     return r
 
+def dependencies(path):
+    """Slang, GCC and Zig emit a Make rule, possibly over several lines."""
+    with open(path, encoding="utf-8") as fp:
+        rule = fp.read().replace("\\\n", " ")
+    # Avoid splitting on the drive letter in C:\path\file.
+    files = re.split(r":\s+", rule, maxsplit=1)
+    if len(files) < 2:
+        return []
+    return [re.sub(r"\\([ #])", r"\1", token).replace("$$", "$")
+            for token in re.findall(r"(?:\\[ #]|[^\s])+", files[1])]
+
+def up_to_date(target, command):
+    """Missing, partial or invalid build metadata always triggers a rebuild."""
+    try:
+        with open(target + ".cmd", encoding="utf-8") as fp:
+            if fp.read() != "\n".join(command):
+                return False
+        stamp = os.stat(target).st_mtime_ns
+        inputs = dependencies(target + ".d")
+        return bool(inputs) and all(os.stat(src).st_mtime_ns <= stamp
+                                    for src in [__file__, *inputs])
+    except (OSError, UnicodeError):
+        return False
+
+def write_command(target, command):
+    with open(target + ".cmd", "w", encoding="utf-8") as fp:
+        fp.write("\n".join(command))
+
+def write_changed(path, contents):
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fp:
+            if fp.read() == contents:
+                return
+    with open(path, "w", encoding="utf-8") as fp:
+        fp.write(contents)
+
 def compile_shaders(force=False):
     os.makedirs(BUILD, exist_ok=True)
     spvdir = os.path.join(BUILD, "spv")
@@ -78,18 +114,17 @@ def compile_shaders(force=False):
         outp = os.path.join(spvdir, name + ".spv")
         if not os.path.isfile(srcp):
             sys.exit(f"Missing shader source: {srcp}")
-        # rebuild if source or any included shader newer than spv
-        deps = [srcp] + glob.glob(os.path.join(SHADERS, "*.slang*"))
-        newest = max(os.path.getmtime(d) for d in deps)
-        if (not force) and os.path.isfile(outp) and os.path.getmtime(outp) >= newest:
-            continue
         cmd = [SLANGC, srcp, "-target", "spirv", "-entry", entry, "-stage", stage,
-               "-fvk-use-entrypoint-name", "-o", outp, "-I", SHADERS]
+               "-fvk-use-entrypoint-name", "-o", outp, "-I", SHADERS,
+               "-depfile", outp + ".d"]
+        if not force and up_to_date(outp, cmd):
+            continue
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             print(f"SHADER FAIL {name} ({src}:{entry}):\n{r.stdout}\n{r.stderr}")
             sys.exit(1)
         if r.stdout.strip(): print(r.stdout.strip())
+        write_command(outp, cmd)
         any_changed = True
         print(f"  compiled {name} ({entry}/{stage})")
     # Regenerate embedded arrays if any spv changed or data missing
@@ -97,7 +132,7 @@ def compile_shaders(force=False):
     sig = hashlib.sha1()
     for n,p in sorted(spv_files.items()):
         st = os.stat(p)
-        sig.update(f"{n}:{st.st_size}:{int(st.st_mtime)}".encode())
+        sig.update(f"{n}:{st.st_size}:{st.st_mtime_ns}".encode())
     sig_s = sig.hexdigest()
     sig_file = os.path.join(BUILD, ".shader_sig")
     old = open(sig_file).read().strip() if os.path.isfile(sig_file) else ""
@@ -113,21 +148,10 @@ def compile_shaders(force=False):
             cpp.append(f"const uint32_t SPV_{n}_size = {len(words)};")
         hdr.append("}")
         cpp.append("}")
-        open(hdr_path, "w").write("\n".join(hdr))
-        open(emb_path, "w").write("\n".join(cpp))
+        write_changed(hdr_path, "\n".join(hdr))
+        write_changed(emb_path, "\n".join(cpp))
         open(sig_file, "w").write(sig_s)
     return any_changed
-
-def newest_mtime():
-    newest = 0
-    for base in (SRC,):
-        for root, dirs, files in os.walk(base):
-            for f in files:
-                try: newest = max(newest, os.path.getmtime(os.path.join(root, f)))
-                except OSError: pass
-    for extra in (os.path.join(BUILD, "shaders_embedded.h"),):
-        if os.path.isfile(extra): newest = max(newest, os.path.getmtime(extra))
-    return newest
 
 def compile_cpp(force=False):
     if WINDOWS:
@@ -156,21 +180,22 @@ def compile_cpp(force=False):
                 srcs.append(os.path.join(root, f))
     srcs.append(os.path.join(BUILD, "shader_data.cpp"))
     srcs.append(os.path.join(ROOT, "third_party", "volk.c"))
-    newest = max(newest_mtime(), os.path.getmtime(__file__))
     inc = ["-isystem", STB_INC, "-I", SRC, "-I", BUILD]
     def compile_one(s):
         rel = os.path.relpath(s, ROOT).replace("\\", "/").replace(":", "").replace("/", "_")
         o = os.path.join(OBJ, rel + ".o")
-        if (not force) and os.path.isfile(o) and os.path.getmtime(o) >= max(os.path.getmtime(s), newest):
-            return o
         t0 = time.time()
         if s.endswith(".c"):
             cmd = [*cc, "-c", "-std=c11", "-O2", *defs, *inc, s, "-o", o]
         else:
             cmd = [*cxx, "-c", "-std=c++20", "-O2", "-fno-rtti", "-Wno-unused-function", *defs, *inc, s, "-o", o]
+        cmd += ["-MD", "-MF", o + ".d"]
+        if not force and up_to_date(o, cmd):
+            return o
         r = subprocess.run(cmd)
         if r.returncode != 0:
             print("COMPILE FAILED:", s); sys.exit(1)
+        write_command(o, cmd)
         print(f"  cc {os.path.basename(s)} ({time.time()-t0:.1f}s)")
         return o
     jobs = max(1, int(os.environ.get("TIDELINE_JOBS", min(4, os.cpu_count() or 1))))
