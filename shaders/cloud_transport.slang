@@ -17,7 +17,7 @@ float4 highIceClouds(float3 dir, float3 sd, float3 sunRad, float cover) {
     if (t <= -halfDepth) return 0;
     float enter = max(0.0, t - halfDepth);
     float exit = t + halfDepth;
-    float2 p = (u.camPosTime.xz + dir.xz * (0.5 * (enter + exit)) - u.p15.zw * u.p1.x) / 21000.0;
+    float2 p = (u.camPosTime.xz + dir.xz * (0.5 * (enter + exit)) - u.p15.zw * cloudTime()) / 21000.0;
     float2 wind = u.p15.zw;
     float2 stretch = wind * dot(wind, p) / max(dot(wind, wind), 0.25);
     float4 veil = cloudNoiseTex.SampleLevel(sampNoise, p*0.68 + float2(0.38,0.2), 0);
@@ -31,35 +31,30 @@ float4 highIceClouds(float3 dir, float3 sd, float3 sunRad, float cover) {
     return float4(light * opacity, opacity);
 }
 
-// Add two rising scales of turbulent entrainment to the wind-borne bulk
-// field. The volume already contains both cellular and fractal noise.
-float cloudDensity(float3 q, float threshold, float detail) {
-    float excess = cloudCore(q, threshold);
-    if (excess <= -0.042) return 0.0;
-    // The perturbation is capped at 0.042, so the skip above is exact.
-    float3 p = float3(q.x, q.y*0.24 - u.p1.x*0.00016, q.z);
-    float4 b = cloudShapeTex.SampleLevel(sampNoise, p.zxy*4.15 + float3(0.08, 0.35, 0.29), 0);
-    float3 eddy = p.yzx * 20.7 + float3(-0.4*p.z, 0.55*p.z, -0.62*p.x);
-    float4 e = cloudShapeTex.SampleLevel(sampNoise, eddy + float3(0.52, 0.74, 0.30), 0);
-    float billows = dot(b - 0.5, float4(0.014, 0.022, 0.094, 0.030));
-    float wisps = dot(e - 0.5, float4(0.0, 0.012, 0.028, 0.024));
-    excess += min(0.042, billows + detail*wisps);
-    return smoothstep(0.0, 0.120, excess) * cloudProfile(q.y);
-}
-
-// Quadratic distance partitions resolve the near penumbra first. Each
-// integration bin is clipped to the slab before evaluating its midpoint.
+// Quadratic partitions approach cubic for dense live cells to spend more
+// samples near the illuminated edge of the cloud. Each integration bin
+// is clipped to the slab before evaluating its midpoint.
 float cloudLightDepth(float3 q, float3 lightStep, float threshold, float density,
-                      float sigma, float reach, int shadowSteps) {
+                      float sigma, float reach, int shadowSteps, float3 uvw, float3 climateStep) {
     float exitDist = (1.0 - q.y) / max(lightStep.y, 1e-7);
     float end = min(exitDist, reach);
-    float thickness = 0.0;
-    float start = 0.0;
-    for (int j = 0; j < shadowSteps; ++j) {
+    // At the default medium and high settings the first cubic bin
+    // spans at most 76 m. Reuse the detailed local extinction.
+    bool reuse = u.weather.x >= 1.0 && shadowSteps > 2;
+    float invSteps = 1.0 / float(shadowSteps);
+    float start = reuse ? end*invSteps*invSteps*invSteps : 0.0;
+    float thickness = density*start;
+    for (int j = reuse ? 1 : 0; j < shadowSteps; ++j) {
         float f = float(j + 1) / float(shadowSteps);
         float next = f*f*end;
+        next *= lerp(1.0, f, u.weather.x);
         float3 lp = q + lightStep * (0.5 * (start + next));
-        float bulk = cloudBulkDensity(lp, threshold);
+        float bulk;
+        if (u.weather.x > 0.0) {
+            float3 probe = uvw + climateStep * (0.5 * (start + next));
+            bulk = climateExtinction(lp, probe, threshold, 0.0, false).x;
+            if (j == 0 && shadowSteps > 2) bulk = lerp(bulk, density, u.weather.x);
+        } else bulk = cloudBulkDensity(lp, threshold);
         // The resolved edge contributes to the near light path before
         // the lower frequency extinction estimate takes over.
         float front = (j == 0) ? min(42.0, 0.31*next) : 0.0;
@@ -103,7 +98,11 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
     float3 dq = cloudDelta(dir, invPeriod, 1.0 / depth);
     float3 dl = cloudDelta(sd, invPeriod, 1.0 / depth);
     float threshold = cloudThreshold(saturate(u.p3.w));
-    float sigma = max(u.p16.x, 0.0005);
+    bool live = u.weather.x > 0.0;
+    float sigma = live ? 1.0 : max(u.p16.x, 0.0005);
+    float3 climateOrigin = climateCoord(cam + t0*dir);
+    float3 climateDir = climateDelta(dir);
+    float3 climateSun = climateDelta(sd);
     float traversal = cloudTraversal(depth, scale);
     float path = min(t1 - t0, traversal);
     // Keep sample distances on a radial lattice even as the intersection
@@ -134,6 +133,7 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
     float3 accum = 0;
     // Resolve a deeper optical tail near the bright solar disc.
     float stopT = cosS > 0.9995 ? 0.00008 : 0.004;
+    if (live) stopT += 0.006 * u.weather.x * (1.0 - smoothstep(0.8, 0.995, cosS));
     float T = 1.0;
     float meanPath = 0.0;
     float near = 0.0;
@@ -143,11 +143,17 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
         float far = min(path, max(near, boundary*(1.0 + boundary/CLOUD_GRID_RANGE) - t0));
         float t = 0.5 * (near + far);
         float3 q = origin + dq*t;
-        float density = cloudDensity(q, threshold, detail);
-        if (density > 0.001) {
+        float density;
+        float3 uvw = climateOrigin + climateDir*t;
+        float3 medium = 0;
+        if (live) {
+            medium = climateExtinction(q, uvw, threshold, detail, true);
+            density = medium.x;
+        } else density = cloudDensity(q, threshold, detail);
+        if (density > (live ? 1e-6 : 0.001)) {
             float tau = 0.0;
             if (sd.y > 0.0)
-                tau = cloudLightDepth(q, dl, threshold, density, sigma, reach, shadowSteps);
+                tau = cloudLightDepth(q, dl, threshold, density, sigma, reach, shadowSteps, uvw, climateSun);
             float direct = exp(-tau);
             float t2 = sqrt(direct), t3 = sqrt(t2);
             float powder = 1.0 - exp(-density * sigma * 180.0);
@@ -155,6 +161,16 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
             // Beer-Powder term for the unresolved diffuse tail of the phase function.
             scatter += (0.079 + 0.19 * powder) * t3;
             float3 ambient = skyAmb * (0.55 + 0.52*q.y + 0.52*t3) + ground;
+            if (live) {
+                // A slow diffuse tail approximates repeated scattering in
+                // dense cells. Falling drops darken both terms.
+                float2 phases = medium.yz / density;
+                float tail = 1.0 / (1.0 + 0.22*tau);
+                float diffuse = 0.63 + 0.54*powder;
+                scatter += 0.129*diffuse*(tail - t3)*(u.weather.x + 0.40*phases.x);
+                scatter *= 1.0 - 0.42*phases.y;
+                ambient *= lerp(1.0, 0.94 + 0.21*tail + 0.16*q.y, u.weather.x) * (1.0 - 0.34*phases.y);
+            }
             float weight = T * (1.0 - exp(-density * sigma * (far-near)));
             accum += weight * (sun * scatter + ambient);
             meanPath += t * weight;
@@ -166,6 +182,7 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
     float horizonFade = cloudHorizonFade(t0);
     float dist = t0 + meanPath / max(1.0 - T, 1e-5);
     float contrast = horizonFade * exp(-dist * (0.000024 + 0.000016*u.p3.z));
+    if (live) contrast *= exp(-u.weather.x * max(0.0, dist - 4300.0) * 0.000041);
     cloudTrans = lerp(1.0, T, horizonFade);
     return float4(accum * contrast, (1.0 - T) * contrast);
 }

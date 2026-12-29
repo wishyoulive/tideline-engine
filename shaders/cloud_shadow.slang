@@ -17,6 +17,16 @@ float cloudShadowTrans(float3 wp, float3 sunDir) {
     float3 q = cloudCoord(wp + sunDir * (t0 + 0.5*ds), invPeriod, 1.0 / depth);
     float3 dq = cloudDelta(sunDir, invPeriod, 1.0 / depth) * ds;
     float sum = 0.0;
+    if (u.weather.x > 0.0) {
+        float3 uvw = climateCoord(wp + sunDir * (t0 + 0.5*ds));
+        float3 delta = climateDelta(sunDir) * ds;
+        [loop] for (int j = 0; j < 4; ++j) {
+            sum += climateExtinction(q, uvw, threshold, 0.0, false).x;
+            q += dq;
+            uvw += delta;
+        }
+        return lerp(1.0, exp(-sum*ds), cloudHorizonFade(t0));
+    }
     [unroll] for (int j = 0; j < 4; ++j) {
         sum += cloudBulkDensity(q, threshold);
         q += dq;

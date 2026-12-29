@@ -417,6 +417,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 hazeCol = hazeColor(skyTex, sampSky, vdir);
     float fog = hazeFadeFactor(dist);
     float3 horizon = hazeCol + sunRad * 0.02 * pow(saturate(dot(vdir, L)), 8.0);
+    horizon = shadedHaze(horizon, skyAmb * u.p16.w, vdir.y);
     // At altitude the finite lateral bathymetry runs out before the ocean
     // grid. Extend the atmospheric limit of the sky through these unobserved
     // cells, tapering the support more gradually as the footprint grows.

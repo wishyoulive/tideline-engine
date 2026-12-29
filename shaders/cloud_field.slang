@@ -1,3 +1,6 @@
+#ifndef TIDELINE_CLOUD_FIELD_SLANG
+#define TIDELINE_CLOUD_FIELD_SLANG
+
 // The weather map, volume and high-frequency billows are sampled in the same
 // wind frame. q.y is height above the condensation base in units of slab depth.
 // The other components are horizontal position in units of one volume period.
@@ -12,8 +15,14 @@ float cloudHorizonFade(float range) {
     return 1.0 - smoothstep(21000.0, CLOUD_CUTOFF, range);
 }
 
+// Keep advection on the solver clock even with the volume slider at zero.
+// The headless/manual frame and a dry atmosphere have zero extinction.
+float cloudTime() {
+    return u.weather.z > 0.0 ? u.weather.y + u.weather.w : u.p1.x;
+}
+
 float3 cloudCoord(float3 pos, float invPeriod, float invDepth) {
-    float2 advected = (pos.xz - u.p15.zw * u.p1.x) * invPeriod;
+    float2 advected = (pos.xz - u.p15.zw * cloudTime()) * invPeriod;
     return float3(advected.x, (pos.y - u.p15.x) * invDepth, advected.y);
 }
 
@@ -36,13 +45,18 @@ float cloudCore(float3 q, float threshold) {
     float3 p = float3(0.8*q.x + 0.6*q.z, 0.215*q.y, 0.8*q.z - 0.6*q.x);
     // Slow turnover of the large cells, with faster rising billows in
     // the detail field. The condensation floor itself stays at the base.
-    p.y -= u.p1.x * 0.000040;
+    p.y -= cloudTime() * 0.000040;
+    // Independent weather channels bend the broad eddies and
+    // lift individual condensation floors in the offshore continuation.
+    p += (weather.rgb - 0.5) * float3(0.164, 0.095, 0.164) * u.weather.x;
     float4 cells = cloudShapeTex.SampleLevel(sampNoise, p + float3(0.32, 0.81, 0.46), 0);
     float water = dot(weather.rgb, float3(0.14, 0.08, 0.05))
                 + dot(cells, float4(0.26, 0.17, 0.26, 0.04));
     // The base rises steeply through saturation. Only moist, strong cores
     // survive dilution as entrainment increases toward the inversion.
-    float base = saturate(1.0 - q.y / 0.14);
+    float baseWidth = 0.14 + u.weather.x*(weather.a - 0.4)*0.16;
+    float base = saturate(1.0 - q.y / baseWidth);
+    water += u.weather.x*(weather.r - 0.5)*0.093;
     return water - threshold - 0.10*base*base - (0.31 - 0.17*weather.r)*q.y*q.y;
 }
 
@@ -54,3 +68,131 @@ float cloudBulkDensity(float3 q, float threshold) {
     // Filter the narrow condensation front over unresolved eddies.
     return smoothstep(-0.022, 0.165, cloudCore(q, threshold)) * cloudProfile(q.y);
 }
+
+// Add two rising scales of turbulent entrainment to the wind-borne bulk
+// field. The volume already contains both cellular and fractal noise.
+float cloudDensity(float3 q, float threshold, float detail) {
+    float excess = cloudCore(q, threshold);
+    if (excess <= -0.042) return 0.0;
+    // The perturbation is capped at 0.042, so the skip above is exact.
+    float3 p = float3(q.x, q.y*0.24 - cloudTime()*0.00016, q.z);
+    float4 b = cloudShapeTex.SampleLevel(sampNoise, p.zxy*4.15 + float3(0.08, 0.35, 0.29), 0);
+    float3 eddy = p.yzx * 20.7 + float3(-0.4*p.z, 0.55*p.z, -0.62*p.x);
+    float4 e = cloudShapeTex.SampleLevel(sampNoise, eddy + float3(0.52, 0.74, 0.30), 0);
+    float billows = dot(b - 0.5, float4(0.014, 0.022, 0.094, 0.030));
+    float wisps = dot(e - 0.5, float4(0.0, 0.012, 0.028, 0.024));
+    excess += min(0.042, billows + detail*wisps);
+    return smoothstep(0.0, 0.120, excess) * cloudProfile(q.y);
+}
+
+// The atmospheric grid holds liquid, ice and precipitation extinction
+// (inverse metres), and the vertical air velocity in metres per second.
+// Texture axes are world x, world z, altitude. The weather grid is
+// finite and must never wrap at its upper or lower face.
+[[vk::binding(32,0)]] Texture3D<float4> climateTex;
+
+float3 climateCoord(float3 wp) {
+    float2 xz = wp.xz - u.p15.zw * u.weather.w;
+    return float3(xz*(1.0/8000.0) + 0.5625, wp.y*(1.0/3000.0));
+}
+
+float3 climateDelta(float3 direction) {
+    return float3(direction.xz*(1.0/8000.0), direction.y*(1.0/3000.0));
+}
+
+// Total, ice and precipitation extinction. The light probes need only
+// the first component and can discard the phase calculation entirely.
+float3 climateExtinction(float3 q, float3 uvw, float threshold, float detail, bool fine) {
+    // Rounded footprint. Warping the interior transition with the same eddies
+    // as the condensate keeps an edge from cutting arcs into distant clouds.
+    float2 d = 2.0*uvw.xy - 1.0;
+    d *= d;
+    float radius4 = dot(d, d);
+    float blend = 0.0;
+    float4 a = 0;
+    float3 p = 0;
+    float time = cloudTime();
+    if (radius4 < 0.94) {
+        p = float3(0.8*q.x + 0.6*q.z, 0.129*q.y - time*0.000037, 0.8*q.z - 0.6*q.x);
+        p = p*1.6 + float3(0.32, 0.81, 0.46);
+        a = cloudShapeTex.SampleLevel(sampNoise, p, 0) - 0.5;
+        radius4 += (a.r + a.b)*radius4*(0.94 - radius4);
+        blend = u.weather.x * (1.0 - smoothstep(0.11, 0.94, radius4));
+    }
+    float3 farField = 0;
+    if (blend < 1.0) {
+        float value = fine ? cloudDensity(q, threshold, detail) : cloudBulkDensity(q, threshold);
+        float bulk = log(1.0 + 112.0*u.p16.x) * (1.0/112.0);
+        farField.x = value * lerp(u.p16.x, bulk, u.weather.x);
+    }
+    if (blend <= 0.0) return farField;
+    float3 lookup = uvw + a.rbg*float3(0.126, 0.126, 0.077);
+    // A small curl on cell boundaries avoids straight vertical cutoffs.
+    lookup += a.w * float3(0.021, -0.017, 0.012);
+    // The shared noise sampler repeats. Keep all taps between cell centres.
+    float4 water = climateTex.SampleLevel(sampNoise, clamp(lookup, 0.0625, 0.9375), 0);
+    float cloud = max(water.x + water.y, 0.0);
+    float3 resolved = float3(water.z, 0.0, water.z);
+    if (cloud > 0.0) {
+        // Rise and shear with the sampled updraft. Incommensurate periods
+        // and rotated axes separate the cell envelope from its small curls.
+        float lift = water.w / (1.0 + abs(water.w));
+        float excess = dot(a.rgb, float3(0.38, 0.22, 0.40))*0.74;
+        if (fine) {
+            p.y -= 0.018*lift + time*0.000050;
+            float4 b = cloudShapeTex.SampleLevel(sampNoise, p.zxy*3.347 + a.rgb*0.182, 0) - 0.5;
+            excess += dot(b, float4(0.25, 0.26, 0.39, 0.10))*0.43;
+            if (detail > 0.0) {
+                float4 e = cloudShapeTex.SampleLevel(sampNoise, p.yzx*11.14 + b.rgb*0.178, 0) - 0.5;
+                excess += detail*0.172*dot(e, float4(0.24, 0.03, 0.52, 0.21));
+            }
+        }
+        // More condensate fills a larger share of the unresolved volume.
+        // Approximate its expected filling fraction before scaling so that
+        // cutting gaps in the coarse field does not simply discard condensate.
+        float fill = saturate(cloud / max(2.1*u.weather.z, 0.0005));
+        // Nearly saturated overcast fields fill more of each wet cell.
+        fill += (1.0 - fill)*smoothstep(0.62, 1.0, u.p3.w)*0.54;
+        float edge = 0.149 - 0.197*fill - 0.007*lift;
+        // A wider penumbra filters the missing detail for light probes.
+        if (!fine) excess += a.w*0.14;
+        float width = fine ? 0.077 : 0.121;
+        float fraction = smoothstep(edge + 0.036 - width, edge + 0.036 + width, excess);
+        float expected = 0.071 + fill*(0.220 + 0.320*fill) + (fine ? 0.006*detail : 0.0);
+        float profile = smoothstep(0.0, 0.14, q.y) * smoothstep(0.0, 0.21, 1.0 - q.y);
+        float shape = fraction * profile;
+        // Dampen the gain near a dry cell, where interpolation can create
+        // tiny water paths and the filling estimate is least reliable.
+        expected += 0.12*(1.0 - smoothstep(0.0, 0.08, fill));
+        float local = cloud / expected;
+        // Effective extinction of unresolved gaps. A gamma-distributed
+        // optical depth with mean local*d and shape d/168 has mean
+        // transmission exp(-effective*d), independent of march step.
+        float effective = log(1.0 + local*168.0) * (1.0/168.0);
+        resolved.x += shape * effective;
+        if (fine) resolved.y = (water.y/cloud) * (shape * effective);
+    }
+    return lerp(farField,resolved,blend);
+}
+
+// Under a weather deck some of the beam that illuminates distant marine
+// haze has already scattered. Average over unresolved columns along grazing
+// paths, including both the distant ocean haze and the sky beyond the mesh.
+float3 shadedHaze(float3 sky, float3 ambient, float elevation) {
+    float below = u.p15.x - u.camPosTime.y;
+    if (u.weather.x <= 0.0 || u.p3.w < 0.002 || elevation <= -0.025 || below <= 0.0) return sky;
+    float slant = below / max(elevation, 0.001);
+    float depth = max(0.0, u.p15.y - u.p15.x);
+    float shade = u.weather.x * u.p3.w * (1.0 - exp(-depth*u.weather.z));
+    float lowSun = 1.0 - smoothstep(0.10, 0.47, u.sunDir.y);
+    shade *= (0.145 + 0.58*lowSun) * smoothstep(4500.0, 20100.0, slant);
+    shade *= smoothstep(0.0, 85.0, below);
+    // The sea-level camera sees sky just below horizontal. At altitude
+    // the ocean and its sky fallback already converge towards the horizon.
+    float altitude = smoothstep(8.0, 70.0, u.camPosTime.y - u.p1.z);
+    shade *= lerp(smoothstep(-0.025, -0.005, elevation),
+                  smoothstep(0.0, 0.038, elevation), altitude);
+    return lerp(sky, ambient*0.62, shade);
+}
+
+#endif

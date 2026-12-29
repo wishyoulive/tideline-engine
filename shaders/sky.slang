@@ -86,12 +86,14 @@ float4 sky_fs_main(SkyVSOut i) : SV_Target {
                   * (1.0 - smoothstep(0.0, 0.025, up));
         col = lerp(col, horizon, mix);
     }
-    if (cloudCover >= 0.002 && up > 0.0) {
+    bool lowHorizon = u.weather.x > 0.0 && up > -0.025 && u.camPosTime.y < u.p15.x;
+    if (cloudCover >= 0.002 && (up > 0.0 || lowHorizon)) {
         float4 ice = highIceClouds(dir, sd, sunRad, cloudCover);
         col = col * (1.0 - ice.a) + ice.rgb;
         cloudT *= 1.0 - ice.a;
 
         float3 ambient = skyAmbientUp(skyTex, sampSky) * u.p16.w;
+        col = shadedHaze(col, ambient, up);
         float deckT;
         float4 cl = marchVolumetricClouds(dir, sd, ambient, deckT);
         col = col * (1.0 - cl.a) + cl.rgb;
