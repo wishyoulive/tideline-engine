@@ -21,7 +21,7 @@ enum {
     U_CLIP0=0, U_CLIP1, U_CLIP2, U_CLIP3, U_CAMPOS, U_CAMRIGHT, U_CAMUP, U_CAMFWD,
     U_SUNDIR, U_SUNCOLOR, U_SUNVP0, U_SUNVP1, U_SUNVP2, U_SUNVP3,
     U_P0, U_P1, U_P2, U_P3, U_P4, U_P5, U_P6, U_P7, U_P8, U_P9, U_P10, U_P11, U_P12,
-    U_P13, U_P14, U_P15, U_P16, U_P17, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE, U_P18 = U_WAVE + 23
+    U_P13, U_P14, U_P15, U_P16, U_P17, U_REFLVP0, U_REFLVP1, U_REFLVP2, U_REFLVP3, U_WAVE, U_P18 = U_WAVE + 23, U_P19
 };
 static inline void set4(UboData& d, int idx, float x, float y, float z, float w){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=w; }
 static inline void setRows(UboData& d, int base, const float rows[4][4]){
@@ -1991,6 +1991,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     // W1 water optics clarity -> p18 slot 59
     precipitationCount = !lastCamUnder && d.f[U_P6][2] == 0.0f ? uint32_t(24000 * precip.intensity) : 0;
     set4(d, U_P18, 0.35f, (float)P.get("refl.enabled", 1.0), precip.intensity, precip.snowFraction);
+    set4(d, U_P19, P.getf("foliage.windResponse", 1.0f), 0.f, 0.f, 0.f);
     // reflection camera VP rows (mirrored view-projection) for wave-plane projective lookup
     setRows(d, U_REFLVP0, clipRefl);
     // shared WaveUB (23 float4 = 368 B) embedded in FrameUB tail slots 36..58

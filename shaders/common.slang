@@ -57,6 +57,7 @@ struct FrameUB {
     float4 reflVP_R3;
     WaveUB wave;         // W1: shared WaveUB (23 float4 = 368 B)
     float4 p18;          // x=water clarity, y=planar reflections, z=precipitation, w=snow fraction
+    float4 p19;          // x=foliage mechanical wind response
 };
 
 struct Particle {

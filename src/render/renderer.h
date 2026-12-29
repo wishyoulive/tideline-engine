@@ -20,8 +20,8 @@ namespace tl {
 
 // UBO layout: 60 float4 slots, must match shaders/common.slang FrameUB exactly.
 // 0..26 = legacy slots, 27..31 = W5 p13..p17 (quality/clouds/flare), 32..35 = reflection VP rows,
-// 36..58 = shared WaveUB (hdr[3], compA[10], compB[10], 368 B), 59 = p18 (water optics and precipitation).
-struct UboData { float f[60][4]; };
+// 36..58 = shared WaveUB (hdr[3], compA[10], compB[10], 368 B), 59..60 = p18..19 (water optics, precipitation, wind).
+struct UboData { float f[61][4]; };
 struct WaveUboData { float f[23][4]; };
 
 struct CameraState {

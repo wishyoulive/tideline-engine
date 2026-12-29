@@ -572,8 +572,8 @@ def test_static():
                 "createImage3D(64, 64, 64" in rsrc and ".add(17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE" in rsrc and
                 ".add(18, VK_DESCRIPTOR_TYPE_SAMPLER" in rsrc and "writeImg(g, ds, 17, cloudShapeTex.view" in rsrc,
                 "")
-    SUITE.check(tid, "FrameUB extended to 60 float4 slots (p13..p18 quality/cloud/post hooks)",
-                "float f[60][4]" in rh and all(("float4 p%d;" % i) in common for i in range(13, 19)), "")
+    SUITE.check(tid, "FrameUB extended to 61 float4 slots (p13..p19 quality/cloud/post hooks)",
+                "float f[61][4]" in rh and all(("float4 p%d;" % i) in common for i in range(13, 20)), "")
     SUITE.check(tid, "common.slang has noiseAA + shared haze helpers",
                 "float noiseAA(float pix, float freq)" in common and "float hazeFadeFactor(float dist)" in common and
                 "float3 hazeColor(" in common, "")
