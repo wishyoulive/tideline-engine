@@ -104,6 +104,9 @@ int main(int argc,char** argv) {
     assert(resume.items[0].stowed && resume.items[0].massKg==carried && resume.strikes.size()==1);
     assert(resume.fragments.size()==5 && resume.fragments[0].vel[1]==previousBody.vel[1]);
     assert(resume.columns.size()==phys::Hydrology::count);
+    assert(resume.groundwater.cells.size()==phys::Hydrology::count);
+    assert(resume.groundwater.cells[81].heat==session.groundwater.cells[81].heat);
+    assert(resume.groundwater.elapsed==session.groundwater.elapsed);
     assert(resume.work.camps[0].membrane.snapshot()==roof);
     std::remove(path);
     assert(world.planetSector==0 && cam.pos.x==31);

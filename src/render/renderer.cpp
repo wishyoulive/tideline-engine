@@ -1323,7 +1323,7 @@ void Renderer::stepFoliage(double time, float dt){
         }
         // The plant model sees the same retained water and dissolved pore
         // salts after a storm, including when no GPU tile readback is available.
-        if(catchment.activeWeather() && !foliage.plants.empty()){
+        if(!catchment.aquifer.enabled() && catchment.activeWeather() && !foliage.plants.empty()){
             using Grid = phys::Hydrology;
             if(!localsPtr) foliageLocals.assign(foliage.plants.size(),phys::fol::FoliageLocalEnv{});
             for(size_t i=0;i<foliage.plants.size();++i){
@@ -1345,7 +1345,11 @@ void Renderer::stepFoliage(double time, float dt){
         localWeather.airTempC = precip.airTempC;
         for(int tick=0;tick<plantsDue;++tick){
             localWeather.time = time - foliageAccum - (plantsDue-tick-1)*0.05;
-            foliage.stepPlants(0.05,localWeather,growth,localsPtr,&detailView);
+            if(catchment.aquifer.enabled()){
+                rootWater.prepare(catchment,foliage,localsPtr,SHORE_X0,SHORE_Z0);
+                foliage.stepPlants(0.05,localWeather,growth,&rootWater.locals,&detailView);
+                rootWater.settle(catchment,foliage);
+            } else foliage.stepPlants(0.05,localWeather,growth,localsPtr,&detailView);
         }
         foliage.updateSnapshot();
     }
@@ -3037,6 +3041,8 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
         const double temperature=catchment.terrain[k]<seaLevel ? waterC : p.airTempC;
         catchment.columns[k]={temperature,temperature,0};
     }
+    if(Params::I().get("surface.groundwater",1)>0.5)
+        catchment.aquifer.initialize(catchment,seaLevel,Params::I().get("ocean.salinity",35),foliageWeather.soilMoisture);
     catchment.refresh(seaLevel,Params::I().get("ocean.salinity",35));
     catchmentDirty=true;
     gpu->immediateSubmit([&](VkCommandBuffer cmd){ uploadCatchment(cmd); });

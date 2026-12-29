@@ -142,15 +142,28 @@ void region(Archive& a, Region& s, uint32_t version){
         a.good &= b.precipitation>=0 && b.drainage>=0 && b.marineSalt>=0 && b.runoff>=0 &&
                   b.exportedSalt>=0 && b.leachedSalt>=0 && b.jouleJ>=0;
     }
+    if(version>=5){
+        auto& field=s.groundwater;
+        auto parcel=[&](auto& p){ a(p.water,p.salt,p.heat); };
+        constexpr int count=phys::Hydrology::count;
+        a.list(field.cells,count,[&](auto& p){
+            parcel(p);
+            a.good &= phys::Groundwater::valid(p);
+        });
+        a.good &= field.cells.empty() || field.cells.size()==count;
+        a(field.elapsed,field.transpiredKg,field.latentJ,field.sedimentHeatJ);
+        a.good &= field.elapsed>=0 && field.elapsed<phys::Groundwater::interval && field.transpiredKg>=0;
+        parcel(field.sea); parcel(field.springs); parcel(field.recharge); parcel(field.uptake);
+    }
     a.list(s.crabs,64,[&](auto& c){
         a(c.x,c.z,c.vx,c.vz,c.yaw,c.gait,c.reserveKg,c.age,c.wasteKg,c.trait,c.generation,c.alive);
     });
 }
 
 bool encode(Archive& a, Checkpoint& s) {
-    uint32_t tag=0x45444954, version=4;
+    uint32_t tag=0x45444954, version=5;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>4) return false;
+    if(tag!=0x45444954 || version<1 || version>5) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||

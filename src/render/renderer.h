@@ -13,6 +13,7 @@
 #include "sim/coast_world.h"
 #include "sim/coast_gpu_support.h"
 #include "physics/engine/foliage.h"
+#include "physics/engine/root_water.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -150,6 +151,7 @@ private:
     Img swashElevTex;            // R32F grid-resolution terrain elevation (+ rock obstacles for swash)
     Img matTex;                  // static canonical material texture (RGBA8 1024x640)
     phys::Hydrology catchment;
+    phys::RootWater rootWater;
     Img catchmentTex, surfaceTex;
     Buf catchmentStaging;
     bool catchmentDirty = false;

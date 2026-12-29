@@ -27,6 +27,7 @@ CASES = {
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],
     "column": ["tests/material_column.cpp"],
     "fracture": ["tests/fracture.cpp", *WORLD],
+    "groundwater": ["tests/groundwater.cpp",*PLANTS],
     "hydrology": ["tests/hydrology.cpp"],
     "thermal_grid": ["tests/thermal_grid.cpp"],
     "impulse_tiles": ["tests/impulse_tiles.cpp"],

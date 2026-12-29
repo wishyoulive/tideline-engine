@@ -1,5 +1,6 @@
 #pragma once
 #include "physics/engine/material_column.h"
+#include "physics/engine/groundwater.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -40,6 +41,7 @@ struct Hydrology {
     static_assert(sizeof(Snapshot)==4*sizeof(float));
 
     std::vector<Cell> cells;
+    Groundwater aquifer;
     std::vector<double> terrain, heatWm2;
     std::vector<ColumnMaterial> substrate;
     std::vector<MaterialColumn> columns;
@@ -49,6 +51,7 @@ struct Hydrology {
     double elapsed=0;
 
     void reset() {
+        aquifer={};
         cells.assign(count,{});
         terrain.assign(count,0);
         heatWm2.assign(count,0);
@@ -101,7 +104,7 @@ struct Hydrology {
         bool changed=dirty;
         dirty=false;
         if(!(dt>0) || !std::isfinite(dt) || cells.size()!=count) return changed;
-        if(f.rain>0 || f.snow>0 || f.thermodynamic) active=true;
+        if(f.rain>0 || f.snow>0 || f.thermodynamic || aquifer.enabled()) active=true;
         if(!active) return changed;
         elapsed+=std::min(1.0,dt);
         if(elapsed<interval-1e-9) return changed;
@@ -237,6 +240,7 @@ private:
             const double percolated=std::min(c.soil,drain);
             const double leached=std::min(c.brine,percolated*c.brine/std::max(c.soil,1e-15));
             c.soil-=percolated; c.brine-=leached;
+            if(percolated>0 && aquifer.enabled()) aquifer.drain(i,percolated,leached,s.deepC,area);
             step.drainage+=percolated*dx*dx;
             step.leachedSalt+=leached*dx*dx;
             if(f.thermodynamic){
@@ -307,6 +311,7 @@ private:
         budget.jouleJ+=step.jouleJ;
         budget.groundC+=step.groundC;
         budget.sensibleJ+=step.sensibleJ;
+        aquifer.advance(*this,f,interval);
     }
 };
 

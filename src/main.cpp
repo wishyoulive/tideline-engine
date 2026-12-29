@@ -97,6 +97,7 @@ static void defineParams(){
     P.define("ocean.temperatureC", 18.0, "C", "Water temperature for immersion and bed heat exchange", -2.0, 45.0);
     P.define("surface.current", 0.0, "nA/m2", "External vertical electric current density into the land and ocean", -1000.0, 1000.0);
     P.define("surface.heat", 0.0, "W/m2", "Additional heat input to the skin layer", -200.0, 200.0);
+    P.define("surface.groundwater", 1.0, "1", "Finite aquifer, spring flow and root competition on world creation", 0, 1);
     P.define("surface.energy", 1.0, "1", "Couple ground heat, phase changes, salinity and electrical conduction", 0, 1);
     P.define("debug.surface", 0.0, "1", "Ground maps (0 off, 1 thermal, 2 salt, 3 conductivity, 4 potential)", 0, 4);
     P.define("weather.lightning", 0.0, "1", "Enable storm flashes and delayed thunder (0 off, 1 on)", 0.0, 1.0);

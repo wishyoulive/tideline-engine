@@ -21,6 +21,7 @@ struct Region {
     double hydroTime=0;
     std::vector<phys::MaterialColumn> columns;
     phys::Hydrology::Budget hydroBudget;
+    phys::Groundwater::State groundwater;
 
     std::vector<phys::fol::Crab> crabs;
 };

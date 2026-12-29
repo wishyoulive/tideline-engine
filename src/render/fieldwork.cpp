@@ -73,6 +73,7 @@ void Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     s.hydroTime=catchment.elapsed;
     s.columns=catchment.columns;
     s.hydroBudget=catchment.budget;
+    s.groundwater=catchment.aquifer.state;
     s.reservoirs.clear();
     for(uint32_t i=0;i<catchment.cells.size();++i){
         auto c=catchment.cells[i];
@@ -91,6 +92,7 @@ void Renderer::restoreSession(Checkpoint& s) {
     catchment.elapsed=s.hydroTime;
     if(s.columns.size()==Hydrology::count) catchment.columns=s.columns;
     catchment.budget=s.hydroBudget;
+    if(s.groundwater.cells.size()==Hydrology::count) catchment.aquifer.state=s.groundwater;
     if(!catchment.cells.empty()){
         catchment.refresh(Params::I().get("ocean.tide",0),Params::I().get("ocean.salinity",35));
         catchmentDirty=true;
