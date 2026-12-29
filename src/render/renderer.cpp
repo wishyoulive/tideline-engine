@@ -409,6 +409,7 @@ void Renderer::destroyImages(){
     g.destroyBuffer(footprintStaging);
     g.destroyBuffer(swReadBuf);
     g.destroyBuffer(probeBuffer);
+    g.destroyBuffer(clastVB);
     g.destroyBuffer(waveSignals);
     for(int k=0;k<3;k++){ g.destroyBuffer(swTileReadBuf[k]); g.destroyBuffer(swTileShoreBuf[k]); }
     di(swashTilesImg);
@@ -731,6 +732,8 @@ bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
     // and its collision BVH change with the resident procedural records.
     g.destroyBuffer(rockVB);
     g.destroyBuffer(rockIB);
+    clasts.clear();
+    rebuildClasts();
     generateMeshes(true);
     foliageAccum = 0;
     foliageRanges.clear();
@@ -1001,7 +1004,7 @@ void Renderer::generateMeshes(bool rocksOnly){
     // Vertex layout 48 B: pos, nrm, localQ (normalized boulder frame), ao, rockId, fresh flags.
     {
         std::vector<float> v; std::vector<uint32_t> idx;
-        generateRockMeshData(*world, v, idx);
+        generateRockMeshData(*world, v, idx, false);
         rockAudioMesh.build(v, idx, world->rocks, world->materials);
         // Consecutive rock triangles share a local bounding box. Small groups
         // also cover partial visibility of large outcrops.
@@ -1259,10 +1262,13 @@ void Renderer::prepareDetail(const CameraState& cam) {
 void Renderer::stepFoliage(double time, float dt){
     reactions.clear();
     foliage.motion.strongest = {};
-    if(!gpu || !world || !foliageReady) return;
+    if(!gpu || !world) return;
     auto& P = Params::I();
     static_cast<phys::SceneQuery&>(foliageWeather) = sceneQuery();
-    if(P.get("foliage.enabled", 1.0) <= 0.5) return;
+    if(!foliageReady || P.get("foliage.enabled", 1.0) <= 0.5){
+        advanceLooseBodies(dt);
+        return;
+    }
     // Live parameters always reflected; external weather supplies temperature/humidity/rain/soil.
     foliageWeather.windSpeed = P.getf("wind.speed", 4.5f) * P.getf("foliage.windResponse", 1.0f);
     foliageWeather.windDirRad = P.getf("wind.angle", 0.0f);
@@ -1338,12 +1344,7 @@ void Renderer::stepFoliage(double time, float dt){
         rebuildFoliageMesh();
         shadowDirty = true;
     }
-    foliage.stepDetached(dt,foliageWeather);
-    for (const auto& part : foliage.detached) {
-        const auto& j = part.waterReaction;
-        if (j.x*j.x+j.z*j.z>1e-14 || part.entryImpulse>0)
-            reactions.push_back({part.pos[0],part.pos[2],j.x,j.z,part.entryImpulse});
-    }
+    advanceLooseBodies(dt);
     if(!foliage.detached.empty()){
         foliage.updateDetachedTransforms();
         // A carried or dropped organ can travel beyond its parent cell's bounds.
@@ -2604,6 +2605,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         VkDeviceSize off=0; vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
         vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, rockIndexCount, 1, 0, 0, 0);
+        drawClasts(cmd);
         if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, true, pipeFoliageDepth, dsetShadow);
         vkCmdEndRenderPass(cmd);
         shadowImg.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -2632,6 +2634,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
             drawVisible(rockBatches);
+            drawClasts(cmd);
             // Particles (spray/sand) are omitted from the half-res planar reflection pass: they
             // are sub-pixel at reflection resolution and cost 960k vertex invocations per frame;
             // sky, clouds, terrain and rocks still reflect.
@@ -2665,6 +2668,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
             drawVisible(rockBatches);
+            drawClasts(cmd);
             // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
             if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, false, pipeFoliage, dsetMain);
             // ocean

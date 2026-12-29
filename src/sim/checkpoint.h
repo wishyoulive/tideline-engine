@@ -13,6 +13,7 @@ struct Region {
     struct Removed { uint32_t plant, leaf; uint8_t shape; };
     std::vector<Removed> removed;
     std::vector<RockStrike> strikes;
+    std::vector<phys::RoundBody> fragments;
     phys::Fieldwork work;
     std::vector<phys::fol::DetachedPart> items;
     std::map<uint32_t,uint32_t> footprints;

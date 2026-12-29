@@ -112,6 +112,8 @@ void Renderer::recordProbes(VkCommandBuffer cmd) {
     };
     if (!headless) request(playerFeet.x,playerFeet.z);
     for (auto& p : foliage.detached) if(!p.held && !p.stowed) request(float(p.pos[0]),float(p.pos[2]));
+    for (const auto& p:clasts) if(!p.resting || p.inWater) request(float(p.pos[0]),float(p.pos[2]));
+    for (const auto& p:clasts) if(p.resting && !p.inWater) request(float(p.pos[0]),float(p.pos[2]));
     if (pendingProbes.empty()) return;
     VkBufferImageCopy regions[maxPatches]{};
     auto copy = [&](Img& image, int channel) {

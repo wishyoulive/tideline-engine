@@ -42,6 +42,7 @@ struct RoundBody {
     double stillTime = 0;
     double entryImpulse = 0;
     bool inWater = false;
+    int contactMaterial=rd::RIGID_OAK;
     rd::Vec3 waterReaction{}; // integrated impulse delivered to water this frame [N s]
 };
 struct Impact {

@@ -119,6 +119,7 @@ public:
     void restoreSession(Checkpoint&);
     const char* strikeRock(Checkpoint&, const CameraState&);
     void restoreRockStrikes(const Checkpoint&);
+    std::span<const phys::RoundBody> movingClasts() const { return clasts; }
     const char* useTool(Checkpoint&, const CameraState&, char action);
     void updateFieldwork(Checkpoint&, double dt);
 
@@ -157,6 +158,17 @@ private:
     Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;
     Buf particlesBuf;
+    // Small fractured bodies have their own dynamic vertex stream. They are
+    // excluded from the static triangle BVH to avoid collisions with themselves.
+    Buf clastVB;
+    std::vector<phys::RoundBody> clasts;
+    std::vector<float> clastRest;
+    std::vector<uint32_t> clastFirst;
+    void addClastBodies(size_t first);
+    void rebuildClasts();
+    void updateClasts(bool force=false);
+    void drawClasts(VkCommandBuffer cmd);
+    void advanceLooseBodies(double dt);
     Buf uboMain, uboReflect, uboShadow, uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore, uboFoam;
     Buf waveUbo;                 // 368 B shared WaveUB for GPU coast boundary
     uint32_t swashUboStride = 256;

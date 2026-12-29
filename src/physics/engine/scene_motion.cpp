@@ -72,10 +72,10 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
         RoundBody& p = *objects[i];
         auto& b = world.bodies[Count+i];
         const double radius = std::max(p.radius,0.001);
-        if (b.id < 0 || p.massKg != b.mass || radius != b.shape.radius) {
-            b = makeDynamicBody(Shape::sphere(radius), RIGID_OAK, std::max(p.massKg,1e-6));
+        if (b.id < 0 || p.massKg != b.mass || radius != b.shape.radius || b.materialId!=p.contactMaterial) {
+            b = makeDynamicBody(Shape::sphere(radius), p.contactMaterial, std::max(p.massKg,1e-6));
             b.id = int(Count+i);
-            b.restitution = 0.42;
+            if(p.contactMaterial==RIGID_OAK) b.restitution = 0.42;
         }
         b.externalShape = b.isStatic = p.held || p.stowed;
         b.pos = load(p.pos);
@@ -167,6 +167,19 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
         p.resting = false;
     }
     world.step(contacts);
+    // New contacts can form during integration, after the velocity solve.
+    // Place a crossing sphere on the support at its new horizontal position.
+    // Leave its incident velocity for the next impulse solve. The micron of
+    // overlap is below solver slop and keeps the normal contact persistent.
+    for(size_t i=0;i<objects.size();++i){
+        auto& b=world.bodies[Count+i];
+        if(b.isStatic) continue;
+        const double r=b.shape.radius;
+        if((b.pos.y-surfaces[i].bed)*surfaces[i].normal.y > r+2*length(b.linVel)*dt) continue;
+        const auto end=scene.sample(b.pos.x,b.pos.z,objects[i]->groundY);
+        const double depth=r-(b.pos.y-end.bed)*end.normal.y;
+        if(depth>1e-6) b.pos+=end.normal*(depth-1e-6);
+    }
     for (const auto& m : world.manifolds) {
         const auto& cp = m.points[0];
         auto& b = world.bodies[m.bodyB];

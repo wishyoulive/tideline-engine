@@ -46,7 +46,13 @@ int main(int argc,char** argv) {
         if(!session.strikes.empty()) break;
     }
     assert(session.strikes.size()==1 && world.clasts.size()==5);
-    auto debris=world.clasts.front();
+    auto initial=world.clasts.front();
+    assert(renderer.movingClasts().size()==5);
+    double energy=0;
+    for(const auto& b:renderer.movingClasts()){
+        for(int k=0;k<3;++k) energy+=b.massKg*(0.5*b.vel[k]*b.vel[k]+0.2*b.radius*b.radius*b.angVel[k]*b.angVel[k]);
+    }
+    assert(energy>0 && energy<=session.strikes.front().energy*0.06001);
     int picked=-1;
     for(int z=0;z<85 && picked<0;z+=3)
         for(int x=-85;x<85 && picked<0;x+=3)
@@ -59,7 +65,12 @@ int main(int argc,char** argv) {
     cam.pos = {97,3,12};
     const float previous = world.heightAt(cam.pos.x,cam.pos.z);
     assert(renderer.renderFrame(cam,0,1.0f/60,true));
+    const auto debris=world.clasts.front();
+    assert(length(initial.center-debris.center)>0.0001);
+    auto previousBody=renderer.movingClasts().front();
+    assert(previousBody.ageS>0);
     assert(renderer.streamPlanet(cam,&session));
+    assert(renderer.movingClasts().empty());
     assert(session.work.elevation.empty() && session.sectors.at(0).work.camps.size()==2);
     assert(session.sectors.at(0).removed.size()==1 && session.sectors.at(0).items.empty());
     assert(parts.size()==1 && parts[0].transported && parts[0].stowed && parts[0].massKg==carried);
@@ -76,12 +87,20 @@ int main(int argc,char** argv) {
     assert(parts.size()==1 && parts[0].transported && parts[0].stowed && parts[0].massKg==carried);
     assert(session.removed.size()==1 && world.clasts.size()==5);
     assert(length(world.clasts[0].center-debris.center)<0.001);
+    const auto& restoredBody=renderer.movingClasts().front();
+    for(int i=0;i<3;++i){
+        assert(restoredBody.vel[i]==previousBody.vel[i] && restoredBody.pos[i]==previousBody.pos[i]);
+        assert(restoredBody.angVel[i]==previousBody.angVel[i]);
+    }
+    assert(restoredBody.massKg==previousBody.massKg);
     renderer.captureSession(session,cam,1);
     const char* path=argc>1 ? argv[1] : "build/planet-test.sav";
     assert(session.save(path));
     Checkpoint resume;
     assert(resume.load(path));
     assert(resume.items[0].stowed && resume.items[0].massKg==carried && resume.strikes.size()==1);
+    assert(resume.fragments.size()==5 && resume.fragments[0].vel[1]==previousBody.vel[1]);
+    assert(resume.columns.size()==phys::Hydrology::count);
     std::remove(path);
     assert(world.planetSector==0 && cam.pos.x==31);
     assert(renderer.renderFrame(cam,2.0/60,1.0f/60,true));

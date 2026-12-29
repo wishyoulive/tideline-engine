@@ -1237,10 +1237,11 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
     computeTransforms(p);
 }
 
-void FoliageSystem::stepDetached(double dt, const FoliageWeather& env){
+void FoliageSystem::stepDetached(double dt, const FoliageWeather& env, std::span<RoundBody> debris){
     std::vector<RoundBody*> objects;
-    objects.reserve(detached.size());
+    objects.reserve(detached.size()+debris.size());
     for (auto& p : detached) objects.push_back(&p);
+    for (auto& p : debris) objects.push_back(&p);
     rd::Vec3 wind{std::sin(env.windDirRad),0,std::cos(env.windDirRad)};
     motion.advance(dt,objects,env,wind*env.windSpeed);
     for (auto& part : detached) if (part.servingKg()>0 && dt>0) {

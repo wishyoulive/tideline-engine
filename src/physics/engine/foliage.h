@@ -226,7 +226,7 @@ struct FoliageSystem {
     void stepWildlife(double dt, const FoliageWeather& env);
     void stepPlants(double dt, const FoliageWeather& env, double growthScale,
                     const std::vector<FoliageLocalEnv>* locals, const detail::View* view=nullptr);
-    void stepDetached(double dt, const FoliageWeather& env);
+    void stepDetached(double dt, const FoliageWeather& env, std::span<RoundBody> debris={});
     // Detach the nearest reachable flower / seed head / coconut cluster / cone around (x,z).
     // Returns leaf shape value (4..7) on success, -1 if nothing is in reach.
     int harvestNearest(double x, double z, double vx, double vz);

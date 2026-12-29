@@ -61,6 +61,7 @@ void Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     s.density=Params::I().get("foliage.density",1);
     s.walking=Params::I().get("camera.walkMode",0)>0.5;
     s.items=foliage.detached;
+    s.fragments=clasts;
     s.wildlife=Params::I().get("ecology.enabled",1)>0.5;
     s.crabs=foliage.crabs;
     s.footprints.clear();

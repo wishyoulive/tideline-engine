@@ -75,6 +75,21 @@ void region(Archive& a, Region& s, uint32_t version){
         a.good &= hit.energy>0 && hit.energy<=1e6 && std::abs(hit.point.x)<=2048 &&
                   std::abs(hit.point.z)<=2048 && std::abs(hit.point.y)<=2048;
     });
+    if(version>=3){
+        // Geometry, radius and mass are reconstructed from the fracture
+        // history. Store only independent dynamic degrees of freedom.
+        a.list(s.fragments,1280,[&](auto& b){
+            a.array(b.pos); a.array(b.vel); a.array(b.quat); a.array(b.angVel);
+            a(b.ageS,b.stillTime,b.resting,b.inWater);
+            double norm=0;
+            for(auto v:b.quat) norm+=v*v;
+            a.good &= std::abs(norm-1)<1e-4 && b.ageS>=0 && b.stillTime>=0;
+            for(auto v:b.pos) a.good &= std::abs(v)<1e5;
+            for(auto v:b.vel) a.good &= std::abs(v)<1e4;
+            for(auto v:b.angVel) a.good &= std::abs(v)<1e6;
+        });
+        a.good &= s.fragments.size()<=5*s.strikes.size();
+    }
     a.list(s.removed,16384,[&](auto& r){a(r.plant,r.leaf,r.shape);});
     unsigned held=0;
     a.list(s.items,16384,[&](auto& b){
@@ -116,9 +131,9 @@ void region(Archive& a, Region& s, uint32_t version){
 }
 
 bool encode(Archive& a, Checkpoint& s) {
-    uint32_t tag=0x45444954, version=2;
+    uint32_t tag=0x45444954, version=3;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>2) return false;
+    if(tag!=0x45444954 || version<1 || version>3) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||

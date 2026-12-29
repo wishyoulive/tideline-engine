@@ -1,5 +1,8 @@
 #include "render/renderer.h"
 #include "sim/checkpoint.h"
+#include "physics/engine/fragments.h"
+#include "core/params.h"
+#include <cstring>
 
 namespace tl {
 
@@ -25,6 +28,20 @@ void Renderer::restoreRockStrikes(const Checkpoint& s) {
         refreshBed(r.centerRad.x,r.centerRad.z,1.6f*std::max(r.radiiRot.x,r.radiiRot.z));
     }
     refreshRocks();
+    clasts.clear();
+    addClastBodies(0);
+    if(s.fragments.size()==clasts.size()){
+        for(size_t i=0;i<clasts.size();++i){
+            const auto material=clasts[i].contactMaterial;
+            const auto mass=clasts[i].massKg, r=clasts[i].radius;
+            clasts[i]=s.fragments[i];
+            clasts[i].contactMaterial=material;
+            clasts[i].massKg=mass;
+            clasts[i].radius=r;
+            clasts[i].dragArea=phys::rd::kPi*r*r;
+        }
+    }
+    rebuildClasts();
 }
 
 const char* Renderer::strikeRock(Checkpoint& s,const CameraState& cam) {
@@ -42,6 +59,7 @@ const char* Renderer::strikeRock(Checkpoint& s,const CameraState& cam) {
     V3 p=cam.pos+f*hit.t;
     float incidence=std::max(0.20f,-dot(hit.normal,f));
     float energy=(s.survival ? float(40+85*s.work.edge) : 240.f)*incidence*incidence;
+    const size_t first=world->clasts.size();
     auto result=fractureRock(*world,uint32_t(hit.rock),p,energy);
     if(!result.massKg) return "No chip released. Try another face";
     s.strikes.push_back({uint32_t(hit.rock),p,energy});
@@ -49,6 +67,21 @@ const char* Renderer::strikeRock(Checkpoint& s,const CameraState& cam) {
     const auto& r=world->rocks[hit.rock];
     buildMaterialTexture(*world,world->matTex,&r);
     refreshRocks();
+    addClastBodies(first);
+    phys::ejectFragments(std::span(clasts).subspan(first),{p.x,p.y,p.z},
+                         {hit.normal.x,hit.normal.y,hit.normal.z},energy,world->seed^uint32_t(first));
+    // Project out of adjacent solid features before the first contact tick.
+    auto query=sceneQuery();
+    for(size_t i=first;i<clasts.size();++i){
+        auto& b=clasts[i];
+        for(int pass=0;pass<4;++pass){
+            b.pos[1]=std::max(b.pos[1],double(world->heightAt(float(b.pos[0]),float(b.pos[2])))+b.radius);
+            phys::Obstacle obstacle;
+            if(!query.overlap(this,{b.pos[0],b.pos[1],b.pos[2]},b.radius,obstacle)) break;
+            for(int k=0;k<3;++k) b.pos[k]+=obstacle.normal[k]*(obstacle.penetration+1e-4);
+        }
+    }
+    rebuildClasts();
     refreshBed(r.centerRad.x,r.centerRad.z,1.6f*std::max(r.radiiRot.x,r.radiiRot.z));
     // The contact synthesizer consumes this frame's strongest impulse.
     constexpr double toolMass=2.5;
