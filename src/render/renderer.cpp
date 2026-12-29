@@ -1284,13 +1284,16 @@ void Renderer::stepFoliage(double time, float dt){
     foliageWeather.cloudCover = P.getf("sky.clouds", 0.16f);
     foliageWeather.sunElevationRad = (double)P.getf("sun.elevation", 12.0f) * 3.14159265358979323846 / 180.0;
     foliageWeather.sunAzimuthRad = (double)P.getf("sun.azimuth", 0.0f) * 3.14159265358979323846 / 180.0;
-    foliageWeather.sunIntensity = P.getf("sun.intensity", 1.0f);
+    foliageWeather.sunIntensity = P.getf("sun.intensity", 6.0f)/6.0;
     foliageWeather.seaLevel = P.getf("ocean.tide", 0.0f);
+    // Each sample adds a local perturbation to the weather boundary.
+    // Retaining it on the boundary would integrate the same spray every frame.
+    auto localWeather=foliageWeather;
     if(swAudio.valid){
         // new-engine coastal solver readback (foam/shore flow/wave energy) drives airborne salt
         // deposition and root-zone wetting seen by the botany engine.
-        foliageWeather.saltSpray = std::min(0.9, std::max(0.0, (double)foliageWeather.saltSpray + 0.16 * swAudio.foam + 0.035 * swAudio.waveEnergy));
-        foliageWeather.soilMoisture = std::min(1.0, std::max(0.06, (double)foliageWeather.soilMoisture + 0.10 * swAudio.foam + 0.02 * (double)std::min(swAudio.shoreFlow, 2.0f)));
+        localWeather.saltSpray = std::min(0.9, std::max(0.0, (double)localWeather.saltSpray + 0.16 * swAudio.foam + 0.035 * swAudio.waveEnergy));
+        localWeather.soilMoisture = std::min(1.0, std::max(0.06, (double)localWeather.soilMoisture + 0.10 * swAudio.foam + 0.02 * (double)std::min(swAudio.shoreFlow, 2.0f)));
     }
     foliageWeather.time = time;
     double growth = std::max(0.0, (double)P.getf("foliage.growth", 1.0f));
@@ -1331,13 +1334,12 @@ void Renderer::stepFoliage(double time, float dt){
                 const auto& c=catchment.cells[z*Grid::nx+x];
                 if(c.soil<=0) continue;
                 auto& local=foliageLocals[i];
-                double base=local.soilMoisture<0 ? foliageWeather.soilMoisture : local.soilMoisture;
+                double base=local.soilMoisture<0 ? localWeather.soilMoisture : local.soilMoisture;
                 local.soilMoisture=std::min(1.0,base+(1-base)*c.soil/Grid::soilCapacity);
                 local.saltMul=std::min(2.2,local.saltMul+c.brine/(35*Grid::soilCapacity));
             }
             localsPtr=&foliageLocals;
         }
-        auto localWeather = foliageWeather;
         const auto precip = scenePrecipitation(foliageWeather);
         localWeather.rainRate = precip.liquid() * Precipitation::maxFlux;
         localWeather.airTempC = precip.airTempC;

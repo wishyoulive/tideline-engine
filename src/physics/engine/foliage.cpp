@@ -92,16 +92,6 @@ Q qFromZY(V3d zAxis, V3d approxY){
     }
     return qnorm(q);
 }
-Q qslerp(Q a, Q b, double t){
-    double d = a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w;
-    if(d < 0.0){ b = {-b.x, -b.y, -b.z, -b.w}; d = -d; }
-    d = clampd(d, -1.0, 1.0);
-    if(d > 0.9995) return qnorm({a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t, a.z+(b.z-a.z)*t, a.w+(b.w-a.w)*t});
-    double th0 = std::acos(d), th = th0 * t;
-    double s0 = std::sin(th0 - th) / std::sin(th0), s1 = std::sin(th) / std::sin(th0);
-    return qnorm({a.x*s0+b.x*s1, a.y*s0+b.y*s1, a.z*s0+b.z*s1, a.w*s0+b.w*s1});
-}
-
 struct Rng {
     uint64_t s;
     explicit Rng(uint32_t seed) : s((uint64_t)seed * 2862933555777941757ull + 3037000493ull) {}
@@ -148,10 +138,11 @@ void addStemTissueCells(Plant& p, uint32_t node, double length, double r0, doubl
 }
 
 void addRootCells(Plant& p, uint32_t node, double length, double radius){
-    double vol = PI * radius * radius * std::max(0.05, length);
+    double r=p.nodes[node].radiusTip;
+    double vol=PI*length*(radius*radius+radius*r+r*r)/3;
     uint32_t first = (uint32_t)p.cells.size();
-    addCell(p, CellType::Root, node, 0xFFFFFFFFu, vol * 0.5, 0.30, 0.90, 0.0);
-    addCell(p, CellType::Root, node, 0xFFFFFFFFu, vol * 0.35, 0.25, 0.90, 0.0);
+    addCell(p, CellType::Root, node, 0xFFFFFFFFu, vol * 0.40, 0.30, 0.90, 0.0);
+    addCell(p, CellType::Root, node, 0xFFFFFFFFu, vol * 0.23, 0.25, 0.90, 0.0);
     addCell(p, CellType::RootHair, node, 0xFFFFFFFFu, vol * 0.12, 0.10, 0.94, 0.0);
     addCell(p, CellType::RootHair, node, 0xFFFFFFFFu, vol * 0.12, 0.10, 0.94, 0.0);
     tagNodeCells(p, node, first, (uint32_t)p.cells.size() - first);
@@ -196,18 +187,6 @@ int addNode(Plant& p, int parent, NodeKind kind, double length, double r0, doubl
     qToNode(restQuat, n.restQuat);
     n.dragArea = dragArea; n.effectiveDrag = dragArea;
     n.leafIndex = leafIdx >= 0 ? (uint32_t)leafIdx : 0xFFFFFFFFu;
-    double mass = 650.0 * PI * (0.5*(r0+r1)) * (0.5*(r0+r1)) * length;
-    n.massKg = std::max(1e-5, mass);
-    if(kind == NodeKind::Leaf) n.massKg = std::max(1e-5, mass * 0.15);
-    // effective stiffness from a typical plant tissue E ~ 0.05-1.2 GPa scaled by radius^4
-    double E = (kind == NodeKind::Root) ? 3.0e6 : 1.5e7;
-    double I = PI * std::pow(std::max(r0, r1), 4.0) * 0.25;
-    n.stiffness = std::max(1e-3, E * I / std::max(length, 0.05));
-    n.damping = (kind == NodeKind::Leaf) ? 0.55 : 0.20;
-    // rupture bending moment from cell-wall strength (~4.5 MPa effective stem wood incl. decay)
-    n.maxStress = std::max(1e-4, 3.75e5 * PI * std::pow(std::max(0.5*(r0+r1), 0.001), 3.0) * 0.25);
-    n.woodFrac = 0.55;
-    n.turgor = 1.0; n.health = 1.0;
     p.nodes.push_back(n);
     return (int)(p.nodes.size() - 1);
 }
@@ -256,8 +235,6 @@ int addLeaf(Plant& p, int parentNode, LeafShape shape, double length, double wid
                        area * 0.34, idx);
     p.leaves[idx].node = node;
     p.nodes[node].woodFrac = 0.10;
-    p.nodes[node].stiffness *= 0.02;
-    p.nodes[node].maxStress = 1e9;
     addLeafTissueCells(p, (uint32_t)idx, shape, area, thickness);
     return idx;
 }
@@ -275,14 +252,6 @@ struct GrowthState {
     int baseStem = -1;
     std::vector<int> branchTips;
 };
-
-double cellCarbonCost(Species sp, NodeKind kind, double length, double radius){
-    double vol = PI * radius * radius * length;
-    double cost = vol * 650.0 * 0.45; // structural dry carbon ~45% of wood mass
-    if(kind == NodeKind::Leaf) cost *= 0.15;
-    if(sp == Species::DuneGrass) cost *= 0.5;
-    return std::max(1e-7, cost);
-}
 
 void buildPalmStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int frondTarget){
     if((int)p.nodes.size() == 0 || gs.stage == 0){
@@ -589,7 +558,6 @@ void ensureInitialCells(Plant& p, const FoliageWeather& env){
     addStemTissueCells(p, seedNode, 0.03, 0.008, 0.007, 0.35);
     uint32_t rn = addNode(p, -1, NodeKind::Root, 0.08, 0.006, 0.004, V3d{0,0,0}, qFromYTo(V3d{0,-1,0}), 0.0);
     addRootCells(p, rn, 0.08, 0.006);
-    p.waterKg = 0.001; p.waterCapKg = 0.01;
     p.turgor = 1.0; p.soilMoistureLocal = env.soilMoisture;
 }
 
@@ -604,32 +572,169 @@ FoliageWeather effectiveInitEnv(const FoliageWeather& e){
     return out;
 }
 
-void recomputeAggregates(Plant& p){
-    double leafArea = 0.0, rootArea = 0.0, biomass = 0.0;
-    double waterCap = 0.0;
-    for(const auto& lf : p.leaves){
-        if(!lf.alive || lf.abscised) continue;
-        leafArea += lf.area;
-        waterCap += lf.area * lf.thickness * 1000.0 * 0.25;
+// The accessible pulp of a detached organ comes from these same reserves.
+double fruitMass(LeafShape shape){
+    switch(shape){
+        case LeafShape::CoconutCluster: return 3.2;
+        case LeafShape::PineCone: return 0.12;
+        case LeafShape::SeedHead: return 0.045;
+        case LeafShape::FlowerCluster: return 0.03;
+        default: return 0;
     }
-    for(const auto& c : p.cells){
-        if(!c.alive) continue;
-        double density = 650.0;
-        if(c.type >= CellType::Palisade && c.type <= CellType::Epidermis) density = 850.0;
-        if(c.type == CellType::Meristem) density = 900.0;
-        biomass += c.volume * density;
-        if(c.type == CellType::Root) rootArea += 0.12 + std::cbrt(std::max(0.0, c.volume)) * 1.0;
-        if(c.type == CellType::RootHair) rootArea += 0.42;
-        waterCap += c.volume * density * 0.72;
+}
+
+constexpr double structuralC=0.45;
+constexpr double latentHeat=2.45e6; // J/kg evaporated
+
+// Rebuild storage and conductance only for new organs. Leaf water, stem
+// capacitance and root hair area depend on the actual local cell volumes.
+void buildTissue(Plant& p,size_t i,double tempC){
+    auto& t=p.tissues[i];
+    auto& n=p.nodes[i];
+    Leaf* leaf=n.kind==NodeKind::Leaf?&p.leaves[n.leafIndex]:nullptr;
+    const double organ=leaf?fruitMass(leaf->shape):0;
+    const double h=std::max(0.0,n.worldPos[1]-p.y+0.5*n.length);
+    // A linear pressure-volume curve with a 1.5 MPa working range.
+    t.head=clampd(1-9810*h/1.5e6,0.25,1);
+    double volume=0, hairs=0, weights=0, walls=0, xylem=0, phloem=0;
+    for(uint32_t j=0;j<n.cellCount;++j){
+        const auto& c=p.cells[n.firstCell+j];
+        volume+=c.volume;
+        if(c.type==CellType::RootHair) hairs+=c.volume;
+        if(c.type==CellType::Xylem){ xylem+=c.volume; walls+=c.wall*c.volume; }
+        if(c.type==CellType::Phloem) phloem+=c.volume;
     }
-    p.leafArea = leafArea;
-    p.rootArea = rootArea;
-    p.biomassKg = std::max(1e-6, biomass);
-    p.waterCapKg = std::max(1e-5, leafArea * 0.07 + biomass * 0.16);
-    if(p.waterKg < 0.0) p.waterKg = 0.0;
-    if(p.waterKg > p.waterCapKg) p.waterKg = p.waterCapKg;
-    p.height = 0.0;
-    for(const auto& n : p.nodes) if(n.kind != NodeKind::Root) p.height = std::max(p.height, n.worldPos[1] - p.y + n.length);
+    for(uint32_t j=0;j<n.cellCount;++j){
+        auto& c=p.cells[n.firstCell+j];
+        // Tissue-scale dry mass and water storage densities in kg/m³.
+        double dry=520, capacity=230, share=1;
+        switch(c.type){
+            case CellType::Root: case CellType::RootHair: dry=225; capacity=560; break;
+            case CellType::Spongy: case CellType::Palisade: dry=175; capacity=470; break;
+            case CellType::Meristem: dry=160; capacity=660; share=2; break;
+            case CellType::Phloem: dry=250; capacity=530; share=8; break;
+            case CellType::Epidermis: dry=250; capacity=380; break;
+            default: break;
+        }
+        c.waterCapKg=c.volume*capacity*t.head;
+        double mass=c.volume*dry;
+        if(organ>0){
+            const double part=organ*c.volume/volume;
+            c.waterCapKg=part*(1-c.wall)*0.8*t.head;
+            mass=part-0.86*c.waterCapKg;
+        }
+        c.sugarShare=share*mass;
+        weights+=c.sugarShare;
+        t.biomassKg+=mass;
+        t.waterCapKg+=c.waterCapKg;
+    }
+    for(uint32_t j=0;j<n.cellCount;++j)
+        p.cells[n.firstCell+j].sugarShare/=weights;
+    if(n.kind==NodeKind::Root){
+        double side=PI*(n.radiusBase+n.radiusTip)*std::hypot(n.length,n.radiusBase-n.radiusTip);
+        t.rootArea=side*(1+90*hairs/volume);
+        t.xylem=t.waterCapKg/(10+38*n.length);
+        p.rootArea+=t.rootArea;
+    } else if(leaf){
+        t.xylem=t.waterCapKg/(18+25*n.length);
+        leaf->temperatureC=tempC;
+        p.leafArea+=leaf->area;
+    } else {
+        // Axial conductance scales as sapwood area divided by length.
+        t.xylem=3.8*xylem/(n.length*n.length);
+        n.woodFrac=sat(walls/std::max(xylem,1e-20));
+        // Effective bending modulus includes the amount of lignified tissue.
+        // E I/L in N m per radian. Rupture uses the section modulus in m³.
+        const bool grass=p.species==Species::DuneGrass;
+        const double modulus=grass?6.0e7:(p.species==Species::CoconutPalm?5.0e8:
+                             p.species==Species::BeachShrub?2.6e9:6.2e9);
+        const double strength=grass?6e6:(p.species==Species::CoconutPalm?16e6:23e6);
+        const double r2=n.radiusBase*n.radiusTip;
+        const double lignin=0.22+0.78*n.woodFrac;
+        n.stiffness=modulus*lignin*PI*r2*r2/(4*n.length);
+        n.maxStress=strength*lignin*PI*r2*std::sqrt(r2)/4;
+        n.damping=grass?0.36:0.24;
+    }
+    t.phloem=t.biomassKg/(28+210*n.length);
+    if(xylem>0) t.phloem*=phloem/(0.12*volume);
+    t.waterKg=t.waterCapKg*0.86;
+    t.sugarKg=t.biomassKg*(leaf?0.015:0.007);
+    p.sugarKg+=t.sugarKg;
+    p.biomassKg+=t.biomassKg;
+    p.waterCapKg+=t.waterCapKg;
+    p.waterKg+=t.waterKg;
+    n.massKg=t.biomassKg+t.waterKg;
+    if(n.kind!=NodeKind::Root)
+        p.height=std::max(p.height,n.worldPos[1]-p.y+n.length);
+}
+
+void updateCrown(Plant& p){
+    // The second moment of the spread sets a one-sided reference footprint
+    // for optical depth. Use the rest pose so wind does not pump irradiance.
+    double spread=0;
+    for(const auto& l:p.leaves) if(l.alive && !l.abscised){
+        const auto& n=p.nodes[l.node];
+        V3d tip=qrot(qFromNode(n.worldQuat),{0,n.length,0});
+        double x=n.worldPos[0]-p.x+tip.x,z=n.worldPos[2]-p.z+tip.z;
+        spread+=l.area*(x*x+z*z);
+    }
+    p.crownArea=std::max(0.002,PI*spread/std::max(p.leafArea,1e-8));
+}
+
+void syncCells(Plant& p,size_t i,double dt){
+    const auto& t=p.tissues[i];
+    auto& n=p.nodes[i];
+    if(t.waterCapKg<=0) return;
+    const bool blade=n.kind==NodeKind::Leaf;
+    const Leaf* l=blade?&p.leaves[n.leafIndex]:nullptr;
+    const double saturation=sat(t.waterKg/t.waterCapKg);
+    const double pressure=5e5*n.turgor;
+    for(uint32_t j=0;j<n.cellCount;++j){
+        auto& c=p.cells[n.firstCell+j];
+        c.carbon=t.sugarKg*c.sugarShare;
+        c.water=saturation;
+        // A damaged cell can still retain sap in its wall and lumen.
+        if(!c.alive){
+            c.chlorophyll=c.turgorPa=c.health=0;
+            continue;
+        }
+        c.age+=dt;
+        c.turgorPa=pressure*(0.5+0.5*c.wall);
+        c.health=blade?l->health:n.health*(0.65+0.35*n.turgor)*(1-0.3*p.temperatureStress);
+        if(c.type==CellType::Palisade || c.type==CellType::Spongy)
+            c.chlorophyll=sat(l->chlorophyll*(c.type==CellType::Palisade?1.08:0.72));
+        else if(c.type==CellType::Petal || c.type==CellType::Fruit)
+            c.chlorophyll=l->chlorophyll;
+    }
+}
+
+// Remove the whole tissue exactly once, including hydraulic capacity.
+// The harvested object's edible water is a subset of this export.
+void shedLeaf(Plant& p,Leaf& l){
+    auto& n=p.nodes[l.node];
+    if(size_t(l.node)<p.tissues.size()){
+        auto& t=p.tissues[l.node];
+        if(t.waterCapKg>0){
+            p.exchange.shedWaterKg+=t.waterKg;
+            p.exchange.shedCarbonKg+=t.sugarKg+structuralC*t.biomassKg;
+            p.waterKg=std::max(0.,p.waterKg-t.waterKg);
+            p.waterCapKg=std::max(0.,p.waterCapKg-t.waterCapKg);
+            p.biomassKg=std::max(0.,p.biomassKg-t.biomassKg);
+            p.carbonKg=p.sugarKg=std::max(0.,p.sugarKg-t.sugarKg);
+            p.leafArea=std::max(0.,p.leafArea-l.area);
+            t={};
+            ++p.deadLeaves;
+        }
+    }
+    l.abscised=true;
+    l.alive=false;
+    l.health=l.light=l.carbon=l.stomata=0;
+    n.health=n.massKg=n.turgor=0;
+    for(uint32_t j=0;j<l.cellCount;++j){
+        auto& c=p.cells[l.firstCell+j];
+        c.alive=0;
+        c.chlorophyll=c.water=c.carbon=c.turgorPa=0;
+    }
 }
 
 } // namespace
@@ -646,6 +751,7 @@ double speciesDefaultHeight(Species s){
 
 bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envIn){
     p = Plant{};
+    if(place.species>Species::CoastalPine) return false;
     p.species = place.species; p.seed = place.seed;
     p.x = place.x; p.y = place.y; p.z = place.z; p.yaw = place.yaw;
     Rng rng(place.seed * 2654435761u + 97u);
@@ -654,32 +760,25 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
     ensureInitialCells(p, env);
     GrowthState gs;
     Species sp = p.species;
-    // Architecture growth driven by cell divisions. Each division event must be paid for from
-    // photosynthetic carbon accumulated in leaves/cells; number of events differs by species/age.
-    int days = (place.ageDays > 0.0) ? (int)std::max(1.0, place.ageDays) :
+    // Generate an age-specific initial condition. The initial tissue and
+    // soluble reserves are accounted for separately from all live fluxes.
+    int days = (place.ageDays > 0.0) ? (int)clampd(place.ageDays,1.0,1e7) :
                (sp == Species::DuneGrass ? 240 : (sp == Species::BeachShrub ? 340 : (sp == Species::CoconutPalm ? 1800 : 2200)));
     int steps = std::min(days, 600);
     double lightBaseline = clampd(env.sunIntensity * std::max(0.25, std::sin(env.sunElevationRad)) * (1.0 - 0.45 * env.cloudCover), 0.08, 1.2);
     double tempFactor = smooth(1.0, 8.0, env.airTempC) * (1.0 - 0.8 * smooth(35.0, 45.0, env.airTempC));
     if(sp == Species::CoconutPalm) tempFactor *= smooth(6.0, 15.0, env.airTempC);
     double growthPerDay = 0.34 * lightBaseline * tempFactor * (0.55 + 0.45 * env.soilMoisture) * env.humidity;
-    // seed cells begin division
-    for(int day = 0; day < steps; ++day){
+    bool mature=false;
+    for(int day = 0; day < steps && !mature; ++day){
         double gain = growthPerDay * (0.45 + 0.55 * env.soilMoisture) * 3.2;
-        // each division event adds cells; carbon cost tied to new tissue volume
+        size_t existing=p.cells.size();
         p.growthBudget += gain;
         int guard = 0;
         while(p.growthBudget >= 1.0 && guard++ < 8){
-            // find meristem cell and divide it
-            PlantCell* mer = nullptr;
-            for(auto& c : p.cells){
-                if(c.alive && c.type == CellType::Meristem && (c.divisions % 2 == 0 || mer == nullptr)){ mer = &c; break; }
-            }
-            if(mer){
-                mer->divisions++;
-                mer->volume *= 1.015; mer->targetVolume = std::max(mer->targetVolume, mer->volume);
-                p.meristemDivisions++;
-            }
+            // The embryonic meristem is transferred at germination.
+            ++p.cells[p.nodes[0].firstCell+p.nodes[0].cellCount-1].divisions;
+            ++p.meristemDivisions;
             p.growthBudget -= 1.0;
             size_t beforeNodes = p.nodes.size(), beforeLeaves = p.leaves.size();
             switch(sp){
@@ -709,33 +808,34 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
             }
             if(p.nodes.size() != beforeNodes || p.leaves.size() != beforeLeaves){
                 p.growthEvents++;
-                // scale new cells toward mature volume over subsequent days
             }
-            bool mature = false;
             switch(sp){
                 case Species::DuneGrass: mature = gs.stage >= 3; break;
                 case Species::BeachShrub: mature = gs.stage >= 5; break;
                 case Species::CoconutPalm: mature = gs.stage >= 4; break;
                 case Species::CoastalPine: mature = gs.stage >= 4; break;
             }
-            if(mature){ p.growthBudget = std::min(p.growthBudget, 0.5); break; }
-            (void)days;
-        }
-        // cells expand toward target volume (turgor-driven wall relaxation)
-        for(auto& c : p.cells){
-            if(!c.alive) continue;
-            c.age += 86400.0;
-            if(c.type == CellType::Xylem){
-                // secondary wall thickening and radial expansion, bounded by geometry
-                c.wall = std::min(0.98, c.wall + 0.0006);
-                c.volume = std::min(c.targetVolume * 1.25, c.volume * 1.003);
-            } else if(c.type == CellType::Palisade || c.type == CellType::Spongy){
-                c.volume = std::min(c.targetVolume * 1.2, c.volume * 1.004);
-            } else {
-                c.volume = std::min(c.targetVolume * 1.15, c.volume * 1.002);
+            if(mature){
+                p.growthBudget=std::min(p.growthBudget,0.5);
+                // Grass heads retain their original per-day stochastic count
+                // and order so older harvested-organ indices remain stable.
+                if(sp==Species::DuneGrass && countShape(p,LeafShape::SeedHead)<5) mature=false;
+                break;
             }
-            c.targetVolume = std::max(c.targetVolume, c.volume);
         }
+        for(size_t j=existing;j<p.cells.size();++j)
+            p.cells[j].age=(steps-day)*86400.;
+    }
+    // Apply bounded maturation once per cell. Advancing the target every
+    // day made xylem and stored fruit expand exponentially even after maturity.
+    for(auto& c:p.cells){
+        if(c.age==0) c.age=steps*86400.;
+        const double d=c.age/86400.;
+        if(c.type==CellType::Xylem){
+            c.wall=std::min(0.98,c.wall+0.0006*d);
+            c.volume*=1+0.25*sat(d/85.);
+        } else c.volume*=1+0.15*sat(d/75.);
+        c.targetVolume=c.volume;
     }
     // Transfer embryonic tissue to the first permanent shoot and root.
     // Each cell belongs to exactly one contiguous range after the seed
@@ -764,7 +864,15 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
         for(auto& c : p.cells) c.node-=2;
         p.nodes.erase(p.nodes.begin(), p.nodes.begin() + 2);
     }
-    // final leaf expansion to requested geometric area / thickness; initialize tissue water & chlorophyll
+    // Newly planted shoots without mature foliage start with a cotyledon.
+    if(p.leaves.empty()){
+        int shoot=0;
+        for(size_t i=0;i<p.nodes.size();++i)
+            if(p.nodes[i].kind==NodeKind::Stem || p.nodes[i].kind==NodeKind::Branch) shoot=int(i);
+        addLeaf(p,shoot,sp==Species::DuneGrass?LeafShape::GrassBlade:LeafShape::BroadLeaf,
+                0.033,0.015,0.0005,0.85,0.0,1.0,rng);
+    }
+    // Final expansion uses the actual blade area.
     for(size_t li = 0; li < p.leaves.size(); ++li){
         Leaf& lf = p.leaves[li];
         double vol = std::max(lf.area, 1e-5) * std::max(lf.thickness, 4e-4);
@@ -785,19 +893,13 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
         lf.turgor = 1.0; lf.health = 1.0;
     }
     p.ageS = (double)days * 86400.0;
-    p.meristemDivisions += 1;
     computeTransforms(p);
-    recomputeAggregates(p);
-    p.waterKg = p.waterCapKg * 0.86;
-    p.turgor = 1.0; p.waterStress = 0.0;
-    p.biomassGrowthKg = p.biomassKg;
-    // initial biomechanics / leaf directions
-    for(auto& n : p.nodes){
-        n.bendX = n.bendZ = n.bendVX = n.bendVZ = 0.0;
-        n.stress = 0.0; n.broken = false;
-    }
-    updateLeafColors(p, env);
-    computeTransforms(p);
+    p.tissues.resize(p.nodes.size());
+    for(size_t i=0;i<p.nodes.size();++i) buildTissue(p,i,env.airTempC);
+    updateCrown(p);
+    p.carbonKg=p.sugarKg;
+    p.biomassGrowthKg=p.biomassKg;
+    updateLeafColors(p,env);
     return !p.nodes.empty() && p.biomassKg > 0.0;
 }
 
@@ -805,9 +907,10 @@ void computeTransforms(Plant& p){
     // parent indices are always earlier than child indices
     for(size_t i = 0; i < p.nodes.size(); ++i){
         SkeletonNode& n = p.nodes[i];
-        Q bend = qmul(qaxis(1,0,0, n.bendX), qaxis(0,0,1, n.bendZ));
-        Q rest = qFromNode(n.restQuat);
-        Q local = qmul(bend, rest);
+        Q local{n.restQuat[0],n.restQuat[1],n.restQuat[2],n.restQuat[3]};
+        // Bending moments are resolved along branch axes, not parent axes.
+        if(n.bendX!=0 || n.bendZ!=0)
+            local=qmul(local,qmul(qaxis(1,0,0,n.bendX),qaxis(0,0,1,n.bendZ)));
         if(n.parent < 0){
             Q yq = qaxis(0,1,0,p.yaw);
             if(p.fallAngle>0) yq = qmul(qaxis(std::cos(p.fallYaw),0,-std::sin(p.fallYaw),p.fallAngle),yq);
@@ -819,7 +922,7 @@ void computeTransforms(Plant& p){
             qToNode(wq, n.worldQuat);
         } else {
             const SkeletonNode& par = p.nodes[(size_t)n.parent];
-            Q pq = qFromNode(par.worldQuat);
+            Q pq{par.worldQuat[0],par.worldQuat[1],par.worldQuat[2],par.worldQuat[3]};
             V3d ap{n.attach[0], n.attach[1], n.attach[2]};
             V3d wo = qrot(pq, ap);
             n.worldPos[0] = par.worldPos[0] + wo.x;
@@ -831,37 +934,22 @@ void computeTransforms(Plant& p){
     }
 }
 
-void updateLeafColors(Plant& p, const FoliageWeather& env){
-    double sunEl = clampd(env.sunElevationRad, -0.2, 1.5);
-    double rainWet = clampd(env.rainRate * 90.0, 0.0, 1.0);
-    double drying = (1.0 - env.humidity) * 0.55 + std::max(0.0, std::sin(sunEl)) * 0.30 + env.windSpeed * 0.025;
-    for(auto& lf : p.leaves){
-        if(lf.abscised){ lf.alive = false; continue; }
-        (void)rainWet; (void)drying;
-        lf.turgor = clampd(p.turgor * (0.85 + 0.15 * lf.health), 0.0, 1.0);
-        // senescence / salt necrosis degrade chlorophyll; healthy leaves synthesize it
-        bool repro = (lf.shape >= LeafShape::FlowerCluster);
-        double wantChl = (repro ? 0.14 : 0.80) * lf.health * (1.0 - 0.75 * lf.saltBurn) * (1.0 - 0.65 * lf.senescence);
-        double chlRate = (wantChl > lf.chlorophyll) ? 0.000035 : 0.00010;
-        lf.chlorophyll = clampd(lf.chlorophyll + (wantChl - lf.chlorophyll) * chlRate * (1.0 + 20.0 * std::max(0.0, env.rainRate)), 0.0, 1.0);
-        lf.droop = clampd((1.0 - lf.turgor) * 1.15 + 0.18 * lf.saltBurn + 0.20 * lf.senescence + 0.10 * env.windSpeed / 20.0, 0.0, 1.0);
-        // update leaf cells' optical/water state
-        for(uint32_t c = 0; c < lf.cellCount; ++c){
-            uint32_t ci = lf.firstCell + c;
-            if(ci >= p.cells.size()) break;
-            PlantCell& cell = p.cells[ci];
-            cell.water = clampd(lf.turgor * 0.92 + lf.wetness * 0.06, 0.0, 1.0);
-            cell.turgorPa = 5.0e5 * cell.water * (0.50 + 0.50 * cell.wall);
-            cell.health = lf.health;
-            if(cell.type == CellType::Palisade || cell.type == CellType::Spongy){
-                cell.chlorophyll = clampd(lf.chlorophyll * (cell.type == CellType::Palisade ? 1.08 : 0.72), 0.0, 1.0);
-            } else if(cell.type == CellType::Petal || cell.type == CellType::Fruit){
-                cell.chlorophyll = clampd(lf.chlorophyll, 0.0, 1.0);
-            }
-            cell.carbon = lf.carbon / std::max(1u, lf.cellCount);
-            cell.alive = lf.alive ? 1 : 0;
-        }
+static void leafColors(Leaf& l,const FoliageWeather& env,double dt){
+    const bool reproductive=l.shape>=LeafShape::FlowerCluster;
+    double target=(reproductive?0.14:0.8)*l.health*(1-0.75*l.saltBurn)*(1-0.65*l.senescence);
+    double rate=(target>l.chlorophyll?0.000035:0.00010)*(1+20*std::max(0.,env.rainRate));
+    // Chlorophyll kinetics use seconds, independent of canopy update stride.
+    double change=std::min(1.,dt*rate);
+    l.chlorophyll=sat(l.chlorophyll+(target-l.chlorophyll)*change);
+    l.droop=sat((1-l.turgor)*1.15+0.18*l.saltBurn+0.20*l.senescence+0.005*env.windSpeed);
+}
+
+void updateLeafColors(Plant& p,const FoliageWeather& env){
+    for(auto& l:p.leaves) if(l.alive && !l.abscised){
+        if(size_t(l.node)<p.tissues.size()) l.carbon=p.tissues[l.node].sugarKg;
+        leafColors(l,env,0);
     }
+    for(size_t i=0;i<p.tissues.size();++i) syncCells(p,i,0);
 }
 
 static double canopyWind(const Plant& p, const FoliageWeather& env){
@@ -870,398 +958,556 @@ static double canopyWind(const Plant& p, const FoliageWeather& env){
     return env.windSpeed * gust;
 }
 
-void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScale, const FoliageLocalEnv* local){
-    if(p.dead || dt <= 0.0 || p.nodes.empty() || p.leaves.empty()) return;
-    dt = clampd(dt, 0.0, 3600.0);
-    if(dt <= 0.0) return;
-    p.ageS += dt;
-    Species sp = p.species;
+namespace {
 
-    // ---- local soil moisture & salt spray exposure from weather/tide
-    double rainBoost = clampd(env.rainRate * 120.0, 0.0, 0.9);
-    double tideWet = clampd((env.seaLevel + 0.15 - p.y) * 1.5, 0.0, 0.35);
-    double targetSoil = clampd(env.soilMoisture * 0.85 + rainBoost * 0.35 + tideWet, 0.02, 1.0);
-    if(local && local->soilMoisture >= 0.0){
-        targetSoil = clampd(0.35 * targetSoil + 0.65 * (local->soilMoisture * 0.85 + rainBoost * 0.15), 0.02, 1.0);
+// Scalar backward-Euler storage equation on a tree. Eliminate a child's
+// unknown into its parent, then recover it during a forward walk. Each edge
+// appears with opposite signs in its two compartments. The matrix is an
+// M-matrix for nonnegative conductances, including arbitrarily stiff links.
+struct Equation {
+    double diagonal=0, source=0, link=0;
+
+    void eliminate(Equation& parent,double conductanceDt){
+        const double inv=1/(diagonal+conductanceDt);
+        link=conductanceDt*inv;
+        parent.diagonal+=diagonal*link;
+        parent.source+=source*link;
+        source*=inv;
     }
-    p.soilMoistureLocal += (targetSoil - p.soilMoistureLocal) * clampd(dt / 240.0, 0.0, 1.0);
-    p.soilMoistureLocal = clampd(p.soilMoistureLocal, 0.02, 1.0);
+    void solve(double parent){ source+=link*parent; }
+};
 
-    // species tolerances (salt/thermal/wind) grounded in coastal ecology
-    double saltTol = (sp == Species::DuneGrass) ? 0.90 : (sp == Species::BeachShrub ? 0.75 :
-                     (sp == Species::CoconutPalm ? 0.62 : 0.55));
-    double sprayHeight = clampd(1.0 - (p.y - (env.seaLevel + 0.25)) / 6.0, 0.12, 1.0);
-    double localSaltMul = local ? clampd(local->saltMul, 0.0, 3.0) : 1.0;
-    double saltDep = env.saltSpray * sprayHeight * localSaltMul * (0.35 + 0.65 * clampd(env.windSpeed / 12.0, 0.0, 1.5));
-    // sand burial / erosion stress from solver bed change (shoreTex.g tile readback)
-    double burial = local ? local->burialDelta : 0.0;
-    p.burialDepth = burial;
-    double burialTol = (sp == Species::DuneGrass) ? 0.38 : ((sp == Species::BeachShrub) ? 0.24 :
-                       ((sp == Species::CoconutPalm) ? 0.08 : 0.05));
-    double burialStress = smooth(burialTol * 0.45, burialTol * 1.7, std::max(0.0, burial))
-                        + 0.7 * smooth(0.12, 0.55, std::max(0.0, -burial));
-    double rainWash = clampd(env.rainRate * 160.0, 0.0, 2.5);
-    p.saltLoad = clampd(p.saltLoad + saltDep * dt * 0.00022 - rainWash * dt * 0.00030, 0.0, 2.0);
-    double saltBurnRate = saltDep * dt * (1.0 - saltTol) * 0.00075 - rainWash * dt * 0.0005;
-    p.saltBurn = clampd(p.saltBurn + saltBurnRate, 0.0, 1.0);
-    {
-        double hsum = 0.0; int hcnt = 0;
-        for(const auto& lf : p.leaves) if(lf.alive && !lf.abscised){ hsum += lf.health; hcnt++; }
-        p.health = hcnt > 0 ? hsum / (double)hcnt : 0.0;
+struct BranchWork {
+    Equation sap,sugar;
+    double transpiration=0;
+    double respiration=0;
+    double thermalJ=0, heatCapacity=0;
+    double layer=0;
+    V3d lever{}, weightLever{};
+    double mass=0;
+};
+
+struct Canopy {
+    static constexpr int layers=14;
+    double cover[layers]{};
+    void build(const Plant& p,std::vector<BranchWork>& work){
+        const double heightScale=(layers-1.001)/std::max(p.height,0.01);
+        for(auto& l:p.leaves) if(l.alive && !l.abscised){
+            const auto& n=p.nodes[l.node];
+            double up=1-2*(n.worldQuat[0]*n.worldQuat[0]+n.worldQuat[2]*n.worldQuat[2]);
+            double h=(n.worldPos[1]-p.y+0.5*n.length*up)*heightScale;
+            double z=work[l.node].layer=clampd(h,0,layers-1.001);
+            int k=int(z);
+            cover[k]+=l.area*(1-(z-k));
+            cover[k+1]+=l.area*(z-k);
+        }
+        double above=0;
+        const double extinction=0.54/std::max(0.002,p.crownArea);
+        for(int k=layers-1;k>=0;--k){
+            double area=cover[k];
+            cover[k]=std::exp(-extinction*(above+0.5*area));
+            above+=area;
+        }
     }
-    for(auto& lf : p.leaves){
-        if(lf.abscised) continue;
-        lf.saltLoad = clampd(lf.saltLoad + saltDep * dt * 0.00018 - rainWash * dt * 0.00028, 0.0, 2.0);
-        lf.saltBurn = clampd(p.saltBurn * (0.75 + 0.5 * lf.saltLoad), 0.0, 1.0);
+    double light(double z) const {
+        int k=int(z);
+        return cover[k]+(z-k)*(cover[k+1]-cover[k]);
     }
+};
 
-    // ---- thermal stress
-    double T = env.airTempC;
-    double tOpt = (sp == Species::CoconutPalm) ? 27.0 : ((sp == Species::CoastalPine) ? 20.0 : 23.0);
-    double tMin = (sp == Species::CoconutPalm) ? 12.0 : ((sp == Species::CoastalPine) ? -8.0 : -3.0);
-    double tMax = (sp == Species::CoconutPalm) ? 38.0 : ((sp == Species::CoastalPine) ? 40.0 : 42.0);
-    double cold = smooth(tMin, tMin + 7.0, T);         // 0 below tMin .. 1 warm enough
-    double heat = 1.0 - smooth(tMax - 5.0, tMax + 5.0, T);
-    double tempStress = clampd(1.0 - cold * heat, 0.0, 1.0);
-    p.temperatureStress = tempStress;
-    double tempGrowth = std::exp(-std::pow((T - tOpt) / 12.0, 2.0)) * cold * heat;
+// Pressure differences between living tissues move water. Soluble reserves
+// move along phloem concentration gradients between the very same nodes.
+// A zero-storage collar joins the otherwise separate root and shoot axes.
+void transport(Plant& p,double dt,std::vector<BranchWork>& work){
+    BranchWork collar;
+    for(size_t i=p.nodes.size();i-->0;){
+        auto& t=p.tissues[i];
+        if(t.waterCapKg<=0) continue;
+        const auto& n=p.nodes[i];
+        auto& a=work[i];
+        auto& b=n.parent>=0?work[n.parent]:collar;
+        double conductance=n.broken?0.0:n.health;
+        a.sap.eliminate(b.sap,dt*t.xylem*conductance);
+        a.sugar.eliminate(b.sugar,dt*t.phloem*conductance);
+    }
+    if(collar.sap.diagonal>0) collar.sap.source/=collar.sap.diagonal;
+    if(collar.sugar.diagonal>0) collar.sugar.source/=collar.sugar.diagonal;
+    p.waterKg=0;
+    p.sugarKg=0;
+    for(size_t i=0;i<p.nodes.size();++i){
+        auto& t=p.tissues[i];
+        if(t.waterCapKg<=0) continue;
+        auto& n=p.nodes[i];
+        auto& a=work[i];
+        const auto& b=n.parent>=0?work[n.parent]:collar;
+        a.sap.solve(b.sap.source);
+        a.sugar.solve(b.sugar.source);
+        t.waterKg=a.sap.source*t.waterCapKg;
+        t.sugarKg=a.sugar.source*t.biomassKg;
+        const double spent=std::min(t.sugarKg,a.respiration);
+        t.sugarKg-=spent;
+        p.exchange.respiredCarbonKg+=spent;
+        a.respiration-=spent;
+        n.massKg=t.waterKg+t.biomassKg;
+        p.waterKg+=t.waterKg;
+        p.sugarKg+=t.sugarKg;
+    }
+    p.carbonKg=p.sugarKg;
+}
 
-    // ---- light interception: sun direction from elevation/azimuth; cloud attenuation
-    double sunEl = clampd(env.sunElevationRad, -0.05, 1.45);
-    double sunAz = env.sunAzimuthRad;
-    V3d sunDir{std::sin(sunAz) * std::cos(sunEl), std::max(0.02, std::sin(sunEl)), std::cos(sunAz) * std::cos(sunEl)};
-    sunDir = norm(sunDir);
-    double sunUp = clampd(sunDir.y, 0.0, 1.0);
-    double cloudAtten = 1.0 - 0.55 * clampd(env.cloudCover, 0.0, 1.0);
-    double sunPower = std::max(0.0, env.sunIntensity) * (0.15 + sunUp) * cloudAtten;
-    double* _ = nullptr; (void)_;
+struct LeafClimate {
+    double temp,humidity,airDeficit,slope,convective,thermalLoss,darkResp;
+    explicit LeafClimate(const FoliageWeather& e){
+        temp=clampd(e.airTempC,-80,80);
+        humidity=sat(e.humidity);
+        double q=237.3+temp;
+        double esat=0.6108*std::exp(17.27*temp/q); // kPa
+        airDeficit=esat*(1-humidity);
+        slope=esat*(17.27*237.3)/(q*q);
+        // Net longwave loss to the sky and linearized two-sided emission.
+        thermalLoss=58*(1-0.75*humidity)*(1-0.8*sat(e.cloudCover));
+        double k=temp+273.15;
+        convective=5+8*0.97*5.670374419e-8*k*k*k;
+        darkResp=std::exp(0.069314718*(temp-20));
+    }
+};
 
-    // shading: sort leaves roughly by height via normalized height factor
-    double hmax = std::max(p.height, 0.2);
-    double meanChl = 0.0, meanSen = 0.0, meanWet = 0.0, meanSalt = 0.0; int aliveLeaves = 0;
-    double totalLeafAreaAlive = 0.0;
-    for(const auto& lf : p.leaves) if(lf.alive && !lf.abscised){ totalLeafAreaAlive += lf.area; }
+// A thermal storage term, sensible heat and latent loss share one linearized
+// leaf energy balance. The actual vapour flux is limited by the hydraulic
+// solve. Its latent energy is subtracted only after that solve.
+void demand(Plant& p,Leaf& l,BranchWork& a,const LeafClimate& air,
+            double dt,double wind,double rain,double opt){
+    const auto& t=p.tissues[l.node];
+    const double area=l.area;
+    // Only living palisade and spongy cells can capture carbon. Removing
+    // mesophyll changes uptake even if the organ is still attached.
+    double volume=0, pigments=0;
+    if(l.shape<LeafShape::FlowerCluster) for(uint32_t i=0;i<l.cellCount;++i){
+        const auto& c=p.cells[l.firstCell+i];
+        if(c.type!=CellType::Palisade && c.type!=CellType::Spongy) continue;
+        volume+=c.volume;
+        if(c.alive) pigments+=c.chlorophyll*c.volume;
+    }
+    const double chlorophyll=volume>0?pigments/volume:0;
+    double light=l.light/(l.light+0.19);
+    double open=chlorophyll>0?light*l.turgor*l.health*(1-l.saltBurn)/(1+0.34*air.airDeficit):0;
+    l.stomata=sat(open);
+    double convection=5.9*std::sqrt((0.08+wind)/std::max(0.018,l.width));
+    double conductance=(1.5e-6+5.2e-5*l.stomata)*(1-0.82*std::max(l.wetness,rain));
+    double boundary=5.5e-6*(convection+4);
+    double g=conductance*boundary/(conductance+boundary);
+    double heat=4180*t.waterKg+1380*t.biomassKg;
+    double areaDt=area*dt;
+    double radiation=930*(0.42+0.19*chlorophyll)*l.light-air.thermalLoss;
+    a.thermalJ=heat*(l.temperatureC-air.temp)+areaDt*radiation;
+    a.heatCapacity=heat+(air.convective+convection)*areaDt;
+    double delta=(a.thermalJ-areaDt*latentHeat*g*air.airDeficit)/
+                 (a.heatCapacity+areaDt*latentHeat*g*air.slope);
+    a.transpiration=areaDt*g*std::max(0.,air.airDeficit+air.slope*delta);
+    a.sap.diagonal+=a.transpiration;
+    // Photosynthesis is paid into the illuminated mesophyll compartment.
+    // At saturation, 30 micromoles of fixed carbon / m² / s.
+    const double theta=(air.temp+delta-opt)/13.;
+    double fixed=areaDt*(3.6e-7*open*chlorophyll*(1-l.senescence))/
+                 (1+theta*theta*(1+0.5*theta*theta));
+    a.sugar.source+=fixed;
+    p.exchange.fixedCarbonKg+=fixed;
+    a.respiration+=areaDt*1.25e-8*air.darkResp;
+}
 
-    // VPD [kPa] from temperature & humidity (Magnus)
-    double esat = 0.6108 * std::exp(17.27 * T / (T + 237.3));
-    double vpd = std::max(0.0, esat * (1.0 - clampd(env.humidity, 0.0, 1.0)));
+// A growing tip pays for dry matter and growth respiration from its local
+// reserve. Scaling the developmental clock never scales available mass.
+void grow(Plant& p,double potential,double tempC){
+    if(!(potential>0) || p.turgor<0.4 || p.health<0.25) return;
+    p.growthBudget=std::min(2.,p.growthBudget+potential/std::max(1e-8,p.leafArea*0.0012));
+    if(p.growthBudget<1) return;
+    int candidate=-1;
+    double best=0;
+    for(size_t i=0;i<p.nodes.size();++i){
+        const auto& n=p.nodes[i];
+        if(n.broken || n.turgor<0.4 || n.kind==NodeKind::Leaf || n.kind==NodeKind::Root) continue;
+        auto& t=p.tissues[i];
+        double supply=std::min(t.sugarKg,t.waterKg*0.25);
+        if(supply>best){ candidate=int(i); best=supply; }
+    }
+    if(candidate<0) return;
+    const auto& n=p.nodes[candidate];
+    auto& mer=p.cells[n.firstCell+n.cellCount-1];
+    if(!mer.alive || mer.type!=CellType::Meristem) return;
+    auto& source=p.tissues[candidate];
+    // Secondary tissue expansion increases capacity but creates no water.
+    double dv=std::max(0.,std::min(mer.volume*0.004,1.5*mer.targetVolume-mer.volume));
+    double mass=dv*160;
+    const double yield=0.8;
+    if(source.sugarKg<mass*structuralC/yield) return;
+    double cap=dv*660*source.head;
+    mer.volume+=dv;
+    mer.waterCapKg+=cap;
+    source.waterCapKg+=cap;
+    source.biomassKg+=mass;
+    p.waterCapKg+=cap;
+    p.biomassKg+=mass;
+    size_t meristem=n.firstCell+n.cellCount-1;
+    p.growthBudget-=1;
+    // A sparse crown can invest in an additional blade. Organ indices are
+    // append-only so already detached fruit and saved harvests stay valid.
+    constexpr int targets[]={52,160,16,90};
+    int target=targets[int(p.species)];
+    if(int(p.leaves.size())-int(p.deadLeaves)<target && int(p.leaves.size())<2*target){
+        bool grass=p.species==Species::DuneGrass;
+        double width=grass?0.042:(p.species==Species::CoconutPalm?0.32:0.72);
+        double thickness=grass?0.0007:0.0014;
+        double aspect=(grass?0.62:0.68)*width;
+        double supply=std::max(0.,best-mass*structuralC/yield);
+        double area=std::min(aspect*(grass?0.7:0.04),0.4*supply/(160*thickness));
+        if(area>1e-5){
+            double length=std::sqrt(area/aspect);
+            LeafShape shape=LeafShape(int(p.species));
+            Rng rng(p.seed^p.meristemDivisions*0x9e3779b9u);
+            size_t index=p.nodes.size();
+            addLeaf(p,candidate,shape,length,length*width,thickness,rng.range(0.35,1.25),
+                    p.leaves.size()*2.39996323,rng.range(0.55,1.0),rng,area);
+            computeTransforms(p);
+            p.tissues.emplace_back();
+            buildTissue(p,index,tempC);
+            auto& donor=p.tissues[candidate]; // vectors can reallocate
+            const auto& bud=p.tissues[index];
+            donor.waterKg-=bud.waterKg;
+            donor.sugarKg-=bud.sugarKg;
+            p.waterKg-=bud.waterKg;
+            p.sugarKg-=bud.sugarKg;
+            mass+=bud.biomassKg;
+            ++p.growthEvents;
+            updateCrown(p);
+        }
+    }
+    if(mass<=0) return;
+    ++p.cells[meristem].divisions;
+    ++p.meristemDivisions;
+    double cost=mass*structuralC/yield;
+    p.tissues[candidate].sugarKg-=cost;
+    p.sugarKg-=cost;
+    p.carbonKg=p.sugarKg;
+    p.biomassGrowthKg+=mass;
+    p.exchange.growthCarbonKg+=mass*structuralC;
+    p.exchange.respiredCarbonKg+=cost*(1-yield);
+}
 
-    // ---- root water uptake and transpiration (cell/tissue budget)
-    recomputeAggregates(p);
-    double soilAvail = smooth(0.08, 0.46, p.soilMoistureLocal);
-    double salinityBlock = 1.0 - 0.55 * clampd(p.saltLoad, 0.0, 1.0);
-    // Transpiration demand (leaf area, VPD, sunlight, wind); rain suppresses it.
-    double windFac = 0.65 + 0.35 * clampd(env.windSpeed / 6.0, 0.0, 2.0);
-    double wantTransp = totalLeafAreaAlive * (2.0e-5 * vpd + 3.0e-7) * (0.35 + 0.65 * p.turgor)
-                      * (0.30 + 0.70 * sunPower) * windFac * (1.0 - 0.75 * clampd(env.rainRate * 120.0, 0.0, 0.8));
-    double cap = std::max(1e-5, p.waterCapKg);
-    double rootUptakeCap = p.rootArea * 2.4e-4 * soilAvail * salinityBlock;
-    // Roots replace transpiration loss and refill storage deficit only up to soil supply.
-    double uptakeDemand = wantTransp * dt + std::max(0.0, cap - p.waterKg) * (0.35 * sat(dt / 120.0));
-    double wantUptake = std::min(rootUptakeCap * dt, uptakeDemand);
-    double newW = clampd(p.waterKg + wantUptake - wantTransp * dt, 0.02 * cap, cap);
-    double actualUptake = clampd(newW - p.waterKg + wantTransp * dt, 0.0, wantUptake + 1e-12);
-    double actualTransp = clampd(actualUptake + p.waterKg - newW, 0.0, wantTransp * dt + 1e-12);
-    p.waterKg = newW;
-    p.transpiredKg += actualTransp;
-    p.waterUptakeKg += actualUptake;
-    double waterFrac = clampd(p.waterKg / cap, 0.0, 1.0);
-    // leaf water potential integrates plant storage and soil water potential (drought avoids
-    // unrealistic turgor from a full internal tank when the root zone is dry)
-    double soilTurg = 0.12 + 0.88 * smooth(0.10, 0.44, p.soilMoistureLocal);
-    double turgTarget = smooth(0.25, 0.68, waterFrac) * soilTurg * (1.0 - 0.35 * clampd(p.saltLoad, 0.0, 1.0));
-    double tauT = dt / (90.0 + dt);
-    p.turgor += (turgTarget - p.turgor) * tauT;
-    p.turgor = clampd(p.turgor, 0.0, 1.0);
-    p.waterStress = 1.0 - p.turgor;
-
-    // ---- photosynthesis, respiration and leaf cell updates
-    double tempResp = std::exp(-std::pow((T - tOpt) / 14.0, 2.0)) * (0.15 + 0.85 * cold * heat);
-    double netCarbon = 0.0;
-    double leafAreaSeen = std::max(totalLeafAreaAlive, 1e-4);
-    double areaAbove = 0.0;
-    // iterate leaves sorted by approximate height (top leaves first) for shading
-    std::vector<size_t> order(p.leaves.size());
-    for(size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b){
-        double ha = p.nodes[p.leaves[a].node].worldPos[1];
-        double hb = p.nodes[p.leaves[b].node].worldPos[1];
-        return ha > hb;
-    });
-    for(size_t oi = 0; oi < order.size(); ++oi){
-        Leaf& lf = p.leaves[order[oi]];
-        if(lf.abscised || !lf.alive){ lf.light = 0.0; continue; }
-        double shade = std::exp(-0.28 * areaAbove);
-        areaAbove += lf.area;
-        const SkeletonNode& n = p.nodes[(size_t)lf.node];
-        Q wq = qFromNode(n.worldQuat);
-        V3d ln = qrot(wq, V3d{0.0, 0.0, 1.0}); // leaf blade normal (+Z local)
-        double ndl = std::abs(dot(ln, sunDir)); // two-sided leaf
-        double light = sunPower * (0.30 + 0.70 * ndl) * shade;
-        lf.light = light;
-        double stomata = clampd(0.25 + 0.75 * lf.turgor, 0.0, 1.0) * (0.30 + 0.70 * (1.0 - 0.35 * env.humidity));
-        double photo = light * lf.area * 5.5e-6 * lf.chlorophyll * (0.35 + 0.65 * lf.health) * tempResp
-                     * stomata * (1.0 - 0.80 * lf.saltBurn) * (1.0 - 0.60 * lf.senescence);
-        double resp = lf.area * 5.0e-7 * (0.5 + 0.5 * std::exp(0.06 * (T - 20.0))) * (0.25 + 0.75 * tempResp);
-        double net = photo - resp;
-        lf.carbon = std::max(-0.2, lf.carbon + net * dt * 30.0); // sugar pool normalized per area
-        netCarbon += net;
-        // cell-level carbon/chlorophyll/health
-        double cellPhoto = 0.0;
-        for(uint32_t c = 0; c < lf.cellCount; ++c){
-            uint32_t ci = lf.firstCell + c;
-            if(ci >= p.cells.size()) break;
-            PlantCell& cell = p.cells[ci];
-            if(!cell.alive) continue;
-            if(cell.type == CellType::Palisade || cell.type == CellType::Spongy){
-                double pc = photo * (cell.volume / std::max(1e-12, lf.area * lf.thickness)) * dt * 2.0;
-                cellPhoto += pc;
-                cell.carbon = std::max(0.0, cell.carbon + pc);
-                cell.chlorophyll = lf.chlorophyll;
-                // light inhibition in full sun + drought
-                if(light > 0.9 && lf.turgor < 0.45) lf.damage += dt * 0.00012;
+// First moments of projected area include each lever arm exactly once.
+// A short twig does not inherit the full crown height as a bending lever.
+void windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchWork>& work,
+                double sunPower,V3d sun){
+    V3d wind{std::sin(env.windDirRad),0,std::cos(env.windDirRad)};
+    const double speed=canopyWind(p,env);
+    const double turn=std::min(0.06,0.00045*dt);
+    for(auto& n:p.nodes) n.effectiveDrag=0;
+    for(size_t i=p.nodes.size();i-->0;){
+        auto& n=p.nodes[i];
+        const Q q{n.worldQuat[0],n.worldQuat[1],n.worldQuat[2],n.worldQuat[3]};
+        V3d axis=qrot(q,{0,1,0});
+        double area=0;
+        if(n.kind==NodeKind::Leaf){
+            Leaf& l=p.leaves[n.leafIndex];
+            if(!l.alive || l.abscised) continue;
+            V3d normal=qrot(q,{0,0,1});
+            bool blade=l.shape<LeafShape::FlowerCluster;
+            double facing=std::abs(dot(normal,wind));
+            area=l.area*(blade?0.14+0.64*facing:0.68);
+            if(blade && sunPower>0){
+                // Rotate around the blade axis toward the illuminated face.
+                // Work in the leaf's own frame, with gravity providing wilt.
+                V3d localSun=qrot(qconj(q),sun+V3d{0,0.25,0});
+                V3d gravity=qrot(qconj(q),{0,-1,0});
+                V3d roll=cross({0,1,0},gravity)*(0.35*l.droop);
+                roll.y=localSun.x*(0.35+0.65*l.turgor);
+                Q rest{n.restQuat[0],n.restQuat[1],n.restQuat[2],n.restQuat[3]};
+                qToNode(qmul(rest,{0.5*turn*roll.x,0.5*turn*roll.y,0.5*turn*roll.z,1}),n.restQuat);
             }
-            cell.water = clampd(lf.turgor * 0.95 + lf.wetness * 0.04, 0.0, 1.0);
-            cell.turgorPa = 5.0e5 * cell.water * (0.5 + 0.5 * cell.wall);
-            cell.age += dt;
-            cell.health = lf.health;
+        } else if(n.kind!=NodeKind::Root){
+            double side=dot(axis,wind);
+            area=(n.radiusBase+n.radiusTip)*n.length*std::sqrt(sat(1-side*side));
         }
-        (void)cellPhoto;
-
-        // senescence / damage processes
-        double stress = 0.0;
-        stress += p.waterStress * 0.55;
-        stress += lf.saltBurn * 0.25;
-        stress += tempStress * (sp == Species::CoconutPalm ? 1.3 : 0.8) * 0.5;
-        stress += burialStress * 0.55;
-        if(lf.light < 0.06 && sunPower > 0.15) stress += 0.22; // deep shade starvation
-        if(p.dead) stress = 1.0;
-        double senRate = 0.000020 * stress + (net < 0.0 ? 0.000060 * (-net / std::max(1e-12, resp)) : 0.0);
-        double senRecover = (net > 0.0 && stress < 0.22) ? 0.000008 : 0.0;
-        lf.senescence = clampd(lf.senescence + (senRate - senRecover) * dt, 0.0, 1.0);
-        lf.damage = clampd(lf.damage + (tempStress * 0.000035 + (env.airTempC < 0.0 && sp == Species::CoconutPalm ? 0.00020 : 0.0)) * dt, 0.0, 1.0);
-        lf.health = clampd(1.0 - 0.62 * lf.senescence - 0.38 * lf.saltBurn - 0.50 * lf.damage, 0.0, 1.0);
-        lf.turgor = clampd(p.turgor * (0.85 + 0.15 * lf.health), 0.0, 1.0);
-        if(lf.health < 0.08){
-            // abscission: leaf cells die; geometry disappears through node scale 0 in snapshot
-            lf.abscised = true; lf.alive = false;
-            for(uint32_t c = 0; c < lf.cellCount; ++c){
-                if(lf.firstCell + c < p.cells.size()){ p.cells[lf.firstCell + c].alive = 0; p.cells[lf.firstCell + c].chlorophyll = 0.0; }
+        n.effectiveDrag+=area;
+        auto& row=work[i];
+        row.lever=row.lever+axis*(0.5*n.length*area);
+        row.mass+=n.massKg;
+        row.weightLever=row.weightLever+axis*(0.5*n.length*n.massKg);
+        if(n.parent>=0){
+            auto& parent=p.nodes[n.parent];
+            V3d delta{n.worldPos[0]-parent.worldPos[0],n.worldPos[1]-parent.worldPos[1],
+                      n.worldPos[2]-parent.worldPos[2]};
+            parent.effectiveDrag+=n.effectiveDrag;
+            auto& pivot=work[n.parent];
+            pivot.lever=pivot.lever+row.lever+delta*n.effectiveDrag;
+            pivot.mass+=row.mass;
+            pivot.weightLever=pivot.weightLever+row.weightLever+delta*row.mass;
+        }
+    }
+    double stress=0;
+    int count=0;
+    for(size_t i=0;i<p.nodes.size();++i){
+        auto& n=p.nodes[i];
+        if(n.kind==NodeKind::Leaf || n.kind==NodeKind::Root) continue;
+        double elevation=n.worldPos[1]-p.y+0.5*n.length;
+        double ws=speed*std::pow(clampd(elevation/10,0.08,1.6),0.14);
+        V3d moment=cross(work[i].lever,wind)*(0.5*1.225*1.12*ws*std::abs(ws));
+        // The grown pose supports its own weight. Fractured joints lose
+        // that support and sag under the mass of all downstream organs.
+        if(n.broken) moment=moment+cross(work[i].weightLever,{0,-9.81,0});
+        if(env.playerRadius>0.01 && env.playerPush>0){
+            V3d d{n.worldPos[0]-env.playerX,0,n.worldPos[2]-env.playerZ};
+            const double r=env.playerRadius+0.4;
+            double d2=dot(d,d);
+            if(d2>1e-6 && d2<r*r){
+                double range=std::sqrt(d2);
+                moment=moment+cross(work[i].lever,d)*(55*env.playerPush*(1-range/r)/range);
             }
-            p.deadLeaves++;
         }
-        lf.wetness = clampd(lf.wetness + (clampd(env.rainRate * 90.0, 0.0, 1.0) - lf.wetness) * clampd(dt / 20.0, 0.0, 0.5)
-                            - dt * (0.00025 + 0.00040 * (1.0 - env.humidity) + 0.00010 * env.windSpeed) * (0.5 + 0.5 * sunPower), 0.0, 1.0);
-        meanChl += lf.chlorophyll * lf.area; meanSen += lf.senescence * lf.area;
-        meanWet += lf.wetness * lf.area; meanSalt += lf.saltBurn * lf.area;
-        aliveLeaves++;
-    }
-
-    {
-        double hsum = 0.0; int hcnt = 0;
-        for(const auto& lf : p.leaves) if(lf.alive && !lf.abscised){ hsum += lf.health; hcnt++; }
-        p.health = hcnt > 0 ? hsum / (double)hcnt : 0.0;
-    }
-    // ---- plant carbon budget and meristem growth
-    double plantResp = p.biomassKg * 1.2e-7 * std::exp(0.05 * (T - 20.0)) * std::max(0.15, cold);
-    double netPlant = netCarbon - plantResp;
-    p.carbonFixedKg += std::max(0.0, netCarbon) * dt;
-    p.respiredKg += std::max(0.0, plantResp) * dt;
-    if(netPlant >= 0.0){
-        p.sugarKg += netPlant * dt;
-        p.carbonKg = p.sugarKg;
-    } else {
-        double use = -netPlant * dt;
-        double take = std::min(p.sugarKg + p.carbonKg, use);
-        p.sugarKg = std::max(0.0, p.sugarKg - take);
-        p.carbonKg = p.sugarKg;
-        if(take < use - 1e-12){
-            // starvation: mobilize leaf carbon -> senescence
-            double starve = (use - take) / std::max(1e-9, plantResp * dt + 1e-9);
-            for(auto& lf : p.leaves) if(lf.alive && !lf.abscised) lf.senescence = clampd(lf.senescence + 0.00004 * starve * dt, 0.0, 1.0);
+        Q axis=qFromNode(n.restQuat);
+        if(n.parent>=0) axis=qmul(qFromNode(p.nodes[n.parent].worldQuat),axis);
+        else axis=qmul(qaxis(0,1,0,p.yaw),axis);
+        V3d torque=qrot(qconj(axis),moment);
+        double areaMoment=dot(work[i].lever,work[i].lever)/std::max(1e-9,n.effectiveDrag);
+        double inertia=std::max(1e-8,n.massKg*n.length*n.length/3+0.32*areaMoment);
+        double spring=std::max(1e-6,n.stiffness*(n.broken?0.015:0.25+0.75*n.health)*
+                              (0.55+0.45*n.turgor));
+        double damping=2*n.damping*std::sqrt(spring*inertia)+1.225*std::abs(ws)*areaMoment;
+        // Backward Euler for a damped rotational spring, with an extra
+        // substep for longer coalesced intervals.
+        int steps=dt>0.05?2:1;
+        double ds=dt/steps;
+        double inv=1/(inertia+ds*damping+ds*ds*spring);
+        for(int sub=0;sub<steps;++sub){
+            n.bendVX=(inertia*n.bendVX+ds*(torque.x-spring*n.bendX))*inv;
+            n.bendVZ=(inertia*n.bendVZ+ds*(torque.z-spring*n.bendZ))*inv;
+            n.bendX=clampd(n.bendX+ds*n.bendVX,-1.35,1.35);
+            n.bendZ=clampd(n.bendZ+ds*n.bendVZ,-1.35,1.35);
         }
-    }
-    // Growth: meristem cells divide when sugar exceeds tissue construction cost.
-    // Live growth is slow; growScale allows sandbox acceleration. Topology changes bump structureVersion.
-    double growthSugar = (netPlant > 0.0 ? netPlant * dt : 0.0) * 6.0 * growthScale * (0.25 + 0.75 * p.turgor) * tempGrowth;
-    // guard against tiny leak loops; carbon consumed per growth step matched to cell division
-    p.growthBudget += growthSugar / std::max(1e-6, p.biomassKg * 0.0025);
-    if(p.growthBudget >= 1.0){
-        // divide a meristem cell; place a small amount of new leaf/root tissue using species rule
-        uint32_t merIdx = 0xFFFFFFFFu;
-        for(uint32_t ci = 0; ci < p.cells.size(); ++ci){
-            if(p.cells[ci].alive && p.cells[ci].type == CellType::Meristem){ merIdx = ci; break; }
-        }
-        if(merIdx != 0xFFFFFFFFu){
-            int nEv = std::min(3, (int)p.growthBudget);
-            p.growthBudget -= (double)nEv;
-            for(int e = 0; e < nEv; ++e){
-                p.cells[merIdx].divisions++;
-                p.meristemDivisions++;
-                // small cell division increases meristem volume/cells
-                p.cells[merIdx].volume *= 1.004;
-                p.cells[merIdx].targetVolume = std::max(p.cells[merIdx].targetVolume, p.cells[merIdx].volume);
-                // carbon cost -> biomass
-                p.biomassGrowthKg += p.cells[merIdx].volume * 900.0 * 0.02;
-            }
-            // limited live structural growth: occasional new blade/leaf/root hair if plant is healthy and not full
-            if(p.turgor > 0.45 && p.health > 0.0){
-                // add root-hair cells at active root tips occasionally
-                for(auto& c : p.cells){
-                    if(c.alive && c.type == CellType::RootHair && (p.meristemDivisions % 37 == 0)){
-                        c.volume *= 1.006; c.targetVolume = std::max(c.targetVolume, c.volume);
-                    }
+        n.stress=std::hypot(n.bendX,n.bendZ)*spring/std::max(1e-8,n.maxStress);
+        if(!n.broken && n.stress>1 && env.windSpeed>7){
+            n.broken=true;
+            n.health*=0.4;
+            p.growthBudget=0;
+            for(auto& l:p.leaves){
+                if(l.alive && !l.abscised && p.nodes[l.node].parent==int(i)){
+                    l.health*=0.45;
+                    l.damage=sat(l.damage+0.25);
                 }
             }
         }
+        stress+=n.stress;
+        ++count;
     }
-    if(p.growthBudget > 8.0) p.growthBudget = 8.0;
+    p.windStress=count?stress/count:0;
+}
 
-    // ---- phototropism + wind biomechanics
-    // aggregate leaf lighting for plant health
-    if(sunPower > 0.01){
-        for(auto& lf : p.leaves){
-            if(!lf.alive || lf.abscised) continue;
-            int nodeIdx = lf.node;
-            if(nodeIdx < 0 || nodeIdx >= (int)p.nodes.size()) continue;
-            SkeletonNode& n = p.nodes[(size_t)nodeIdx];
-            Q pq = (n.parent >= 0) ? qFromNode(p.nodes[(size_t)n.parent].worldQuat) : Q{0,0,0,1};
-            Q invPq = qconj(pq);
-            V3d sunLocal = qrot(invPq, sunDir);
-            V3d gravLocal = qrot(invPq, V3d{0.0, -1.0, 0.0});
-            Q restQ = qFromNode(n.restQuat);
-            V3d curFwd = qrot(restQ, V3d{0.0, 1.0, 0.0});
-            V3d curNrm = qrot(restQ, V3d{0.0, 0.0, 1.0});
-            // blade forward wilts toward gravity as turgor is lost; phototropic normal tracks sun
-            double droop = clampd(lf.droop, 0.0, 1.0);
-            V3d fwd = norm(curFwd * (1.0 - 0.55 * droop) + gravLocal * (0.06 + 0.75 * droop));
-            V3d targetN = sunLocal + V3d{0.0, 0.30, 0.0};
-            V3d z = targetN - fwd * dot(targetN, fwd);
-            if(len(z) < 0.08) z = curNrm - fwd * dot(curNrm, fwd);
-            if(len(z) < 0.02){
-                V3d alt{1.0, 0.0, 0.0}; if(std::fabs(fwd.x) > 0.8) alt = V3d{0.0, 1.0, 0.0};
-                z = alt - fwd * dot(alt, fwd);
+void integratePlant(Plant& p,double dt,const FoliageWeather& env,
+                    double growthScale,const FoliageLocalEnv* local){
+    if(p.dead || !(dt>0) || !std::isfinite(dt) || p.nodes.empty() ||
+       p.leaves.empty() || p.tissues.size()!=p.nodes.size()) return;
+    dt=std::min(dt,3600.);
+    p.ageS+=dt;
+    const Species sp=p.species;
+    const double wind=clampd(env.windSpeed,0,1000);
+    const LeafClimate air(env);
+    const double T=air.temp, rain=sat(env.rainRate*90);
+    const double scale=clampd(growthScale,0,5000);
+    const double burial=local?local->burialDelta:0;
+    double wetting=sat((env.seaLevel+0.15-p.y)*1.5);
+    double soil=local && local->soilMoisture>=0?local->soilMoisture:env.soilMoisture;
+    // The current root-zone sample is authoritative. Stored moisture
+    // relaxes over minutes but cannot supply water from a dry allocation.
+    double target=sat(soil+(1-soil)*sat(rain*0.42+wetting*0.35));
+    p.soilMoistureLocal+=(target-p.soilMoistureLocal)*-std::expm1(-dt/240);
+    p.burialDepth=burial;
+    double burialTol=sp==Species::DuneGrass?0.38:sp==Species::BeachShrub?0.24:
+                     sp==Species::CoconutPalm?0.08:0.05;
+    double burialStress=smooth(burialTol*0.45,burialTol*1.7,std::max(0.,burial))
+                       +0.7*smooth(0.12,0.55,-burial);
+    double saltTol=sp==Species::DuneGrass?0.90:sp==Species::BeachShrub?0.75:
+                   sp==Species::CoconutPalm?0.62:0.55;
+    double sprayHeight=clampd(1-(p.y-env.seaLevel-0.25)/6,0.12,1);
+    double saltExposure=local?clampd(local->saltMul,0,3):1;
+    double saltDep=env.saltSpray*sprayHeight*saltExposure*(0.35+0.65*std::min(wind/12,1.5));
+    double wash=clampd(env.rainRate*160,0,2.5);
+    p.saltLoad=clampd(p.saltLoad+dt*(saltDep*0.00022-wash*0.00030),0,2);
+    p.saltBurn=sat(p.saltBurn+dt*(saltDep*(1-saltTol)*0.00075-wash*0.0005));
+    const double osmotic=sat(1-0.45*p.saltLoad-0.2*std::max(0.,saltExposure-1));
+    const double available=smooth(0.08,0.55,std::min(target,p.soilMoistureLocal));
+    const double potential=(0.76+0.24*p.soilMoistureLocal)*osmotic;
+    const double rootFlux=dt*0.0014*available*osmotic*(1-smooth(0.12,0.55,-burial));
+    // A previous deferred interval can be flushed in this same call. The
+    // caller's allocation limits the combined exchange across both intervals.
+    const double allocation=local && local->availableWaterKg>=0?local->availableWaterKg:
+                            p.waterCapKg+p.exchange.uptakeKg;
+    double offer=std::max(0.,allocation-p.exchange.uptakeKg);
+    double demandKg=0;
+    double stored=0, reserve=0;
+    for(size_t i=0;i<p.nodes.size();++i){
+        const auto& n=p.nodes[i];
+        auto& t=p.tissues[i];
+        if(n.kind==NodeKind::Leaf && t.waterCapKg>0){
+            auto& l=p.leaves[n.leafIndex];
+            if(l.abscised || !l.alive) shedLeaf(p,l); // restored harvest
+        }
+        stored+=t.waterKg;
+        reserve+=t.sugarKg;
+    }
+    // The ecology system can withdraw soluble carbon between plant ticks.
+    // Redistribute that withdrawal over the existing positive compartments.
+    double carbonScale=reserve>0?p.sugarKg/reserve:0;
+    double waterScale=stored>0?p.waterKg/stored:0;
+
+    double opt=sp==Species::CoconutPalm?27:sp==Species::CoastalPine?20:23;
+    double tMin=sp==Species::CoconutPalm?12:sp==Species::CoastalPine?-8:-3;
+    double tMax=sp==Species::CoconutPalm?38:sp==Species::CoastalPine?40:42;
+    double cold=smooth(tMin,tMin+7,T), heat=1-smooth(tMax-5,tMax+5,T);
+    p.temperatureStress=1-cold*heat;
+    // Match the renderer's convention. A sun below the horizon contributes
+    // no photosynthetic energy, regardless of sky exposure controls.
+    double el=clampd(env.sunElevationRad,-PI/2,PI/2), az=env.sunAzimuthRad;
+    V3d sunDir{std::sin(az)*std::cos(el),std::sin(el),-std::cos(az)*std::cos(el)};
+    double sunPower=clampd(env.sunIntensity,0,2)*std::sqrt(std::max(0.,sunDir.y))*
+                    (1-0.58*sat(env.cloudCover));
+    double diffuse=0.19+0.45*sat(env.cloudCover);
+    // Temporary rows are reset for every plant. There is no hidden state
+    // and no allocation after the largest crown on this worker.
+    thread_local std::vector<BranchWork> work;
+    work.assign(p.nodes.size(),{});
+    Canopy canopy;
+    if(sunPower>0) canopy.build(p,work);
+    const double fixedBefore=p.exchange.fixedCarbonKg;
+    const double respBefore=p.exchange.respiredCarbonKg;
+    const double transpBefore=p.exchange.transpiredKg;
+    const double uptakeBefore=p.exchange.uptakeKg;
+    for(size_t i=0;i<p.nodes.size();++i){
+        auto& t=p.tissues[i];
+        if(t.waterCapKg<=0) continue;
+        const auto& n=p.nodes[i];
+        auto& a=work[i];
+        t.waterKg=stored>0?std::min(t.waterCapKg,t.waterKg*waterScale):
+                  t.waterCapKg*sat(p.waterKg/p.waterCapKg);
+        t.sugarKg=reserve>0?std::max(0.,t.sugarKg*carbonScale):t.biomassKg*p.sugarKg/p.biomassKg;
+        a.sap.diagonal=t.waterCapKg;
+        a.sap.source=t.waterKg;
+        a.sugar.diagonal=t.biomassKg;
+        a.sugar.source=t.sugarKg;
+        a.respiration=dt*t.biomassKg*air.darkResp*(n.kind==NodeKind::Root?9e-9:6e-10);
+        if(n.kind==NodeKind::Root){
+            double deficit=std::max(0.,potential-t.waterKg/t.waterCapKg);
+            // Absorbing hairs contribute their live surface fraction. A bare
+            // root retains only the smaller epidermal uptake pathway.
+            double hair=0, total=0;
+            for(uint32_t j=0;j<n.cellCount;++j){
+                const auto& c=p.cells[n.firstCell+j];
+                if(c.type!=CellType::RootHair) continue;
+                total+=c.volume;
+                if(c.alive) hair+=c.volume*sat(c.health);
             }
-            Q targetQ = qFromZY(z, fwd);
-            double turn = clampd(dt * 0.00045 * (0.35 + 0.65 * p.turgor) * (1.0 - 0.5 * droop), 0.0, 0.06);
-            Q newQ = qslerp(restQ, targetQ, turn);
-            qToNode(newQ, n.restQuat);
-            lf.restPitch = std::acos(clampd(fwd.y, -1.0, 1.0));
-            lf.restYaw = std::atan2(fwd.z, fwd.x);
+            double fraction=0.05+0.95*hair/std::max(total,1e-18);
+            double uptake=deficit*std::min(t.waterCapKg,rootFlux*t.rootArea*n.health*fraction);
+            demandKg+=uptake;
+            a.sap.link=uptake;
+        } else if(n.kind==NodeKind::Leaf){
+            Leaf& l=p.leaves[n.leafIndex];
+            V3d normal=qrot({n.worldQuat[0],n.worldQuat[1],n.worldQuat[2],n.worldQuat[3]},{0,0,1});
+            double ndl=std::abs(dot(normal,sunDir));
+            l.light=sunPower*(diffuse+(1-diffuse)*ndl)*canopy.light(a.layer);
+            demand(p,l,a,air,dt,wind,rain,opt);
         }
     }
-    // Subtree drag uses local areas. The first wind step computes the pose.
-    for(auto& n : p.nodes){ n.effectiveDrag = 0.0; }
-    for(int i = (int)p.nodes.size() - 1; i >= 0; --i){
-        SkeletonNode& n = p.nodes[(size_t)i];
-        double add = 0.0;
-        if(n.kind == NodeKind::Leaf){
-            if(n.leafIndex < p.leaves.size() && p.leaves[n.leafIndex].alive && !p.leaves[n.leafIndex].abscised)
-                add = p.leaves[n.leafIndex].area * 0.55;
-        } else {
-            add = n.dragArea;
-        }
-        n.effectiveDrag += add;
-        if(n.parent >= 0) p.nodes[(size_t)n.parent].effectiveDrag += n.effectiveDrag * 0.85;
-    }
-    // gusty wind vector (time varying)
-    const double windAtTenMetres = canopyWind(p,env);
-    V3d wdir{std::sin(env.windDirRad), 0.0, std::cos(env.windDirRad)};
-    double rhoAir = 1.225;
-    double windStressAcc = 0.0; int stressN = 0;
-    bool anyBreak = false;
-    int nsubW = (dt > 0.02) ? 2 : 1;
-    double dtS = dt / (double)nsubW;
-    for(int sub = 0; sub < nsubW; ++sub){
-        computeTransforms(p);
-        for(size_t i = 0; i < p.nodes.size(); ++i){
-            SkeletonNode& n = p.nodes[i];
-            if(n.kind == NodeKind::Leaf || n.kind == NodeKind::Root) continue;
-            V3d wp{n.worldPos[0], n.worldPos[1], n.worldPos[2]};
-            double hN = clampd(wp.y / 10.0, 0.25, 1.6);
-            double ws = windAtTenMetres * std::pow(hN, 0.14);
-            V3d wind = wdir * ws;
-            // relative wind: node mid velocity from bend angular velocity approximated
-            Q pq = (n.parent >= 0) ? qFromNode(p.nodes[(size_t)n.parent].worldQuat) : Q{0,0,0,1};
-            Q nq = qFromNode(n.worldQuat);
-            V3d wl = qrot(qconj(nq), wind);
-            double wsL = len(wl);
-            double A = std::max(0.005, n.effectiveDrag);
-            // drag force projected to local X/Z
-            V3d F = wl * (0.5 * rhoAir * 1.35 * A * wsL);
-            // also player push (forces foliage away from moving body)
-            if(env.playerRadius > 0.01 && env.playerPush > 0.0){
-                double dx = n.worldPos[0] - env.playerX, dz = n.worldPos[2] - env.playerZ;
-                double d2 = dx*dx + dz*dz;
-                double R = env.playerRadius + 0.4;
-                if(d2 < R * R && d2 > 1e-6){
-                    double d = std::sqrt(d2);
-                    double push = env.playerPush * (1.0 - d / R) * A * 55.0;
-                    V3d pdir = qrot(qconj(nq), V3d{dx / d, 0.0, dz / d});
-                    F = F + pdir * push;
-                }
-            }
-            // Effective bending lever: local segment half-length + subtree height above this
-            // node (crown drag acting high on the trunk exerts a large moment).
-            double heightAbove = std::max(0.0, p.height - (n.worldPos[1] - p.y));
-            double lever = clampd(n.length * 0.55 + 0.65 * heightAbove, 0.02, 14.0);
-            double torqueX = F.z * lever;   // +bendX tilts +Y toward +Z
-            double torqueZ = -F.x * lever;  // +bendZ tilts +Y toward -X
-            double I = std::max(1e-7, n.massKg * n.length * n.length / 3.0 + 0.03 * n.effectiveDrag * n.length * n.length);
-            double healthK = n.broken ? 0.015 : (0.25 + 0.75 * n.woodFrac) * (0.25 + 0.75 * n.health);
-            double k = std::max(1e-5, n.stiffness * healthK * (0.55 + 0.45 * p.turgor));
-            // structural damping; broken branches flop
-            double c = n.damping * 2.0 * std::sqrt(k * I) + (n.broken ? 0.6 : 0.03) * I;
-            // Implicit Euler spring-damper integration: unconditionally stable for stiff stems
-            double invI = 1.0 / I;
-            double denom = 1.0 + dtS * c * invI + dtS * dtS * k * invI;
-            double vx = (n.bendVX + dtS * invI * (torqueX - k * n.bendX)) / denom;
-            double vz = (n.bendVZ + dtS * invI * (torqueZ - k * n.bendZ)) / denom;
-            if(n.broken){ vx += 0.5 * dtS; }
-            n.bendVX = vx; n.bendVZ = vz;
-            n.bendX = clampd(n.bendX + dtS * n.bendVX, -1.35, 1.35);
-            n.bendZ = clampd(n.bendZ + dtS * n.bendVZ, -1.35, 1.35);
-            // bending stress from moment demand
-            n.stress = (std::fabs(n.bendX) + std::fabs(n.bendZ)) * 0.5 * k / std::max(1e-6, n.maxStress);
-            if(!n.broken && n.stress > 1.15 && env.windSpeed > 7.0){
-                n.broken = true; n.health *= 0.4; anyBreak = true;
-                for(auto& lf : p.leaves){
-                    if(lf.node >= 0 && p.nodes[(size_t)lf.node].parent == (int)i){ lf.health *= 0.45; lf.damage += 0.25; }
-                }
-            }
-            windStressAcc += n.stress; stressN++;
+    if(demandKg>0){
+        double fraction=std::min(1.,offer/demandKg);
+        for(size_t i=0;i<p.nodes.size();++i) if(p.nodes[i].kind==NodeKind::Root){
+            auto& a=work[i];
+            double uptake=std::min(offer,a.sap.link*fraction);
+            a.sap.source+=uptake;
+            p.exchange.uptakeKg=std::min(allocation,p.exchange.uptakeKg+uptake);
+            offer=allocation-p.exchange.uptakeKg;
         }
     }
-    p.windStress = stressN > 0 ? windStressAcc / (double)stressN : 0.0;
-    if(anyBreak) p.growthBudget = 0.0;
-
-    // ---- update cell/tissue turgor & health from plant state
-    // Preserve the previous 5% relaxation per 50 ms when combining slow ticks.
-    const double rootExchange = -std::expm1(std::log(0.95)*dt/0.05);
-    for(auto& c : p.cells){
-        if(!c.alive) continue;
-        if(c.type == CellType::Palisade || c.type == CellType::Spongy || c.type == CellType::Epidermis) continue; // updated per leaf
-        c.turgorPa = 4.2e5 * clampd(p.turgor * (0.75 + 0.25 * c.wall), 0.0, 1.0);
-        c.water = (c.type == CellType::Root || c.type == CellType::RootHair) ? (c.water + (p.soilMoistureLocal - c.water) * rootExchange) : clampd(0.55 + 0.45 * p.turgor, 0.0, 1.0);
-        c.health = clampd(p.turgor * 0.4 + 0.6 - 0.3 * p.temperatureStress, 0.0, 1.0);
-        if(c.type == CellType::Xylem) c.wall = std::min(0.98, c.wall + 0.000002 * dt * std::max(0.0, p.turgor));
+    transport(p,dt,work);
+    double health=0, pressure=0, liveArea=0;
+    // Stomatal closure follows both the leaf pressure and a delayed drought
+    // signal from the root zone. Stored sap remains available after drying.
+    double rootSignal=(0.17+0.83*smooth(0.09,0.42,p.soilMoistureLocal))*osmotic;
+    double relax=-std::expm1(-dt/90);
+    double wetRelax=-std::expm1(-dt/20);
+    double dryRate=(0.00025+0.00040*(1-air.humidity)+0.00010*wind)*(0.5+0.5*sunPower);
+    for(size_t i=0;i<p.nodes.size();++i){
+        auto& t=p.tissues[i];
+        if(t.waterCapKg<=0) continue;
+        auto& n=p.nodes[i];
+        auto& a=work[i];
+        double targetT=smooth(0.2,0.76,a.sap.source*t.head)*rootSignal;
+        n.turgor=sat(n.turgor+(targetT-n.turgor)*relax);
+        if(n.kind!=NodeKind::Leaf) continue;
+        Leaf& l=p.leaves[n.leafIndex];
+        double vapor=a.transpiration*a.sap.source;
+        p.exchange.transpiredKg+=vapor;
+        l.temperatureC=T+(a.thermalJ-vapor*latentHeat)/a.heatCapacity;
+        l.saltLoad=clampd(l.saltLoad+dt*(saltDep*0.00018-wash*0.00028),0,2);
+        l.saltBurn=sat(p.saltBurn*(0.75+0.5*l.saltLoad));
+        double stress=0.55*(1-n.turgor)+l.saltBurn*0.25+burialStress*0.55;
+        stress+=p.temperatureStress*(sp==Species::CoconutPalm?0.65:0.40);
+        if(l.light<0.055 && sunPower>0.15) stress+=0.22;
+        const double starved=sat(a.respiration/std::max(1e-16,l.area*dt*1.25e-8*air.darkResp));
+        double sen=0.000018*stress+0.00004*starved+(sunPower<=0.01?0.00000022:0);
+        if(l.light>0.09 && stress<0.22) sen-=0.000008;
+        l.senescence=sat(l.senescence+sen*dt);
+        double injury=0.000035*p.temperatureStress;
+        if(l.temperatureC<0 && sp==Species::CoconutPalm) injury+=0.0002;
+        injury+=0.00004*smooth(tMax,tMax+8,l.temperatureC);
+        if(l.light>0.9 && n.turgor<0.45) injury+=0.00012;
+        if(n.turgor<0.15) injury+=0.00002;
+        l.damage=sat(l.damage+injury*dt);
+        l.health=sat(1-0.62*l.senescence-0.38*l.saltBurn-0.50*l.damage);
+        if(l.health<0.08){
+            shedLeaf(p,l);
+            continue;
+        }
+        l.turgor=n.turgor*(0.85+0.15*l.health);
+        l.wetness=sat(l.wetness+(rain-l.wetness)*wetRelax-dryRate*std::min(dt,20.));
+        l.carbon=t.sugarKg;
+        leafColors(l,env,dt);
+        health+=l.health*l.area;
+        pressure+=l.turgor*l.area;
+        liveArea+=l.area;
     }
-
-    // ---- plant death: no living leaves and depleted reserves under sustained stress
-    int aliveLeavesNow = 0;
-    for(const auto& lf : p.leaves) if(lf.alive && !lf.abscised) aliveLeavesNow++;
-    if(aliveLeavesNow == 0 && p.sugarKg <= 1e-7) p.dead = true;
-    p.dead = p.dead || (p.turgor < 0.03 && p.waterKg <= 0.03 * cap);
+    p.leafArea=liveArea;
+    p.health=liveArea>0?health/liveArea:0;
+    p.turgor=liveArea>0?pressure/liveArea:0;
+    p.waterStress=1-p.turgor;
+    const double fixed=p.exchange.fixedCarbonKg-fixedBefore;
+    const double resp=p.exchange.respiredCarbonKg-respBefore;
+    // A young shoot has little assimilating area. Its seed reserves
+    // sustain the first blades until the photosynthetic balance turns positive.
+    double seed=p.leaves.size()<4 && sunPower>0?dt*p.sugarKg/86400:0;
+    double gain=(std::max(0.,fixed-resp)+seed)*scale*p.turgor*cold*heat;
+    grow(p,gain,T);
+    p.waterUptakeKg+=p.exchange.uptakeKg-uptakeBefore;
+    p.transpiredKg+=p.exchange.transpiredKg-transpBefore;
+    p.carbonFixedKg+=fixed;
+    p.respiredKg+=p.exchange.respiredCarbonKg-respBefore;
+    p.exchange.latentJ=p.exchange.transpiredKg*latentHeat;
+    p.dead=liveArea<=0 || (p.turgor<0.03 && p.waterKg<=0.03*p.waterCapKg);
     if(p.dead){
-        for(auto& lf : p.leaves){ lf.alive = false; lf.abscised = true; }
-        for(auto& c : p.cells){ c.alive = 0; }
+        for(auto& l:p.leaves) if(l.alive && !l.abscised) shedLeaf(p,l);
+        for(size_t i=0;i<p.tissues.size();++i) syncCells(p,i,dt);
+        for(auto& c:p.cells) c.alive=0;
+        return;
     }
-
-    // summary moisture/chlorophyll for snapshot
-    double invArea = 1.0 / std::max(1e-6, totalLeafAreaAlive + 1e-6);
-    if(meanChl > 0.0){ (void)meanChl; (void)meanSen; (void)meanWet; (void)meanSalt; (void)invArea; (void)aliveLeaves; }
-    updateLeafColors(p, env);
+    work.resize(p.nodes.size());
+    windForces(p,dt,env,work,sunPower,sunDir);
+    for(size_t i=0;i<p.nodes.size();++i) syncCells(p,i,dt);
     computeTransforms(p);
+}
+
+} // namespace
+
+void stepPlant(Plant& p,double dt,const FoliageWeather& env,double growthScale,const FoliageLocalEnv* local){
+    p.exchange={};
+    integratePlant(p,dt,env,growthScale,local);
 }
 
 void FoliageSystem::stepDetached(double dt, const FoliageWeather& env, std::span<RoundBody> debris){
@@ -1289,19 +1535,20 @@ static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
     part.length = lf.length;
     part.width = lf.width;
     double L = lf.length, W = lf.width;
+    part.massKg=nd.massKg;
     double cyLocal = 0.0, r = 0.09;
     if(lf.shape == LeafShape::CoconutCluster){
         cyLocal = -L * 0.56; r = std::max(0.16, W * 0.50);
-        part.massKg = 3.2; part.dragArea = 0.09;
+        part.dragArea = 0.09;
     } else if(lf.shape == LeafShape::FlowerCluster){
         cyLocal = L * 0.68; r = std::max(0.07, W * 0.55);
-        part.massKg = 0.03; part.dragArea = 0.008;
+        part.dragArea = 0.008;
     } else if(lf.shape == LeafShape::SeedHead){
         cyLocal = L * 0.68; r = std::max(0.08, W * 1.6);
-        part.massKg = 0.045; part.dragArea = 0.014;
+        part.dragArea = 0.014;
     } else { // PineCone
         cyLocal = L * 0.35; r = std::max(0.07, W * 0.55);
-        part.massKg = 0.12; part.dragArea = 0.012;
+        part.dragArea = 0.012;
     }
     part.centerLocal[0] = 0.0; part.centerLocal[1] = cyLocal; part.centerLocal[2] = 0.0;
     part.radius = r;
@@ -1320,11 +1567,11 @@ static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
     part.quat[0] = nd.worldQuat[0]; part.quat[1] = nd.worldQuat[1];
     part.quat[2] = nd.worldQuat[2]; part.quat[3] = nd.worldQuat[3];
     uint32_t hsh = p.seed * 747796405u + (uint32_t)bestLeaf * 2891336453u + 12345u;
-    auto hf = [&](int k){ hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13; return ((double)(hsh & 0xFFFFu) / 32768.0 - 1.0); };
-    part.angVel[0] = hf(1) * 2.4; part.angVel[1] = hf(2) * 1.6; part.angVel[2] = hf(3) * 2.4;
+    auto hf = [&](){ hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13; return ((double)(hsh & 0xFFFFu) / 32768.0 - 1.0); };
+    part.angVel[0] = hf() * 2.4; part.angVel[1] = hf() * 1.6; part.angVel[2] = hf() * 2.4;
     part.groundY = p.y;
-    // Estimate accessible storage mass from tissue fractions at detachment.
-    // Cell volumes are relative samples. Scale to the body's ballistic mass.
+    // The body inherits the tissue's current dry mass plus retained water.
+    // A fraction of that total is edible storage tissue.
     part.originalMassKg = part.massKg;
     double volume = 0.0;
     size_t samples = lf.firstCell < p.cells.size() ? std::min<size_t>(lf.cellCount,p.cells.size()-lf.firstCell) : 0;
@@ -1333,19 +1580,13 @@ static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
         const PlantCell& cell = p.cells[lf.firstCell+i];
         if(cell.type != CellType::Fruit || !cell.alive) continue;
         double pulp = part.massKg * (cell.volume / volume) * sat(1-cell.wall) * sat(cell.health);
-        double water = pulp * (0.80 * sat(cell.water));
+        double water = std::min(pulp,cell.waterCapKg*sat(cell.water)*sat(cell.health));
         double starch = (pulp-water) * sat(0.75 + cell.carbon / std::max(pulp, 1e-9));
         part.waterKg += water;
         part.dryFoodKg += starch;
     }
     part.saltKg = 0.035 * sat(lf.saltLoad) * part.waterKg;
-    // detach from plant: cells die, physiology stops investing in it, geometry is reposed in snapshot
-    lf.abscised = true; lf.alive = false; lf.health = 0.0;
-    for(uint32_t c = 0; c < lf.cellCount; ++c){
-        uint32_t ci = lf.firstCell + c;
-        if(ci < p.cells.size()){ p.cells[ci].alive = 0; p.cells[ci].chlorophyll = 0.0; }
-    }
-    p.deadLeaves++;
+    shedLeaf(p,lf);
     if(!picked) part.vel[0] = part.vel[1] = part.vel[2] = 0.0;
     system.detached.push_back(part);
     return (int)lf.shape;
@@ -1372,6 +1613,7 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
         }
     }
     if(bestPlant < 0) return -1;
+    plants[bestPlant].exchange={};
     int shape = detachOrgan(*this,bestPlant,bestLeaf,x,z,vx,vz,true);
     updateSnapshot();
     return shape;
@@ -1402,6 +1644,7 @@ void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScal
 
 void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double growthScale,
                               const std::vector<FoliageLocalEnv>* locals, const detail::View* view){
+    for(auto& p:plants) p.exchange={};
     if(!(dt>0) || !std::isfinite(dt)) return;
     ++plantTick;
     advancedPlants=deferredPlants=0;
@@ -1409,18 +1652,19 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
     bool structureChanged = false;
     for(size_t pi = 0; pi < plants.size(); ++pi){
         Plant& p = plants[pi];
-        if(p.animal || p.construction || p.looseOrgan || p.fallAngle>0) continue;
+        if(p.dead || p.animal || p.construction || p.looseOrgan || p.fallAngle>0) continue;
         uint32_t beforeNodes = (uint32_t)p.nodes.size();
         uint32_t beforeLeaves = (uint32_t)p.leaves.size();
         const FoliageLocalEnv* le = (locals && pi < locals->size()) ? &(*locals)[pi] : nullptr;
         auto& w=work[pi];
+        if(w.seed!=p.seed){ w={}; w.seed=p.seed; }
         int stride=1;
         if(view && view->enabled && dt<=0.051 && growthScale<=8){
             const double reach=std::max(1.0,p.height);
             const double dx=p.x-env.playerX, dz=p.z-env.playerZ;
             const double range=env.playerRadius+reach+0.5;
             const bool reacting=(env.playerPush>0 && dx*dx+dz*dz<range*range) ||
-                env.windSpeed>=5 || p.windStress>0.5 || p.growthBudget>=0.95 ||
+                env.windSpeed>=7 || p.windStress>0.5 ||
                 std::abs(p.y-env.seaLevel)<0.4 || p.turgor<0.25;
             const auto sample=view->sample({float(p.x),float(p.y+0.5*reach),float(p.z)},
                                             float(reach),reacting);
@@ -1431,17 +1675,22 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
         if(w.clock.pending>0 && (stride<w.clock.stride || w.growth!=growthScale ||
             (w.ground.soilMoisture<0)!=(local.soilMoisture<0) ||
             std::abs(w.mean.windDirRad-env.windDirRad)>0.25 ||
+            std::abs(w.ground.soilMoisture-local.soilMoisture)>0.08 ||
+            std::abs(w.ground.burialDelta-local.burialDelta)>0.01 ||
+            std::abs(w.mean.sunIntensity-env.sunIntensity)>0.1 ||
+            std::abs(w.mean.sunElevationRad-env.sunElevationRad)>0.04 ||
             std::abs(w.mean.airTempC-env.airTempC)>2 ||
             std::abs(w.mean.rainRate-env.rainRate)>0.001)){
             // Keep the old forcing on its own side of a discontinuity.
-            stepPlant(p,w.clock.pending,w.mean,w.growth,&w.ground);
+            w.ground.availableWaterKg=local.availableWaterKg;
+            integratePlant(p,w.clock.pending,w.mean,w.growth,&w.ground);
             w.clock={};
             stride=1;
         }
         const double pending=w.clock.pending;
         const double elapsed=w.clock.advance(dt,stride,plantTick,p.seed);
         if(!pending && elapsed){
-            stepPlant(p,elapsed,env,growthScale,le);
+            integratePlant(p,elapsed,env,growthScale,le);
         } else {
             if(!pending){
                 w.mean=env;
@@ -1457,6 +1706,8 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
                 mix(w.mean.cloudCover,env.cloudCover);
                 mix(w.mean.sunIntensity,env.sunIntensity);
                 mix(w.mean.sunElevationRad,env.sunElevationRad);
+                double azimuth=std::remainder(env.sunAzimuthRad-w.mean.sunAzimuthRad,2*PI);
+                mix(w.mean.sunAzimuthRad,w.mean.sunAzimuthRad+azimuth);
                 mix(w.mean.saltSpray,env.saltSpray);
                 mix(w.mean.soilMoisture,env.soilMoisture);
                 mix(w.mean.seaLevel,env.seaLevel);
@@ -1466,8 +1717,9 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
                 mix(w.ground.wetness,local.wetness);
                 mix(w.ground.burialDelta,local.burialDelta);
             }
+            w.ground.availableWaterKg=local.availableWaterKg;
             if(!elapsed){ ++deferredPlants; continue; }
-            stepPlant(p,elapsed,w.mean,growthScale,&w.ground);
+            integratePlant(p,elapsed,w.mean,growthScale,&w.ground);
         }
         ++advancedPlants;
         // Gust drag can tear storage organs free. Estimate stalk strength from

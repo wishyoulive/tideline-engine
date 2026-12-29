@@ -67,6 +67,17 @@ struct FoliageLocalEnv {
     double burialDelta = 0.0;   // m (positive = sand deposition burying base)
     double saltMul = 1.0;       // local salt/spray multiplier
     double wetness = -1.0;
+    // Hard allocation for this call. A negative value supplies water from
+    // the weather model. A deferred plant reserves nothing for future calls.
+    double availableWaterKg = -1.0;
+};
+
+// Integrated amounts from the last stepPlant / stepPlants call. A deferred
+// plant reports zero until its accumulated forcing is actually integrated.
+struct PlantExchange {
+    double uptakeKg = 0, transpiredKg = 0, shedWaterKg = 0;
+    double fixedCarbonKg = 0, respiredCarbonKg = 0, growthCarbonKg = 0, shedCarbonKg = 0;
+    double latentJ = 0;
 };
 
 struct PlantPlacement {
@@ -86,7 +97,9 @@ struct PlantCell {
     double wall = 0.4;             // relative secondary wall / stiffness 0..1
     double turgorPa = 0.0;
     double water = 0.8;            // relative water content 0..1
-    double carbon = 0.0;           // stored carbohydrate in cell [kg]
+    double carbon = 0.0;           // soluble reserve in cell [kg C]
+    double waterCapKg = 0;         // water at full hydration
+    double sugarShare = 0;         // compartment share within this organ
     double chlorophyll = 0.0;      // 0..1 (photosynthetic cells)
     double health = 1.0;
     double age = 0.0;              // s
@@ -129,13 +142,25 @@ struct Leaf {
     double turgor = 0.8, chlorophyll = 0.75, senescence = 0.05, saltBurn = 0.0;
     double wetness = 0.0, health = 1.0;
     double light = 0.0;            // intercepted PAR proxy this step
-    double carbon = 0.0;
+    double carbon = 0.0;           // soluble reserve [kg C]
+    double temperatureC = 20.0;
+    double stomata = 0.0;          // fraction of maximum exchange conductance
     double saltLoad = 0.0;
     double flutterPhase = 0.0;
     double damage = 0.0;
     bool alive = true;
     bool abscised = false;
     uint32_t firstCell = 0, cellCount = 0;
+};
+
+// One storage compartment per skeleton node. Its cells share a pressure
+// and contribute their own volume, wall material and reserve fractions.
+struct Tissue {
+    double waterKg = 0, waterCapKg = 0;
+    double sugarKg = 0, biomassKg = 0;
+    double xylem = 0, phloem = 0; // conductance to parent, kg/s per unit fraction
+    double rootArea = 0;           // absorbing root and hair area in m^2
+    double head = 1;               // hydrostatic fraction at this elevation
 };
 
 struct Plant {
@@ -147,15 +172,20 @@ struct Plant {
     std::vector<SkeletonNode> nodes;
     std::vector<Leaf> leaves;
     std::vector<PlantCell> cells;
+    std::vector<Tissue> tissues;
+    PlantExchange exchange;
 
     // aggregate physiology / budgets
     double waterKg = 0.0, waterCapKg = 0.0;
+    // carbonKg is a compatibility mirror of the soluble reserve sugarKg.
+    // Both are in kg C. Structural carbon is 45% of dry biomass.
     double carbonKg = 0.0, sugarKg = 0.0, biomassKg = 0.0;
     double turgor = 1.0, waterStress = 0.0;
     double saltBurn = 0.0, saltLoad = 0.0;
     double temperatureStress = 0.0;
     double windStress = 0.0;
     double leafArea = 0.0, rootArea = 0.0, height = 0.0;
+    double crownArea = 0.0;
     double carbonFixedKg = 0.0, respiredKg = 0.0, transpiredKg = 0.0, waterUptakeKg = 0.0;
     double biomassGrowthKg = 0.0;
     double growthBudget = 0.0;
@@ -212,6 +242,7 @@ struct FoliageSystem {
         FoliageWeather mean;
         double growth=1;
         FoliageLocalEnv ground;
+        uint32_t seed=0; // prevents deferred intervals following an index after insertion
     };
     std::vector<PlantWork> work;
     uint64_t plantTick=0;
