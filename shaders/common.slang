@@ -40,7 +40,7 @@ struct FrameUB {
     float4 p4;           // x=exposure, y=bloom, z=grain, w=vignette
     float4 p5;           // x=passMode, y=open ocean, z=shore.capillary [m], w=shadowStrength
     float4 p6;           // x=near, y=far, z=?, w=?
-    float4 p7;           // x=shadowBias, y=inverse atlas width, z=near texel depth, w=foam population
+    float4 p7;           // x=shadowBias, y=inverse atlas width, z=sun page pitch or zero, w=foam population
     float4 p8;           // x=particles.dust, y=particles.spray, z=?, w=?
     float4 p9;           // scene xy=strike XZ, z=mirrorY; post and compute reuse this slot
     float4 p10;          // xyz=player feet world pos, w=player speed m/s
@@ -560,6 +560,8 @@ float oceanWaveHeight(float2 p, float t, float swell, float depth,
 
 // ---------------------------------------------------------------- shadow map
 [[vk::binding(30, 0)]] SamplerComparisonState shadowSampler;
+[[vk::binding(33, 0)]] Texture2D<float> sunPageDepth;
+[[vk::binding(34, 0)]] ByteAddressBuffer sunPageTable;
 
 // Map a point in the finest projection into a tile. The offset accounts for
 // independent texel-snapped focus positions in each clipmap.
@@ -570,11 +572,8 @@ float4 sunTile(int k) {
     return u.shadowTile[2];
 }
 
-float sampleSunTile(int k, float2 xy, float dist, float pitch, float2 slope,
-                    Texture2D<float> shadowTex) {
-    float2 center=float2(0.25+0.5*(k&1),0.25+0.5*(k>>1));
-    float2 uv=center+xy*0.25;
-    float texel=u.p7.y;
+float filterSunDepth(float2 uv, float texel, float dist, float pitch,
+                     float2 slope, Texture2D<float> shadowTex) {
     float zStep=pitch/u.p19.z;
     // A local estimate of the blocker distance sets the cone of the solar
     // disk. A contact stays sharp. Empty texels do not widen the filter.
@@ -595,6 +594,30 @@ float sampleSunTile(int k, float2 xy, float dist, float pitch, float2 slope,
     return lit*0.25;
 }
 
+float sampleSunTile(int k, float2 xy, float dist, float pitch, float2 slope,
+                    Texture2D<float> shadowTex) {
+    float2 center=float2(0.25+0.5*(k&1),0.25+0.5*(k>>1));
+    return filterSunDepth(center+xy*0.25,u.p7.y,dist,pitch,slope,shadowTex);
+}
+
+// Match SunPages::Table. Keep the texel centres of each view fixed in
+// light space. Four guard texels cover every bilinear search footprint.
+float sampleSunPage(float3 ndc, float2 slope, out float weight) {
+    weight = 0.0;
+    float4 base = asfloat(sunPageTable.Load4(0));
+    float2 coord = (ndc.xy*base.x+base.yz)/248.0;
+    if (any(coord<0) || any(coord>=136)) return 0;
+    uint id = uint(coord.y)*136u + uint(coord.x);
+    uint entry = (sunPageTable.Load(16u+4u*(id>>2))>>((id&3u)*8u))&255u;
+    if (!entry) return 0;
+    uint slot = entry-1u;
+    float2 p = frac(coord)*248.0;
+    float2 border = min(p,248.0-p);
+    weight = smoothstep(0.0,6.0,min(border.x,border.y));
+    float2 uv = (float2(slot&7u,slot>>3)*256.0+4.0+p)/2048.0;
+    return filterSunDepth(uv,1.0/2048.0,ndc.z,base.w,slope,sunPageDepth);
+}
+
 float sunVisibility(float3 wp, float2 slope, Texture2D<float> shadowTex) {
     if (u.p5.w<=0.0 || u.sunDir.y<=0.0) return 1.0;
     float3 ndc=sunWorldToClip(wp).xyz;
@@ -603,6 +626,11 @@ float sunVisibility(float3 wp, float2 slope, Texture2D<float> shadowTex) {
     // supported tile size (256 px) prevents atlas leakage for wide filters.
     float2 outer=ndc.xy*u.shadowTile[2].z+u.shadowTile[2].xy;
     if (max(abs(outer.x),abs(outer.y))>=0.96) return 1.0;
+    float fine=0, coverage=0;
+    if (u.p7.z>0.0) {
+        fine=sampleSunPage(ndc,slope,coverage);
+        if (coverage>=1.0) return lerp(1.0,fine,u.p5.w);
+    }
     int k=0;
     float2 xy=ndc.xy;
     if (max(abs(xy.x),abs(xy.y))>=0.96) {
@@ -627,7 +655,7 @@ float sunVisibility(float3 wp, float2 slope, Texture2D<float> shadowTex) {
         }
         lit=lerp(lit,next,smoothstep(0.78,0.96,edge));
     }
-    return lerp(1.0,lit,u.p5.w);
+    return lerp(1.0,lerp(lit,fine,coverage),u.p5.w);
 }
 
 float shadowOnPlane(float3 wp,float3 N,Texture2D<float> shadowTex) {

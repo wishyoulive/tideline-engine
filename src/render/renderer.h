@@ -4,6 +4,7 @@
 #include "render/radiometry.h"
 #include "render/grip_mesh.h"
 #include "render/shadow_clipmaps.h"
+#include "render/sun_pages.h"
 #include "audio/rock_mesh.h"
 #include "audio/contact_sources.h"
 #include "world/world.h"
@@ -233,7 +234,8 @@ private:
     void updateClasts(bool force=false);
     void drawClasts(VkCommandBuffer cmd);
     void advanceLooseBodies(double dt);
-    Buf uboMain, uboReflect, uboShadow[SunClipmaps::count], uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore, uboFoam;
+    static constexpr int sunViews=SunClipmaps::count+SunPages::maxUpdates;
+    Buf uboMain, uboReflect, uboShadow[sunViews], uboPost, uboSky, uboBloomPre, uboBloomH, uboBloomV, uboSim, uboSwash, uboShore, uboFoam;
     Buf waveUbo;                 // 368 B shared WaveUB for GPU coast boundary
     Buf impulseBuf;
     ImpulseTiles impulseTiles;
@@ -353,7 +355,7 @@ private:
                      bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE, shorePipeLayout = VK_NULL_HANDLE,
                      tilePipeLayout = VK_NULL_HANDLE;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
-    VkDescriptorSet dsetShadow[SunClipmaps::count]{}, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
+    VkDescriptorSet dsetShadow[sunViews]{}, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
                       dsetSim = VK_NULL_HANDLE, dsetSky = VK_NULL_HANDLE,
                       dsetBloomPre = VK_NULL_HANDLE, dsetBloomH = VK_NULL_HANDLE, dsetBloomV = VK_NULL_HANDLE,
                       dsetPost = VK_NULL_HANDLE, dsetResolve = VK_NULL_HANDLE, dsetSwash[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE},
@@ -407,6 +409,12 @@ private:
     void refreshOptics();
     V3 lightDir{};
     SunClipmaps shadows;
+    SunPages sunPages;
+    Img sunPageAtlas;
+    Buf sunPageTable;
+    VkFramebuffer fbSunPages=VK_NULL_HANDLE;
+    bool pagesRequested=false;
+    void configureSunPages(int requested);
     int shadowCasters=-1;
     unsigned shadowMask=0;
     float seaLevel = 0.0f;

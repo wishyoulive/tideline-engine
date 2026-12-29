@@ -10,6 +10,27 @@ and solar elevation. Each page covers 248 × 248 useful samples, about
 42.4 cm on each side at this pitch. The atlas holds 64 such regions.
 The rest of the 56 m window is available for future requests.
 
+### Using the renderer
+
+Set `shadow.size` to 16384 or 32768. The renderer adds the detail
+atlas when the physical clipmap allocation is at least 2048 px wide
+and the texture budget has another 16 MiB available. Up to
+`shadow.pages` rectangles refresh per frame (default 4, range 0–8).
+Set it to zero to use the four clipmaps alone. The ordinary 2048
+setting allocates no detail image.
+
+With detail enabled, the fallback footprint uses 8192 samples over
+56 m. Near a missing page or its border, lighting returns to the
+ordinary projection. `shadow.rate` ages pages with moving casters.
+The performance log reports page occupancy, updates and both pitches.
+
+```sh
+build/tideline --shot close.png --warmup 3 --bench 8 --width 1280 --height 720 \
+  --camera -2.72 1.42 10.65 0 -38 \
+  --exec "set shadow.size 32768; set shadow.pages 8; set sun.elevation 28; set sun.azimuth 140"
+python3 tests/sun_pages.py --exe build/tideline
+```
+
 | Resource | Layout | Storage |
 | --- | --- | --- |
 | Physical depth atlas | 8 × 8 slots, each 256² D32 | 16 MiB |

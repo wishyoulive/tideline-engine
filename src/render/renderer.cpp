@@ -258,7 +258,9 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(29, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(30, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(31, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(33, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(34, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     simLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -344,6 +346,9 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     tilePipeLayout = g.createPipeLayout({tileLayout});
 
     // UBO buffers (host visible, mapped)
+    sunPageTable=g.createBuffer(sizeof(SunPages::Table),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
+    if(!sunPageTable.mapped) return false;
+    g.writeBuffer(sunPageTable,&sunPages.table,sizeof(sunPages.table));
     poreUbo=g.createBuffer(sizeof(F4)*64,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
     uboMain = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
     uboReflect = g.createBuffer(sizeof(UboData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
@@ -391,13 +396,13 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         }
     }
 
-    descPool = g.createPool(48, {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
+    descPool = g.createPool(64, {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 96},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8},
-        {VK_DESCRIPTOR_TYPE_SAMPLER, 64},
-        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 320},
+        {VK_DESCRIPTOR_TYPE_SAMPLER, 128},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 448},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 48},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128},
     });
     fprintf(stderr,"[dbg] createDescriptorSets...\n"); fflush(stderr);
     createDescriptorSets();
@@ -437,6 +442,12 @@ void Renderer::destroyImages(){
     auto di=[&](Img& i){ g.destroyImage(i); };
     di(climateTex); g.destroyBuffer(climateStaging);
     di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex); di(cloudShapeTex);
+    if(fbSunPages) vkDestroyFramebuffer(gpu->device,fbSunPages,nullptr);
+    fbSunPages=VK_NULL_HANDLE;
+    di(sunPageAtlas);
+    sunPages.clear();
+    pagesRequested=false;
+    gpu->destroyBuffer(sunPageTable);
     di(matTex);
     for(int k=0;k<2;k++){ di(swashTex[k]); di(bedTex[k]); di(shoreTex[k]); di(foamTex[k]); di(foamAuxTex[k]); }
     di(catchmentTex); di(surfaceTex); di(mineralTex);
@@ -1352,6 +1363,8 @@ void Renderer::writeDescriptors(){
         writeImg(g, ds, 15, shoreTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSsbo(g, ds, 16, worldDataBuf, sizeof(WorldData));
         writeImg(g,ds,32,climateTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g,ds,33,fbSunPages?sunPageAtlas.view:shadowImg.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeSsbo(g,ds,34,sunPageTable,sizeof(SunPages::Table));
         writeImg(g, ds, 17, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 18, sampNoise);
         writeImg(g, ds, 19, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1364,7 +1377,7 @@ void Renderer::writeDescriptors(){
         if(foliageNodeBuf.handle) writeSsbo(g, ds, 28, foliageNodeBuf, VK_WHOLE_SIZE);
         if(foliagePlantBuf.handle) writeSsbo(g, ds, 29, foliagePlantBuf, VK_WHOLE_SIZE);
     };
-    for(int k=0;k<SunClipmaps::count;++k) writeScene(dsetShadow[k],uboShadow[k],dummy16.view);
+    for(int k=0;k<sunViews;++k) writeScene(dsetShadow[k],uboShadow[k],dummy16.view);
     writeScene(dsetReflect, uboReflect, dummy16.view);
     writeScene(dsetMain, uboMain, reflForMain);
 
@@ -1458,7 +1471,6 @@ void Renderer::writeFoamSceneDescriptors(){
         writeImg(g, ds, 25, foamTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 26, foamAuxTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
-    for(auto ds:dsetShadow) upd(ds);
     upd(dsetReflect); upd(dsetMain);
 }
 
@@ -1471,7 +1483,9 @@ void Renderer::writeSceneSwashDescriptors(){
         writeImg(g, ds, 9, bedTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 15, shoreTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
-    for(auto ds:dsetShadow) upd(ds);
+    // Depth shaders only need the moving bed, never the foam populations.
+    for(int k=0;k<(fbSunPages?sunViews:SunClipmaps::count);++k)
+        writeImg(g,dsetShadow[k],15,shoreTex[cur].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     upd(dsetReflect); upd(dsetMain);
     writeFoamSceneDescriptors();
     writeImg(g, dsetSim, 4, swashTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1580,6 +1594,43 @@ void Renderer::createPipelines(){
 }
 
 // ---------------------------------------------------------------- UBO building
+void Renderer::configureSunPages(int requested){
+    const auto& p=Params::I();
+    bool enable=SunClipmaps::resolution(requested)>=16384 && p.get("shadow.pages",4)>=0.5 &&
+                SH>=SunPages::atlas && p.get("shadow.atlasMax",4096)>=SunPages::atlas;
+    constexpr int dim=SunPages::atlas;
+    if(enable){
+        const uint64_t user=uint64_t(std::clamp(p.get("render.textureMiB",0),0.,8192.)*textureMiB);
+        const TargetPlan current{VW,VH,RW,RH,BW,BH,SH,stagedPost,!headless};
+        const uint64_t extended=current.total(W,H)+4ull*dim*dim;
+        enable=extended<=(user?std::min(user,autoBudget):autoBudget);
+    }
+    if(enable==pagesRequested) return;
+    pagesRequested=enable;
+    sunPages.clear();
+    auto& g=*gpu;
+    if(enable){
+        sunPageAtlas=g.createImage(dim,dim,VK_FORMAT_D32_SFLOAT,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
+        if(sunPageAtlas.view) fbSunPages=makeFB(g,shadowRP,{sunPageAtlas.view},dim,dim);
+        if(!fbSunPages){
+            g.destroyImage(sunPageAtlas);
+            fprintf(stderr,"[vk] Shadow page allocation failed, retaining four clipmaps\n");
+            return;
+        }
+        fprintf(stderr,"[vk] 16 MiB shadow detail atlas, 64 resident slots and %d updates per frame\n",
+                int(std::lround(p.get("shadow.pages",4))));
+    }else if(fbSunPages){
+        vkDeviceWaitIdle(g.device);
+        vkDestroyFramebuffer(g.device,fbSunPages,nullptr);
+        fbSunPages=VK_NULL_HANDLE;
+        g.destroyImage(sunPageAtlas);
+    }
+    // No scene set may sample the old atlas after a live settings change.
+    writeDescriptors();
+    shadowDirty=true;
+}
+
 void Renderer::buildClipMatrices(const CameraState& cam){
     auto& P = Params::I();
     seaLevel = (float)P.get("ocean.tide", 0.0);
@@ -1600,6 +1651,8 @@ void Renderer::buildClipMatrices(const CameraState& cam){
     sunDirIntensity = { lightDir.x, lightDir.y, lightDir.z, inten };
     sunColor = { (float)P.get("sun.color.r", 1.0), (float)P.get("sun.color.g", 1.0), (float)P.get("sun.color.b", 1.0), 1.0f };
     int requested=int(P.get("shadow.size",2048));
+    configureSunPages(requested);
+    if(fbSunPages) requested=std::min(requested,8192);
     const float span=SunClipmaps::firstSpan(SH,requested);
     V3 focus=cam.pos+fwd*(0.22f*span);
     // Put a narrow inspection footprint under the eye when looking at ground.
@@ -1919,7 +1972,9 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
         lastCamDepth = std::max(0.0f, camSurf - cam.pos.y);
     }
     set4(d, U_P6, 0.15f, 30000.0f, (float)P.get("debug.view", 0.0), camUnderFlag);
-    set4(d, U_P7, P.getf("shadow.bias", 0.000004f), 1.0f/SH, shadows.pitch/SunClipmaps::depth, (float)P.get("swash.foam.population", 1.0));
+    set4(d, U_P7, P.getf("shadow.bias", 0.000004f), 1.0f/SH,
+         fbSunPages ? 56.f/SunClipmaps::resolution(int(P.get("shadow.size",2048))) : 0.f,
+         (float)P.get("swash.foam.population", 1.0));
     refreshOptics();
     set4(d,U_P8,float(particleCount),incident[0],incident[1],incident[2]);
     for(int i=0;i<radiometry::Sunlight::count;++i){
@@ -2012,10 +2067,12 @@ void Renderer::tsReadback(){
         fprintf(stderr, "[perf] gpu_total=%.2f ms swash=%.2f sky=%.2f refl=%.2f main=%.2f bloom=%.2f post=%.2f quality=%d wave_steps=%d signal_mps=%.3f\n",
                 lastPassMs[6], lastPassMs[0], lastPassMs[1], lastPassMs[2], lastPassMs[3],
                 lastPassMs[4], lastPassMs[5], resolvedQuality(), waveStep.substeps, waveStep.measured);
-        fprintf(stderr,"[detail] grid_triangles=%u/%u tiles=%u,%u,%u canopy_groups=%u,%u plants_updated=%u deferred=%u shadow_tiles=%u shadow_pitch_mm=%.3f\n",
+        fprintf(stderr,"[detail] grid_triangles=%u/%u tiles=%u,%u,%u canopy_groups=%u,%u plants_updated=%u deferred=%u shadow_tiles=%u shadow_pitch_mm=%.3f shadow_pages=%d page_updates=%d fallback_pitch_mm=%.3f\n",
                 detailStats.gridTriangles,detailStats.fullTriangles,detailStats.lod[0],detailStats.lod[1],
                 detailStats.lod[2],detailStats.leafGroups[0],detailStats.leafGroups[1],
-                foliage.advancedPlants,foliage.deferredPlants,shadowMask,1000*shadows.pitch);
+                foliage.advancedPlants,foliage.deferredPlants,shadowMask,
+                1000*(sunPages.resident?sunPages.table.params[3]:shadows.pitch),
+                sunPages.resident,sunPages.count,1000*shadows.pitch);
     }
 }
 
@@ -2043,7 +2100,17 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     shadowCasters=casters;
     float hz=((casters&3)!=0 || !shelterIndices.empty() || !handMesh.indices.empty()) ? p.getf("shadow.rate",12):0;
     shadowDirty=shadows.update(time,hz,refresh) && (refresh || (casters&4));
-    if(shadowDirty){
+    if(fbSunPages){
+        if(casters&4){
+            const auto* vf=frame.f[U_CAMFWD];
+            const V3 focus{cam.pos.x,world->heightAt(cam.pos.x,cam.pos.z),cam.pos.z};
+            sunPages.update(shadows,cam.pos,{vf[0],vf[1],vf[2]},focus,
+                frame.f[U_CAMRIGHT][3],frame.f[U_CAMUP][3],int(p.get("shadow.size",2048)),
+                int(std::lround(p.get("shadow.pages",4))),time,hz,refresh);
+        }else sunPages.clear();
+        g.writeBuffer(sunPageTable,&sunPages.table,sizeof(SunPages::Table));
+    }
+    if(shadowDirty || sunPages.count){
         d = frame;
         d.f[U_CAMFWD][3] = d.f[U_P5][0] = 2.0f;
         d.f[U_P6][3] = 0;
@@ -2051,6 +2118,14 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
         for(int k=0;k<SunClipmaps::count;++k) if(shadows.tiles[k].dirty){
             setRows(d,U_CLIP0,shadows.tiles[k].clip);
             g.writeBuffer(uboShadow[k],&d,sizeof(d));
+        }
+        if(sunPages.count){
+            constexpr float side=SunPages::page;
+            set4(d,U_P0,side,side,1.f/side,1.f/side);
+            for(int i=0;i<sunPages.count;++i){
+                setRows(d,U_CLIP0,sunPages.draws[i].clip);
+                g.writeBuffer(uboShadow[SunClipmaps::count+i],&d,sizeof(d));
+            }
         }
     }
     d = frame;
@@ -2442,8 +2517,9 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
     tsWrite(cmd, 2);
 
     const auto* tiles=shadows.tiles;
-    const Frustum volumes[]={Frustum(clipMain),Frustum(clipRefl),Frustum(tiles[0].clip),
-                             Frustum(tiles[1].clip),Frustum(tiles[2].clip),Frustum(tiles[3].clip)};
+    constexpr int pageView=2+SunClipmaps::count;
+    Frustum volumes[]={Frustum(clipMain),Frustum(clipRefl),Frustum(tiles[0].clip),
+                             Frustum(tiles[1].clip),Frustum(tiles[2].clip),Frustum(tiles[3].clip),Frustum(tiles[0].clip)};
     const auto& params=Params::I();
     const bool cull=params.get("render.culling",1)>0.5;
     const float bedMargin=std::max(0.0f,params.getf("shore.maxDz",0.06f)-0.06f);
@@ -2463,7 +2539,9 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             const float dy=ocean ? std::max(32.0f,8*waveScale) : b.halfY+(grid?bedMargin:rockMargin);
             if(cull && !volumes[pass].box({b.x,y,b.z},{b.halfX,dy,b.halfZ})) continue;
             uint32_t next=b.first, n=b.count;
-            if(grid){
+            // A page resolves millimetres, so never consult coarser
+            // clipmap LOD histories or abridge the receiver geometry.
+            if(grid && pass!=pageView){
                 const float radius=std::sqrt(b.halfX*b.halfX+b.halfY*b.halfY+b.halfZ*b.halfZ);
                 auto feature=pass>=2
                     ? detail::Sample{1/tiles[pass-2].texel,0.5f,!detailView.enabled}
@@ -2514,7 +2592,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             V3 center{dr.cx,dr.cy,dr.cz};
             dr.visible=!cull || volumes[pass].sphere(center,dr.radius);
             if(!dr.visible) continue;
-            bool coarse=shadowPass && detailView.enabled && tiles[pass-2].texel>0.075f;
+            bool coarse=shadowPass && pass!=pageView && detailView.enabled && tiles[pass-2].texel>0.075f;
             if(!shadowPass){
                 if(pass) center.y=2*seaLevel-center.y;
                 auto feature=detailView.sample(center,dr.radius);
@@ -2553,53 +2631,76 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
     };
     // Cached tiles retain depth outside the dirty rectangles. Explicitly clear
     // each refreshed tile, including when casters are removed or the sun sets.
-    shadowMask=0;
-    if(shadowDirty){
-        if(shadowImg.layout==VK_IMAGE_LAYOUT_UNDEFINED)
-            gpu->transition(cmd,shadowImg,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    auto prepareAtlas=[&](Img& image){
+        if(image.layout==VK_IMAGE_LAYOUT_UNDEFINED)
+            gpu->transition(cmd,image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                             0,VK_ACCESS_SHADER_READ_BIT,VK_IMAGE_ASPECT_DEPTH_BIT);
+    };
+    auto beginAtlas=[&](VkFramebuffer fb,uint32_t side){
         VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
         bi.renderPass=shadowRP;
-        bi.framebuffer=fbShadow;
-        bi.renderArea={{0,0},{(uint32_t)SH,(uint32_t)SH}};
+        bi.framebuffer=fb;
+        bi.renderArea={{0,0},{side,side}};
         vkCmdBeginRenderPass(cmd,&bi,VK_SUBPASS_CONTENTS_INLINE);
+    };
+    auto drawShadowTile=[&](int k,int pass,int x,int y,uint32_t side){
+        VkViewport vp{float(x),float(y),float(side),float(side),0,1};
+        VkClearRect clear{{{x,y},{side,side}},0,1};
+        VkClearAttachment depth{};
+        depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
+        depth.clearValue.depthStencil={1.0f,0};
+        vkCmdClearAttachments(cmd,1,&depth,1,&clear);
+        if(!(shadowCasters&4)) return;
+        vkCmdSetViewport(cmd,0,1,&vp);
+        vkCmdSetScissor(cmd,0,1,&clear.rect);
+        vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,scenePipeLayout,0,1,&dsetShadow[k],0,nullptr);
+        VkDeviceSize off=0;
+        if(shadowCasters&2){
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeTerrainDepth);
+            vkCmdBindVertexBuffers(cmd,0,1,&terrainVB.handle,&off);
+            vkCmdBindIndexBuffer(cmd,terrainIB.handle,0,VK_INDEX_TYPE_UINT32);
+            drawVisible(terrainBatches,pass);
+        }
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeDepth);
+        if(rockIndexCount){
+            vkCmdBindVertexBuffers(cmd,0,1,&rockVB.handle,&off);
+            vkCmdBindIndexBuffer(cmd,rockIB.handle,0,VK_INDEX_TYPE_UINT32);
+            drawVisible(rockBatches,pass);
+        }
+        drawClasts(cmd);
+        drawActors(cmd,true);
+        if(shadowCasters&1) drawFoliagePass(cmd,pass,pipeFoliageDepth,dsetShadow[k]);
+    };
+    shadowMask=0;
+    if(shadowDirty){
+        prepareAtlas(shadowImg);
+        beginAtlas(fbShadow,SH);
         for(int k=0;k<SunClipmaps::count;++k){
             if(!tiles[k].dirty) continue;
             shadowMask|=1u<<k;
             shadows.rendered(k,time);
-            uint32_t side=SH/2;
-            int x=(k&1)*int(side), y=(k>>1)*int(side);
-            VkViewport vp{float(x),float(y),float(side),float(side),0,1};
-            VkClearRect clear{{{x,y},{side,side}},0,1};
-            VkClearAttachment depth{};
-            depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
-            depth.clearValue.depthStencil={1.0f,0};
-            vkCmdClearAttachments(cmd,1,&depth,1,&clear);
-            if(!(shadowCasters&4)) continue;
-            vkCmdSetViewport(cmd,0,1,&vp);
-            vkCmdSetScissor(cmd,0,1,&clear.rect);
-            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,scenePipeLayout,0,1,&dsetShadow[k],0,nullptr);
-            VkDeviceSize off=0;
-            if(shadowCasters&2){
-                vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeTerrainDepth);
-                vkCmdBindVertexBuffers(cmd,0,1,&terrainVB.handle,&off);
-                vkCmdBindIndexBuffer(cmd,terrainIB.handle,0,VK_INDEX_TYPE_UINT32);
-                drawVisible(terrainBatches,2+k);
-            }
-            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeDepth);
-            if(rockIndexCount){
-                vkCmdBindVertexBuffers(cmd,0,1,&rockVB.handle,&off);
-                vkCmdBindIndexBuffer(cmd,rockIB.handle,0,VK_INDEX_TYPE_UINT32);
-                drawVisible(rockBatches,2+k);
-            }
-            drawClasts(cmd);
-            drawActors(cmd,true);
-            if(shadowCasters&1) drawFoliagePass(cmd,2+k,pipeFoliageDepth,dsetShadow[k]);
+            drawShadowTile(k,2+k,(k&1)*(SH/2),(k>>1)*(SH/2),SH/2);
         }
         vkCmdEndRenderPass(cmd);
         shadowImg.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         shadowDirty=false;
+    }
+    if(fbSunPages){
+        // Setting the sun below the horizon can skip every scheduled page.
+        // Even then the fragment descriptors must reference a readable image.
+        prepareAtlas(sunPageAtlas);
+        if(sunPages.count){
+            beginAtlas(fbSunPages,SunPages::atlas);
+            for(int i=0;i<sunPages.count;++i){
+                const auto& page=sunPages.draws[i];
+                volumes[pageView]=Frustum(page.clip);
+                drawShadowTile(SunClipmaps::count+i,pageView,page.x,page.y,SunPages::page);
+                sunPages.rendered(i);
+            }
+            vkCmdEndRenderPass(cmd);
+            sunPageAtlas.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
     }
     bool skyOnly = (int)Params::I().get("debug.view", 0.0) == 7;
     const bool inland = world->surfaceMode() && swashInitMode==SwashInitMode::Beach &&

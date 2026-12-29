@@ -91,7 +91,8 @@ static void defineParams(){
     P.define("shadow.rate", 12, "Hz", "Nearest moving shadow refresh frequency, 0 for edits and camera changes only", 0, 120);
     P.define("shadow.sunRadius", 0.2665, "deg", "Apparent solar radius for contact hardening", 0, 2);
     P.define("shadow.terrain", 1, "1", "Terrain and deformed shore cast shadows", 0, 1);
-    P.define("shadow.size", 2048.0, "px", "Near shadow texel density over 56 m, implemented with four nested tiles", 512.0, 32768.0);
+    P.define("shadow.size", 2048.0, "px", "Local shadow resolution over 56 m, up to 32K on resident pages", 512.0, 32768.0);
+    P.define("shadow.pages", 4, "tiles/frame", "Refresh budget for the 16K and 32K shadow detail atlas, zero uses clipmaps alone", 0, 8);
     P.define("particles.dustDensity", 1.0, "1", "Ambient dust/salt mote density multiplier (applied at world start)", 0.0, 3.0);
     P.define("render.fov", 56.0, "deg", "Vertical field of view", 20.0, 110.0);
     P.define("refl.enabled", 1.0, "1", "Planar water/wet-sand reflections (0 = sky reflection only)", 0.0, 1.0);
