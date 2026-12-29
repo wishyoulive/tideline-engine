@@ -29,7 +29,8 @@ struct UiCanvas {
     UiImage* img = nullptr;
 
     // Bind `im`, ensure its pixel buffer is sized w*h*4 and clear it to fully transparent (0,0,0,0).
-    void begin(UiImage& im);
+    // Set hudTextOnly when just the HUD text changed and the crosshair can be preserved.
+    void begin(UiImage& im, bool hudTextOnly = false);
 
     // Blend one pixel (straight alpha "over") within the image bounds; out-of-range coordinates are ignored.
     void blend(int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a);

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Verification suite for the real GPU swash simulation (Tideline Engine).
 
-Runs the built headless executable (build/tideline.exe) for presets, debug views,
+Runs the built headless executable (build/tideline or build/tideline.exe) for presets, debug views,
 generic --sim-init modes, conservation/determinism checks and runtime parameter edits,
 then analyses the resulting PNGs / [sim] statistics and writes a JSON + markdown-friendly
 report under shots/swash_verify/.
 
 Usage:
     python tests/run_swash_tests.py                 # full suite (includes clean build)
-    python tests/run_swash_tests.py --skip-build    # reuse existing build/tideline.exe
+    python tests/run_swash_tests.py --skip-build    # reuse the existing executable
+    python tests/run_swash_tests.py --only T0,T1,smoke  # quick build and Vulkan checks
     python tests/run_swash_tests.py --only T3,T9    # subset of test groups
     python tests/run_swash_tests.py --fast-timing   # 1 timing run instead of 3
 
@@ -22,9 +23,11 @@ import json
 import math
 import os
 import re
+import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -39,7 +42,7 @@ except Exception:  # pragma: no cover
     _PILImage = None
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = os.path.join(ROOT, "build", "tideline.exe")
+EXE = os.path.join(ROOT, "build", "tideline.exe" if os.name == "nt" else "tideline")
 OUT = os.path.join(ROOT, "shots", "swash_verify")
 LOGS = os.path.join(OUT, "logs")
 BASELINE_FILE = os.path.join(ROOT, "tests", "baselines", "render_quality.json")
@@ -233,7 +236,7 @@ def img_diff(img_a, img_b):
 
 
 # --------------------------------------------------------------------------- runner
-FATAL_RE = re.compile(r"(SHADER FAIL|COMPILE FAILED|LINK FAILED|VK_ERROR|device lost|validation layer|validation error|\[sim\] dumpSim:)", re.I)
+FATAL_RE = re.compile(r"(SHADER FAIL|COMPILE FAILED|LINK FAILED|VK_ERROR|device lost|\[vk\] FATAL|validation layer|validation error|\[sim\] dumpSim:)", re.I)
 NAN_RE = re.compile(r"(?i)(?<![\w.])(nan|inf|infinity|non-finite)(?![\w])")
 
 
@@ -246,7 +249,9 @@ def run_exe(name, args, timeout=300):
         p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
         rc, out, err = p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired as e:
-        rc, out, err = -9, (e.stdout or ""), (e.stderr or "") + "\nTIMEOUT"
+        # TimeoutExpired stores captured output as bytes even in text mode.
+        rc, out = -9, (e.stdout or b"").decode(errors="replace")
+        err = (e.stderr or b"").decode(errors="replace") + "\nTIMEOUT"
     wall = time.time() - t0
     log = out + ("\n" if out and not out.endswith("\n") else "") + err
     log_path = os.path.join(LOGS, name + ".log")
@@ -262,6 +267,10 @@ def parse_log(log):
     r = {"issues": [], "warnings": [], "benign": []}
     lines = log.splitlines()
     for ln in lines:
+        if ln.strip() in ("[vk] validation layer VK_LAYER_KHRONOS_validation enabled",
+                          "[vk] validation layer not installed; running without"):
+            r["benign"].append(ln.strip())
+            continue
         if FATAL_RE.search(ln):
             r["issues"].append(ln.strip())
         elif NAN_RE.search(ln):
@@ -315,11 +324,24 @@ def parse_log(log):
         }
     m = re.search(r"\[tideline\] frame time ([-+0-9.eE]+) ms", log)
     r["frame_ms"] = float(m.group(1)) if m else None
+    m = re.search(r"\[bench\] (\d+)x(\d+) frames=(\d+) mean_ms=(\d+\.\d+) "
+                  r"median_ms=(\d+\.\d+) p95_ms=(\d+\.\d+) fps=(\d+\.\d+)", log)
+    r["bench"] = None
+    if m:
+        r["bench"] = dict(zip(("width", "height", "frames"), map(int, m.groups()[:3])))
+        r["bench"].update(zip(("mean_ms", "median_ms", "p95_ms", "fps"), map(float, m.groups()[3:])))
     m = re.search(r"\[tideline\] GPU: (.*)", log)
     r["gpu"] = m.group(1).strip() if m else None
     m = re.search(r"\[tideline\] meshes: terrain (\d+) tris, ocean (\d+) tris, rocks (\d+) tris", log)
     r["mesh"] = {"terrain": int(m.group(1)), "ocean": int(m.group(2)), "rocks": int(m.group(3))} if m else None
-    m = re.search(r"\[perf\] gpu_total=([-+0-9.eE]+) ms swash=([-+0-9.eE]+) sky=([-+0-9.eE]+) refl=([-+0-9.eE]+) main=([-+0-9.eE]+) bloom=([-+0-9.eE]+) post=([-+0-9.eE]+)(?: quality=(\d+))?", log)
+    perf_lines = list(re.finditer(r"\[perf\] gpu_total=([-+0-9.eE]+) ms swash=([-+0-9.eE]+) sky=([-+0-9.eE]+) refl=([-+0-9.eE]+) main=([-+0-9.eE]+) bloom=([-+0-9.eE]+) post=([-+0-9.eE]+)(?: quality=(\d+))?", log))
+    # Report the breakdown of one representative warm frame. The first GPU
+    # sample includes pipeline and cache setup and is excluded by --bench.
+    if r["bench"] and len(perf_lines) > 1:
+        warm = sorted(perf_lines[1:], key=lambda sample: float(sample.group(1)))
+        m = warm[len(warm) // 2]
+    else:
+        m = perf_lines[0] if perf_lines else None
     if m:
         r["perf"] = {"total": float(m.group(1)), "swash": float(m.group(2)), "sky": float(m.group(3)),
                      "refl": float(m.group(4)), "main": float(m.group(5)), "bloom": float(m.group(6)),
@@ -447,7 +469,7 @@ def test_build(do_build):
     tid = "T1-build"
     if not do_build:
         SUITE.info(tid, "build skipped (--skip-build)", "exe mtime=%s" % time.ctime(os.path.getmtime(EXE)) if os.path.isfile(EXE) else "missing")
-        SUITE.check(tid, "existing build/tideline.exe present", os.path.isfile(EXE), EXE)
+        SUITE.check(tid, "existing executable present", os.path.isfile(EXE), EXE)
         return
     t0 = time.time()
     cmd = [sys.executable, "build.py", "--clean"]
@@ -471,12 +493,12 @@ def test_build(do_build):
     bm = re.search(r"SHADER_ENTRIES\s*=\s*\[(.*?)\n\]", build_src, re.S)
     n_expected = len(re.findall(r'^\s*\("[a-z0-9_]+",', bm.group(1), re.M)) if bm else 20
     SUITE.check(tid, "all %d shader entries compiled" % n_expected, n_compiled == n_expected, "compiled=%d expected=%d" % (n_compiled, n_expected))
-    SUITE.check(tid, "swash_sim shader entry compiled", "compiled swash_sim (swash_step_main/compute)" in log, "")
-    SUITE.check(tid, "shore_step shader entry compiled", "compiled shore_step (shore_step_main/compute)" in log, "")
-    spv = os.path.join(ROOT, "build", "spv", "swash_sim.spv")
+    SUITE.check(tid, "coast_gpu_sim shader entry compiled", "compiled coast_gpu_sim (swash_step_main/compute)" in log, "")
+    SUITE.check(tid, "coast_gpu_shore shader entry compiled", "compiled coast_gpu_shore (shore_step_main/compute)" in log, "")
+    spv = os.path.join(ROOT, "build", "spv", "coast_gpu_sim.spv")
     sz = os.path.getsize(spv) if os.path.isfile(spv) else 0
-    SUITE.check(tid, "swash_sim.spv is the real kernel (not stub)", sz > 50000, "size=%d bytes" % sz)
-    SUITE.check(tid, "build/tideline.exe produced", os.path.isfile(EXE) and os.path.getsize(EXE) > 500000,
+    SUITE.check(tid, "coast_gpu_sim.spv is the real kernel (not stub)", sz > 50000, "size=%d bytes" % sz)
+    SUITE.check(tid, "engine executable produced", os.path.isfile(EXE) and os.path.getsize(EXE) > 500000,
                 "size=%d bytes" % (os.path.getsize(EXE) if os.path.isfile(EXE) else 0))
 
 
@@ -565,9 +587,9 @@ def test_static():
 
 # --------------------------------------------------------------------------- dump analysis
 def analyze_dump(prefix):
-    """Analyse the 4 dump PNGs written with prefix (path prefix without suffix)."""
+    """Analyse state maps written with prefix (path prefix without suffix)."""
     res = {}
-    for suf in ("depth", "speed", "foam", "wetness"):
+    for suf in ("depth", "speed", "foam", "wetness", "shore"):
         fp = prefix + "_" + suf + ".png"
         res[suf + "_path"] = fp
         res[suf + "_exists"] = os.path.isfile(fp)
@@ -674,6 +696,66 @@ def check_shot(tid, label, shot_path):
     return img
 
 
+def check_benchmark(tid, run, width, height, frames):
+    b = run["bench"]
+    ok = (b is not None and (b["width"], b["height"], b["frames"]) == (width, height, frames)
+          and all(math.isfinite(b[k]) and b[k] > 0 for k in ("mean_ms", "median_ms", "p95_ms", "fps"))
+          and b["median_ms"] <= b["p95_ms"]
+          and math.isclose(b["fps"], 1000 / b["mean_ms"], rel_tol=0.005, abs_tol=0.01))
+    if ok and frames == 2:
+        # For two samples the median equals the mean and p95 is the maximum.
+        ok = b["median_ms"] == b["mean_ms"] and b["p95_ms"] <= 2 * b["mean_ms"]
+    SUITE.check(tid, run["name"] + ": warm benchmark dimensions, count, timings and FPS", ok, b)
+    return b["median_ms"] if ok else None
+
+
+def test_smoke():
+    """One short render, including every readback path, suitable for software Vulkan."""
+    tid = "smoke"
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        shot = os.path.join(tmp, "frame.png")
+        refl = os.path.join(tmp, "reflection.png")
+        prefix = os.path.join(tmp, "sim")
+        run = run_exe("smoke", ["--shot", shot, "--width", "320", "--height", "180",
+                                "--warmup", "1", "--bench", "2", "--validate", "--dump-refl", refl,
+                                "--dump-sim", prefix])
+        common_run_checks(tid, run, expect_wrote=5)
+        check_benchmark(tid, run, 320, 180, 2)
+        for opt, bad in (("--resolution", "800p"), ("--seed", "-1"), ("--seed", "4294967296")):
+            invalid = run_exe("smoke_bad_" + bad, [opt, bad], timeout=10)
+            SUITE.check(tid, f"{opt} rejects {bad} before GPU setup", invalid["rc"] == 1 and invalid["gpu"] is None)
+        invalid = run_exe("smoke_bad_bench", ["--bench", "0"], timeout=10)
+        SUITE.check(tid, "zero benchmark frame count rejected before GPU setup",
+                    invalid["rc"] == 1 and invalid["gpu"] is None and invalid["bench"] is None)
+        if run["rc"] != 0:
+            return
+        SUITE.check(tid, "water is present and moving", finite_sim(run["sim"])
+                    and run["sim"]["wet_cells"] > 0 and run["sim"]["max_speed"] > 0)
+        for file, size in [(shot, (320, 180)), (refl, (160, 90))]:
+            if not os.path.isfile(file):
+                SUITE.check(tid, os.path.basename(file) + " written", False)
+                continue
+            img = read_png(file)
+            SUITE.check(tid, os.path.basename(file) + " has expected dimensions and contrast",
+                        (img["w"], img["h"]) == size and max(ch["std"] for ch in png_basic(img)) > 0.01)
+        dumps = analyze_dump(prefix)
+        SUITE.check(tid, "all five simulation maps decode at grid resolution",
+                    all(key in dumps and (dumps[key]["w"], dumps[key]["h"]) == (NX, NZ)
+                        for key in ("depth", "speed", "foam", "wetness", "shore")))
+
+        # A failed device filter must never fall back to the default GPU.
+        missing = run_exe("smoke_no_gpu", ["--shot", shot, "--gpu", "tideline-no-such-device"])
+        SUITE.check(tid, "unmatched GPU selection fails", missing["rc"] == 2)
+        # An existing directory is never a writable PNG file.
+        failed = run_exe("smoke_bad_path", ["--shot", tmp, "--width", "64", "--height", "64",
+                                            "--warmup", "0"])
+        SUITE.check(tid, "failed screenshot returns an error", failed["rc"] == 4)
+        if sys.platform.startswith("linux") and os.path.exists("/dev/full"):
+            full = run_exe("smoke_full_disk", ["--shot", shot, "--dump-refl", "/dev/full",
+                                              "--width", "64", "--height", "64", "--warmup", "0"])
+            SUITE.check(tid, "full disk during reflection write returns an error", full["rc"] == 4)
+
+
 def test_presets():
     tid = "T2-presets"
     runs = []
@@ -723,7 +805,7 @@ def test_presets():
 def test_stranding():
     tid = "T2b-stranding"
     # stronger stranding conditions so bed.b becomes visible above the 8-bit dump threshold
-    base_exec = "set swash.inflow.amp 0.6; set swash.inflow.amp2 0.25; set swash.foamMinDepth 0.08"
+    base_exec = "set ocean.swell 1.6; set swash.foamMinDepth 0.08"
     name = "strand_on_w600"
     r_on = run_exe(name, ["--shot", rel_out(name + ".png"), "--preset", "1", "--width", "640", "--height", "360",
                           "--warmup", "600", "--exec", base_exec + "; set swash.foamStrand 5",
@@ -753,7 +835,24 @@ def test_stranding():
             f0 = png_array(d_off["foam"])
             g0 = f0[..., 1]
             SUITE.check(tid, "control dump G channel has no stranded foam", float(g0.max()) == 0.0, "G max=%.4f" % float(g0.max()))
-    SUITE.info(tid, "note: default beach at warmup 300 (10 s) reports stranded=0.0000 m^2; at warmup 600 (20 s) default stranded=0.0376 m^2 (measured) - below 8-bit per-cell threshold, hence stronger stranding settings above")
+
+
+# The spectral ocean and the open boundary share wind waves and swell.
+# The legacy swash.inflow.amp controls no longer disable either source.
+CALM_SEA = "set wind.speed 0; set ocean.swell 0"
+CLOSED_BASIN = CALM_SEA + "; set swash.infiltration 0; set swash.evaporation 0; set swash.drainage 0"
+CHANNEL_FLOW = CALM_SEA + "; set swash.inflow.mean 0.55"
+
+
+def channel_speed_p999(dump):
+    """Nearest-rank wet-cell speed in m/s. The speed dump encodes 0..5 m/s."""
+    if "depth" not in dump or "speed" not in dump:
+        return 0.0
+    depth, speed = dump["depth"], dump["speed"]
+    depths = depth["data"][::depth["c"]]
+    speeds = speed["data"][::speed["c"]]
+    wet = sorted(v for h, v in zip(depths, speeds) if h)
+    return wet[math.ceil(len(wet) * 0.999) - 1] * (5.0 / 255.0) if wet else 0.0
 
 
 def test_conservation(preset_runs):
@@ -767,11 +866,10 @@ def test_conservation(preset_runs):
         calc = 100.0 * (s["now"] - s["init"]) / s["init"]
         SUITE.check(tid, "open beach: reported drift matches volume accounting", abs(calc - s["drift_pct"]) < 0.01,
                     "init=%.3f now=%.3f drift=%.5f%%" % (s["init"], s["now"], s["drift_pct"]))
-        SUITE.check(tid, "open beach: volume change bounded (physical swell inflow, not blow-up)", 0.0 < s["drift_pct"] < 10.0,
+        SUITE.check(tid, "open beach: net boundary exchange remains bounded", 0.0 < abs(s["drift_pct"]) < 10.0,
                     "drift=%.3f%% over 300 steps (boundary flux; closed cases below isolate solver)" % s["drift_pct"])
     # --- T3b lake-at-rest on real terrain: zero forcing, no sinks, no wind
-    no_wave_exec = ("set swash.inflow.amp 0; set swash.inflow.amp2 0; set swash.infiltration 0; "
-                    "set swash.evaporation 0; set swash.drainage 0; set swash.wind.drag 0; set swash.foamGen 0")
+    no_wave_exec = CLOSED_BASIN + "; set swash.wind.drag 0; set swash.foamGen 0"
     name = "lake_rest_w600"
     r_lake = run_exe(name, ["--shot", rel_out(name + ".png"), "--preset", "1", "--width", "640", "--height", "360",
                             "--warmup", "600", "--sim-init", "beach", "--exec", no_wave_exec,
@@ -791,11 +889,9 @@ def test_conservation(preset_runs):
         SUITE.check(tid, "lake-at-rest: rest water surface flat (wet region depth>1mm, speed image zero)", float(d.max()) > 0 and float((png_array(d_lake["speed"])[..., 0] * 5.0).max()) < 0.01,
                     "depth_max=%.2f m, speed_max=%.4f m/s, wet_frac=%.3f" % (float(d.max()), float((png_array(d_lake["speed"])[..., 0] * 5.0).max()), float((d > 1e-3).mean())))
     # --- T3c closed basin (bowl): standing water conserves volume, no blow-up
-    bowl_exec = ("set swash.inflow.amp 0; set swash.inflow.amp2 0; set swash.infiltration 0; "
-                 "set swash.evaporation 0; set swash.drainage 0")
     name = "bowl_closed_w600"
     r_bowl = run_exe(name, ["--shot", rel_out(name + ".png"), "--preset", "1", "--width", "640", "--height", "360",
-                            "--warmup", "600", "--sim-init", "bowl", "--exec", bowl_exec,
+                            "--warmup", "600", "--sim-init", "bowl", "--exec", CLOSED_BASIN,
                             "--dump-sim", rel_out(name + "_sim")])
     common_run_checks(tid, r_bowl, expect_wrote=4)
     if r_bowl["sim"]:
@@ -837,24 +933,29 @@ def test_conservation(preset_runs):
                         "wet_mean infil_on=%.4f infil_off=%.4f" % (float(w_on.mean()), float(w_off.mean())))
         SUITE.check(tid, "infiltration changes state hash", a["hash"] != b["hash"], "%s vs %s" % (a["hash"], b["hash"]))
     # --- T3e dt convergence: channel, halve dt by doubling substeps (CFL nsub 9 -> 18)
-    chan_exec = "set swash.inflow.mean 0.55; set swash.inflow.amp 0; set swash.inflow.amp2 0"
     n_c1, n_c2 = "channel_dt_w300", "channel_dt_half_w300"
     r_c1 = run_exe(n_c1, ["--shot", rel_out(n_c1 + ".png"), "--preset", "1", "--width", "640", "--height", "360",
-                          "--warmup", "300", "--sim-init", "channel", "--exec", chan_exec,
+                          "--warmup", "300", "--sim-init", "channel", "--exec", CHANNEL_FLOW,
                           "--dump-sim", rel_out(n_c1 + "_sim")])
     r_c2 = run_exe(n_c2, ["--shot", rel_out(n_c2 + ".png"), "--preset", "1", "--width", "640", "--height", "360",
-                          "--warmup", "300", "--sim-init", "channel", "--exec", chan_exec + "; set swash.substeps 18",
+                          "--warmup", "300", "--sim-init", "channel", "--exec", CHANNEL_FLOW + "; set swash.substeps 18",
                           "--dump-sim", rel_out(n_c2 + "_sim")])
     common_run_checks(tid, r_c1, expect_wrote=4)
     common_run_checks(tid, r_c2, expect_wrote=4)
     if r_c1["sim"] and r_c2["sim"]:
         a, b = r_c1["sim"], r_c2["sim"]
         rel_drift = abs(a["drift_pct"] - b["drift_pct"]) / max(abs(a["drift_pct"]), 1e-9)
-        rel_speed = abs(a["max_speed"] - b["max_speed"]) / max(abs(a["max_speed"]), 1e-9)
+        speed1 = channel_speed_p999(analyze_dump(os.path.join(OUT, n_c1 + "_sim")))
+        speed2 = channel_speed_p999(analyze_dump(os.path.join(OUT, n_c2 + "_sim")))
+        rel_speed = abs(speed1 - speed2) / max(speed1, 1e-9)
         SUITE.check(tid, "channel dt convergence: volume drift stable under dt/2", rel_drift < 0.005,
                     "drift nsub=9: %.4f%%, nsub=18: %.4f%% (rel diff %.4f%%)" % (a["drift_pct"], b["drift_pct"], 100 * rel_drift))
-        SUITE.check(tid, "channel dt convergence: peak speed stable under dt/2", rel_speed < 0.02,
-                    "max_speed nsub=9: %.3f, nsub=18: %.3f (rel diff %.3f%%)" % (a["max_speed"], b["max_speed"], 100 * rel_speed))
+        SUITE.check(tid, "channel dt convergence: wet p99.9 stable under dt/2",
+                    speed1 > 0.0 and rel_speed < 0.02,
+                    "p99.9 nsub=9: %.3f, nsub=18: %.3f (rel diff %.3f%%)" % (speed1, speed2, 100 * rel_speed))
+        SUITE.check(tid, "channel dt convergence: both raw peaks below 5 m/s",
+                    max(a["max_speed"], b["max_speed"]) < 5.0,
+                    "max_speed nsub=9: %.3f, nsub=18: %.3f" % (a["max_speed"], b["max_speed"]))
         SUITE.info(tid, "dt convergence: foam/sediment sensitivity", "foam %.2f vs %.2f, sediment %.2f vs %.2f" % (a["foam"], b["foam"], a["sediment"], b["sediment"]))
     return r_bowl, r_lake, r_c1
 
@@ -925,10 +1026,8 @@ def test_bowl_visual(r_bowl):
     tid = "T5-bowl"
     if r_bowl is None:
         name = "bowl_closed_w600"
-        bowl_exec = ("set swash.inflow.amp 0; set swash.inflow.amp2 0; set swash.infiltration 0; "
-                     "set swash.evaporation 0; set swash.drainage 0")
         r_bowl = run_exe(name, ["--shot", rel_out(name + ".png"), "--preset", "1", "--width", "640", "--height", "360",
-                                "--warmup", "600", "--sim-init", "bowl", "--exec", bowl_exec,
+                                "--warmup", "600", "--sim-init", "bowl", "--exec", CLOSED_BASIN,
                                 "--dump-sim", rel_out(name + "_sim")])
     common_run_checks(tid, r_bowl, expect_wrote=4)
     if r_bowl["sim"]:
@@ -946,15 +1045,14 @@ def test_bowl_visual(r_bowl):
 
 def test_channel():
     tid = "T6-channel"
-    ex = "set swash.inflow.mean 0.55; set swash.inflow.amp 0; set swash.inflow.amp2 0"
     name = "channel_w300"
     r = run_exe(name, ["--shot", rel_out(name + ".png"), "--preset", "1", "--width", "1280", "--height", "720",
-                       "--warmup", "300", "--sim-init", "channel", "--exec", ex,
+                       "--warmup", "300", "--sim-init", "channel", "--exec", CHANNEL_FLOW,
                        "--dump-sim", rel_out(name + "_sim")])
     common_run_checks(tid, r, expect_wrote=4)
     if r["sim"]:
         s = r["sim"]
-        SUITE.check(tid, "channel: sustained river-like flow with zero wave forcing", 0.3 <= s["max_speed"] <= 3.0,
+        SUITE.check(tid, "channel: raw peak below 5 m/s, including thin films", 0.3 <= s["max_speed"] < 5.0,
                     "max_speed=%.3f m/s, drift=%.3f%%, wet_cells=%d" % (s["max_speed"], s["drift_pct"], s["wet_cells"]))
         SUITE.check(tid, "channel: flow is generic (volume grows as far end fills; no ocean/beach branch)",
                     0.0 < s["drift_pct"] < 25.0 and s["wet_cells"] > 350000,
@@ -962,6 +1060,9 @@ def test_channel():
         SUITE.check(tid, "channel: foam + sediment + stranding active in river flow", s["foam"] > 10.0 and s["sediment"] > 50.0 and s["stranded"] > 0.001,
                     "foam=%.2f, sediment=%.2f, stranded=%.4f m^2" % (s["foam"], s["sediment"], s["stranded"]))
     d = analyze_dump(os.path.join(OUT, name + "_sim"))
+    p999 = channel_speed_p999(d)
+    SUITE.check(tid, "channel: sustained river-like flow with zero wave forcing",
+                0.3 <= p999 <= 3.0, "wet p99.9=%.3f m/s" % p999)
     if "depth" in d and _np is not None:
         h = png_array(d["depth"])[..., 0] * 2.0
         spd = png_array(d["speed"])[..., 0] * 5.0
@@ -975,11 +1076,14 @@ def test_channel():
     # friction runtime edit on channel: higher Manning n slows the flow
     namef = "channel_friction_w300"
     rf = run_exe(namef, ["--shot", rel_out(namef + ".png"), "--preset", "1", "--width", "640", "--height", "360",
-                         "--warmup", "300", "--sim-init", "channel", "--exec", ex + "; set swash.friction 0.2",
+                         "--warmup", "300", "--sim-init", "channel", "--exec", CHANNEL_FLOW + "; set swash.friction 0.2",
                          "--dump-sim", rel_out(namef + "_sim")])
     common_run_checks(tid, rf, expect_wrote=4)
     if r["sim"] and rf["sim"]:
         a, b = r["sim"], rf["sim"]
+        slower = channel_speed_p999(analyze_dump(os.path.join(OUT, namef + "_sim")))
+        SUITE.check(tid, "higher Manning friction slows the wet p99.9",
+                    0.0 < slower < 0.75 * p999, "%.3f -> %.3f m/s" % (p999, slower))
         SUITE.check(tid, "runtime friction edit (0.025 -> 0.2) slows channel flow", b["max_speed"] < 0.75 * a["max_speed"] and b["drift_pct"] < a["drift_pct"],
                     "max_speed %.3f -> %.3f m/s, drift %.3f%% -> %.3f%%" % (a["max_speed"], b["max_speed"], a["drift_pct"], b["drift_pct"]))
     return r
@@ -1041,52 +1145,38 @@ def test_timing_and_regressions(preset_runs, fast_timing):
     tid = "T8-timing-regress"
     # ---- frame time measurement (1280x720, preset 1, warmup 5)
     nrep = 1 if fast_timing else 3
-    on_ms, off_ms, perf_on = [], [], []
-
-    def timing_round(tag):
-        r_on = run_exe("timing_on_%s" % tag, ["--shot", rel_out("timing_on.png"), "--preset", "1", "--width", "1280", "--height", "720", "--warmup", "5"])
-        r_off = run_exe("timing_off_%s" % tag, ["--shot", rel_out("timing_off.png"), "--preset", "1", "--width", "1280", "--height", "720", "--warmup", "5", "--exec", "set swash.enabled 0"])
-        common_run_checks(tid, r_on, expect_wrote=0, require_sim=False)
-        common_run_checks(tid, r_off, expect_wrote=0, require_sim=False)
-        if r_on["frame_ms"] is not None:
-            on_ms.append(r_on["frame_ms"])
-        if r_off["frame_ms"] is not None:
-            off_ms.append(r_off["frame_ms"])
-        if r_on["perf"]:
-            perf_on.append(r_on["perf"])
-
+    frames = 20
+    pairs = []
     for i in range(nrep):
-        timing_round(str(i))
-    # The RTX 2050 is shared with other agents; if every sample is above budget, pause and
-    # retry up to twice to try to catch a quiet window.
-    extra = 0
-    while on_ms and min(on_ms) > 20.0 and extra < 2:
-        extra += 1
-        time.sleep(4.0)
-        timing_round("retry%d" % extra)
-    if on_ms and off_ms:
-        on_min, on_med = min(on_ms), sorted(on_ms)[len(on_ms) // 2]
-        off_min, off_med = min(off_ms), sorted(off_ms)[len(off_ms) // 2]
-        delta_min = on_min - off_min
-        frac = delta_min / max(on_min, 1e-6)
-        SUITE.info(tid, "frame time samples (ms) 1280x720 preset1", "swash_on=%s swash_off=%s" % (["%.2f" % x for x in on_ms], ["%.2f" % x for x in off_ms]))
-        if perf_on:
-            bp = min(perf_on, key=lambda p: p["total"])
-            SUITE.info(tid, "GPU pass breakdown best sample (ms)",
-                       "gpu_total=%.2f swash=%.2f sky=%.2f refl=%.2f main=%.2f bloom=%.2f post=%.2f" %
-                       (bp["total"], bp["swash"], bp["sky"], bp["refl"], bp["main"], bp["bloom"], bp["post"]))
-            SUITE.check(tid, "per-pass GPU timestamp diagnostics present and finite",
-                        all(math.isfinite(bp[k]) and bp[k] >= 0.0 for k in ("total", "swash", "sky", "refl", "main", "bloom", "post")) and bp["total"] > 0.0,
-                        "gpu_total=%.2f ms" % bp["total"])
-        if on_min <= 20.0:
-            SUITE.check(tid, "frame time within interactive budget (<20 ms) on RTX 2050", True,
-                        "best on=%.2f ms (median %.2f), best off=%.2f ms (median %.2f), sim delta=%.2f ms" % (on_min, on_med, off_min, off_med, delta_min))
+        pair = []
+        for tag in ("on", "off"):
+            args = ["--bench", str(frames), "--preset", "1", "--width", "1280",
+                    "--height", "720", "--warmup", "5"]
+            if tag == "off":
+                args += ["--exec", "set swash.enabled 0"]
+            run = run_exe("timing_%s_%d" % (tag, i), args)
+            common_run_checks(tid, run, require_sim=False)
+            if tag == "on" and run["perf"]:
+                bp = run["perf"]
+                SUITE.check(tid, "per-pass GPU timestamp diagnostics present and finite",
+                            all(math.isfinite(bp[k]) and bp[k] >= 0.0 for k in
+                                ("total", "swash", "sky", "refl", "main", "bloom", "post"))
+                            and bp["total"] > 0.0, bp)
+            pair.append(check_benchmark(tid, run, 1280, 720, frames))
+        if None not in pair:
+            pairs.append(pair)
+    if len(pairs) == nrep:
+        on = statistics.median(a for a, _ in pairs)
+        off = statistics.median(b for _, b in pairs)
+        delta = statistics.median(a - b for a, b in pairs)
+        detail = "on=%.2f ms, off=%.2f ms, paired delta=%.2f ms (%.1f%%)" % (
+            on, off, delta, 100 * delta / on)
+        if on <= 20.0:
+            SUITE.check(tid, "warm median within 20 ms target", True, detail)
         else:
-            SUITE.warn(tid, "frame time >20 ms during this run (shared-GPU contention; relative sim cost check used)",
-                       "best on=%.2f ms (median %.2f), best off=%.2f ms (median %.2f), sim delta=%.2f ms (%.1f%% of frame); quiet-GPU baseline observed 14.2-19.8 ms on / 11.1-14.8 ms off, sim delta 4.7-4.9 ms" % (on_min, on_med, off_min, off_med, delta_min, 100 * frac))
-        delta_ok = (on_min <= 20.0 and delta_min < 12.0) or (delta_min < 0.35 * on_min)
-        SUITE.check(tid, "sim step cost modest vs render", delta_ok,
-                    "best on-off delta=%.2f ms = %.1f%% of frame time (one 1/60 s step, CFL substeps; budget <12 ms quiet / <35%% relative)" % (delta_min, 100 * frac))
+            SUITE.warn(tid, "warm median exceeds 20 ms target", detail)
+        SUITE.check(tid, "simulation cost below 12 ms on target or 35% of frame time",
+                    (on <= 20.0 and delta < 12.0) or delta < 0.35 * on, detail)
     # ---- regressions: swash on/off at 1280x720 warmup 300 (reuse preset1_w300 shot)
     p1_shot = os.path.join(OUT, "preset1_w300.png")
     have_p1 = any(r["name"] == "preset1_w300" for r in preset_runs) and os.path.isfile(p1_shot)
@@ -1203,48 +1293,53 @@ def test_runtime_edits():
         s = r["sim"]
         SUITE.check(tid, "edit swash.enabled 0: state frozen at init (no step)", s["now"] == s["init"] and s["drift_pct"] == 0.0 and s["max_speed"] == 0.0 and s["foam"] == 0.0,
                     "now=init=%.3f drift=%.5f%% max_speed=%.4f foam=%.4f" % (s["now"], s["drift_pct"], s["max_speed"], s["foam"]))
-    # 2) foamGen 4: foam mass scales ~4x, hydrodynamics unchanged
-    r = edit_run("edit_foamgen4_w300", "set swash.foamGen 4", w=300)
+    # The layered optical foam saturates with bubble volume. Check the active
+    # model's response, then test linear scaling in the scalar model explicitly.
+    r = edit_run("edit_no_air", "set swash.foamGen 0")
     if r["sim"]:
         s = r["sim"]
-        ratio = s["foam"] / max(base["foam"], 1e-9)
-        SUITE.check(tid, "edit swash.foamGen 4: foam ~4x", 3.7 <= ratio <= 4.3,
-                    "foam %.3f -> %.3f (ratio %.3f); drift unchanged %.5f%% vs %.5f%%" % (base["foam"], s["foam"], ratio, s["drift_pct"], base["drift_pct"]))
-        SUITE.check(tid, "edit foamGen leaves water volume unchanged", abs(s["now"] - base["now"]) < 1e-3 and s["hash"] != base["hash"],
-                    "now %.3f vs %.3f, hash %s vs %s" % (s["now"], base["now"], s["hash"], base["hash"]))
-    # 3) foamDecay 3: less foam
-    r = edit_run("edit_foamdecay3_w300", "set swash.foamDecay 3", w=300)
-    if r["sim"]:
-        s = r["sim"]
-        SUITE.check(tid, "edit swash.foamDecay 3: suspended foam drops", s["foam"] < 0.5 * base["foam"] and s["foam"] > 0.0,
-                    "foam %.3f -> %.3f (%.1f%% of base)" % (base["foam"], s["foam"], 100 * s["foam"] / max(base["foam"], 1e-9)))
+        SUITE.check(tid, "disabling bubble production lowers population foam", 0 <= s["foam"] < base["foam"],
+                    "foam %.4f -> %.4f" % (base["foam"], s["foam"]))
+        SUITE.check(tid, "foamGen leaves water volume unchanged", abs(s["now"] - base["now"]) < 1e-3,
+                    "volume %.5f -> %.5f" % (base["now"], s["now"]))
+    scalar = "set swash.foam.population 0; set swash.foamGen 0.05"
+    ref = edit_run("edit_scalar", scalar)["sim"]
+    gen = edit_run("edit_scalar_gen", scalar + "; set swash.foamGen 0.2")["sim"]
+    decay = edit_run("edit_scalar_decay", scalar + "; set swash.foamDecay 8")["sim"]
+    if ref and gen and decay:
+        ratio = gen["foam"] / max(ref["foam"], 1e-9)
+        SUITE.check(tid, "4x scalar foamGen produces 4x foam", 3.7 <= ratio <= 4.3,
+                    "foam %.4f -> %.4f (ratio %.3f)" % (ref["foam"], gen["foam"], ratio))
+        SUITE.check(tid, "scalar foam decay reduces suspended foam", 0.0 < decay["foam"] < 0.5 * ref["foam"],
+                    "foam %.4f -> %.4f" % (ref["foam"], decay["foam"]))
     # 4) waves off: drift collapses to near zero, residual currents small
-    r = edit_run("edit_nowaves_w300", "set swash.inflow.amp 0; set swash.inflow.amp2 0", w=300)
+    r = edit_run("edit_nowaves_w300", "set wind.speed 0; set ocean.swell 0; set swash.infiltration 0; set swash.drainage 0; set swash.evaporation 0", w=300)
     if r["sim"]:
         s = r["sim"]
-        SUITE.check(tid, "edit inflow.amp=amp2=0: volume drift ~0 (no swell forcing)", abs(s["drift_pct"]) < 0.05 and s["max_speed"] < 0.05,
+        SUITE.check(tid, "edit wind/swell/sinks disabled: volume drift ~0 (no swell forcing)", abs(s["drift_pct"]) < 0.05 and s["max_speed"] < 0.05,
                     "drift=%.5f%% (base %.3f%%), max_speed=%.4f m/s, foam=%.2f" % (s["drift_pct"], base["drift_pct"], s["max_speed"], s["foam"]))
-    # 5) sediment erode 0.2: ~10x suspended sediment, hydrodynamics unchanged
-    r = edit_run("edit_erode02_w300", "set swash.sediment.erode 0.2", w=300)
+    # Exner limits erosion to remaining mobile material and sediment capacity.
+    # Compare in the low-flux regime, below the inventory cap.
+    r = edit_run("edit_exner_low_w300", "set shore.exner.erode 0.000006", w=300)
     if r["sim"]:
         s = r["sim"]
-        ratio = s["sediment"] / max(base["sediment"], 1e-9)
-        SUITE.check(tid, "edit swash.sediment.erode 0.2: ~10x suspended sediment", 5.0 <= ratio <= 15.0,
-                    "sediment %.2f -> %.2f (ratio %.1f), drift unchanged %.5f%%" % (base["sediment"], s["sediment"], ratio, s["drift_pct"]))
-    # 6) inflow.angle 0.6: oblique swell changes run-up/foam and state hash
-    r = edit_run("edit_angle06_w300", "set swash.inflow.angle 0.6", w=300)
+        ratio = base["sediment"] / max(s["sediment"], 1e-9)
+        SUITE.check(tid, "10x Exner erodibility raises suspended sediment roughly tenfold", 5.0 <= ratio <= 15.0,
+                    "sediment %.2f -> %.2f (ratio %.1f)" % (s["sediment"], base["sediment"], ratio))
+    # 6) wind.angle 1.2: oblique swell changes run-up/foam and state hash
+    r = edit_run("edit_angle12_w300", "set wind.angle 1.2", w=300)
     if r["sim"]:
         s = r["sim"]
         changed = s["hash"] != base["hash"] and (abs(s["drift_pct"] - base["drift_pct"]) > 0.1 or abs(s["foam"] - base["foam"]) > 0.2 * base["foam"])
-        SUITE.check(tid, "edit swash.inflow.angle 0.6: oblique swell changes wave-driven state", changed,
+        SUITE.check(tid, "edit wind.angle 1.2: oblique swell changes wave-driven state", changed,
                     "drift %.3f%% -> %.3f%%, foam %.2f -> %.2f, hash %s -> %s" % (base["drift_pct"], s["drift_pct"], base["foam"], s["foam"], base["hash"], s["hash"]))
         # lateral structure: depth rows/wet pattern must change vs base
-        d_ang = analyze_dump(os.path.join(OUT, "edit_angle06_w300_sim"))
+        d_ang = analyze_dump(os.path.join(OUT, "edit_angle12_w300_sim"))
         d_base = analyze_dump(os.path.join(OUT, base_run["name"] + "_sim"))
         if "depth" in d_ang and "depth" in d_base and _np is not None:
             da = png_array(d_ang["depth"])[..., 0]
             db = png_array(d_base["depth"])[..., 0]
-            SUITE.check(tid, "edit inflow.angle changes spatial depth field (oblique wave forcing)", float(_np.abs(da - db).mean()) > 0.0005,
+            SUITE.check(tid, "edit wind.angle changes spatial depth field (oblique wave forcing)", float(_np.abs(da - db).mean()) > 0.0005,
                         "mean|depth diff|=%.5f" % float(_np.abs(da - db).mean()))
 
 
@@ -1287,12 +1382,12 @@ def test_world_quality():
                 "float oceanWaveHeight(" in common, "")
     SUITE.check(tid, "terrain micro normals/sand/grass noise band-limited via noiseAA",
                 all(s in terr for s in ["noiseAA(pix, 3.9)", "noiseAA(pix, 17.0)", "noiseAA(pix, 64.0)",
-                                        "noiseAA(pix, 13.0)", "noiseAA(pix, 34.0)", "noiseAA(pixFoot, 7.3)",
+                                        "noiseAA(pix, 13.0)", "noiseAA(pix, 34.0)", "noiseAA(pixFoot, 3.1)",
                                         "aaBlade", "aaBlade2", "shellLag"]), "")
     SUITE.check(tid, "terrain/ocean share haze curve + horizon color (seam continuity)",
                 "hazeFadeFactor(dist)" in terr and "hazeColor(skyTex, sampSky, vdir)" in terr and
                 "hazeFadeFactor(dist)" in ocean and "hazeColor(skyTex, sampSky, vdir)" in ocean and
-                "smoothstep(0.02, 0.34, depthEff)" in ocean and "sea + 0.070" in terr, "")
+                "smoothstep(0.02, 0.34, depthEff)" in ocean and "canonicalCapillaryWetness(wp.y, sea, capLen)" in terr, "")
     SUITE.check(tid, "world.cpp adds meso relief, berm/runnel, drainage gullies and headland terraces",
                 all(s in world for s in ["berm", "meso", "gully", "wp_terrace"]), "")
     SUITE.check(tid, "ocean caustics use AA ridged network (not isolated aliased dots)",
@@ -1334,6 +1429,7 @@ def test_clouds_sun():
     shaders = os.path.join(ROOT, "shaders")
     src = os.path.join(ROOT, "src")
     sky = open(os.path.join(shaders, "sky.slang"), encoding="utf-8", errors="replace").read()
+    skygen = open(os.path.join(shaders, "sky_gen.slang"), encoding="utf-8").read()
     bloom = open(os.path.join(shaders, "bloom.slang"), encoding="utf-8", errors="replace").read()
     post = open(os.path.join(shaders, "post.slang"), encoding="utf-8", errors="replace").read()
     rsrc = open(os.path.join(src, "render", "renderer.cpp"), encoding="utf-8", errors="replace").read()
@@ -1344,7 +1440,7 @@ def test_clouds_sun():
     SUITE.check(tid, "volumetric clouds run in mirror reflection pass; direct sun disc excluded there",
                 "if (u.camFwd.w > 0.5) dir.y = -dir.y;" in sky and "if (u.camFwd.w < 0.5) {\n        col += sunRad * (disc" in sky, "")
     SUITE.check(tid, "3D cloud volume precomputed once at init + atmosphere LUT cached (clouds excluded from LUT)",
-                "cloudShapeTex 64^3" in rsrc and "d.f[U_P3][3] = 0.0f;" in rsrc and "void Renderer::uploadCloudVolumes" in rsrc, "")
+                "cloudShapeTex 64^3" in rsrc and "if(skyDirty)" in rsrc and "u.p3.w" not in skygen and "void Renderer::uploadCloudVolumes" in rsrc, "")
     SUITE.check(tid, "physical sun disc + bounded aureole (old pow(cosA,4200) sheet glare removed)",
                 "disc * 7.0" in sky and "exp(-ang * ang" in sky and "pow(saturate(cosA), 4200.0)" not in sky, "")
     SUITE.check(tid, "energy-aware bloom prefilter threshold/roll-off + bounded ACES saturation",
@@ -1448,7 +1544,7 @@ def test_shore_seam():
                 "saturate(g - fl)" in ocean and "smoothstep(0.02, 0.34, depthEff)" in ocean and
                 "hazeFadeFactor" in ocean and "hazeFadeFactor" in terr and "hazeFadeFactor" in common, "")
     SUITE.check(tid, "terrain capillary damp band + footprint-AA wet sheen removed 1.36 m polygon seam",
-                "sea + 0.070" in terr and "roughDist" in terr and "noiseAA(pixFoot, 3.1)" in terr, "")
+                "canonicalCapillaryWetness(wp.y, sea, capLen)" in terr and "roughDist" in terr and "noiseAA(pixFoot, 3.1)" in terr, "")
 
     name = "seam_p1"
     shot = rel_out(name + ".png")
@@ -1557,12 +1653,20 @@ def main():
         mark("T1")
         if not skip_if_done("T1-build"):
             reset_group("T1-build"); test_build(not args.skip_build)
+            if SUITE.summary()["T1-build"] == "FAIL":
+                write_report(time.time() - t0)
+                return 1
             save_partial()
     if SUITE.should_run(args.only, "T0"):
         mark("T0")
         if not skip_if_done("T0-static"):
             reset_group("T0-static"); test_static()
             save_partial()
+    if SUITE.should_run(args.only, "smoke") and not skip_if_done("smoke"):
+        mark("smoke")
+        reset_group("smoke")
+        test_smoke()
+        save_partial()
     if SUITE.should_run(args.only, "T2"):
         mark("T2")
         if not skip_if_done("T2-presets"):

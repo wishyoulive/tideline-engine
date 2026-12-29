@@ -836,6 +836,12 @@ void updateLeafColors(Plant& p, const FoliageWeather& env){
     }
 }
 
+static double canopyWind(const Plant& p, const FoliageWeather& env){
+    double gust = 1.0 + 0.34 * std::sin(env.time * 1.3 + p.seed * 0.01) + 0.17 * std::sin(env.time * 3.3 + p.x * 0.21)
+                + 0.09 * std::sin(env.time * 7.7 + p.z * 0.37 + p.seed * 0.013);
+    return env.windSpeed * gust;
+}
+
 void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScale, const FoliageLocalEnv* local){
     if(p.dead || dt <= 0.0 || p.nodes.empty() || p.leaves.empty()) return;
     dt = clampd(dt, 0.0, 3600.0);
@@ -1132,8 +1138,7 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
         if(n.parent >= 0) p.nodes[(size_t)n.parent].effectiveDrag += n.effectiveDrag * 0.85;
     }
     // gusty wind vector (time varying)
-    double gust = 1.0 + 0.34 * std::sin(env.time * 1.3 + p.seed * 0.01) + 0.17 * std::sin(env.time * 3.3 + p.x * 0.21)
-                + 0.09 * std::sin(env.time * 7.7 + p.z * 0.37 + p.seed * 0.013);
+    const double windAtTenMetres = canopyWind(p,env);
     V3d wdir{std::sin(env.windDirRad), 0.0, std::cos(env.windDirRad)};
     double rhoAir = 1.225;
     double windStressAcc = 0.0; int stressN = 0;
@@ -1147,7 +1152,7 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
             if(n.kind == NodeKind::Leaf || n.kind == NodeKind::Root) continue;
             V3d wp{n.worldPos[0], n.worldPos[1], n.worldPos[2]};
             double hN = clampd(wp.y / 10.0, 0.25, 1.6);
-            double ws = env.windSpeed * gust * std::pow(hN, 0.14);
+            double ws = windAtTenMetres * std::pow(hN, 0.14);
             V3d wind = wdir * ws;
             // relative wind: node mid velocity from bend angular velocity approximated
             Q pq = (n.parent >= 0) ? qFromNode(p.nodes[(size_t)n.parent].worldQuat) : Q{0,0,0,1};
@@ -1239,16 +1244,17 @@ void FoliageSystem::stepDetached(double dt, const FoliageWeather& env){
     V3d wbase{std::sin(env.windDirRad), 0.0, std::cos(env.windDirRad)};
     for(auto& part : detached){
         part.ageS += dt;
-        if(part.resting) continue;
+        if(part.held || part.resting) continue;
         double gust = 1.0 + 0.20 * std::sin(env.time * 1.7 + part.plant * 0.7);
         V3d wind = wbase * (env.windSpeed * gust);
         V3d vel{part.vel[0], part.vel[1], part.vel[2]};
         V3d rel = wind - vel;
         double rs = len(rel);
-        V3d drag = rel * (0.5 * rho * 1.1 * std::max(part.dragArea, 1e-4) * rs / std::max(part.massKg, 1e-3));
-        vel.y += (-9.81 + drag.y) * dt;
-        vel.x += drag.x * dt;
-        vel.z += drag.z * dt;
+        // Exact quadratic drag relaxation for constant wind during this step.
+        // A light seed in a gale cannot overshoot the wind and diverge.
+        double k = 0.5 * rho * 1.1 * std::max(part.dragArea, 1e-4) * rs * dt / std::max(part.massKg, 1e-3);
+        vel = vel + rel * (k/(1+k));
+        vel.y -= 9.81 * dt;
         part.pos[0] += vel.x * dt;
         part.pos[1] += vel.y * dt;
         part.pos[2] += vel.z * dt;
@@ -1293,28 +1299,9 @@ void FoliageSystem::stepDetached(double dt, const FoliageWeather& env){
     }
 }
 
-int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
-    int bestPlant = -1, bestLeaf = -1;
-    double bestScore = 1e30;
-    for(size_t pi = 0; pi < plants.size(); ++pi){
-        Plant& p = plants[pi];
-        for(size_t li = 0; li < p.leaves.size(); ++li){
-            Leaf& lf = p.leaves[li];
-            if(lf.shape < LeafShape::FlowerCluster || !lf.alive || lf.abscised) continue;
-            if(lf.node < 0 || lf.node >= (int)p.nodes.size()) continue;
-            const SkeletonNode& nd = p.nodes[(size_t)lf.node];
-            double cx = nd.worldPos[0], cy = nd.worldPos[1], cz = nd.worldPos[2];
-            double dh = std::hypot(cx - x, cz - z);
-            double reachH = (lf.shape == LeafShape::CoconutCluster) ? 2.9 : 2.4;
-            double reachY = (lf.shape == LeafShape::CoconutCluster) ? 8.5 : 2.8;
-            if(dh > reachH) continue;
-            if(std::fabs(cy - (p.y + 1.4)) > reachY && p.y > cy - 0.5) continue;
-            double score = dh + 0.15 * std::max(0.0, cy - p.y);
-            if(score < bestScore){ bestScore = score; bestPlant = (int)pi; bestLeaf = (int)li; }
-        }
-    }
-    if(bestPlant < 0) return -1;
-    Plant& p = plants[(size_t)bestPlant];
+static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
+                       double x, double z, double vx, double vz, bool picked){
+    Plant& p = system.plants[bestPlant];
     Leaf& lf = p.leaves[(size_t)bestLeaf];
     SkeletonNode& nd = p.nodes[(size_t)lf.node];
     DetachedPart part;
@@ -1355,6 +1342,22 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
     auto hf = [&](int k){ hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13; return ((double)(hsh & 0xFFFFu) / 32768.0 - 1.0); };
     part.angVel[0] = hf(1) * 2.4; part.angVel[1] = hf(2) * 1.6; part.angVel[2] = hf(3) * 2.4;
     part.groundY = p.y;
+    // Estimate accessible storage mass from tissue fractions at detachment.
+    // Cell volumes are relative samples. Scale to the body's ballistic mass.
+    part.originalMassKg = part.massKg;
+    double volume = 0.0;
+    size_t samples = lf.firstCell < p.cells.size() ? std::min<size_t>(lf.cellCount,p.cells.size()-lf.firstCell) : 0;
+    for(size_t i = 0; i < samples; ++i) volume += p.cells[lf.firstCell+i].volume;
+    for(size_t i = 0; i < samples && volume > 0; ++i){
+        const PlantCell& cell = p.cells[lf.firstCell+i];
+        if(cell.type != CellType::Fruit || !cell.alive) continue;
+        double pulp = part.massKg * (cell.volume / volume) * sat(1-cell.wall) * sat(cell.health);
+        double water = pulp * (0.80 * sat(cell.water));
+        double starch = (pulp-water) * sat(0.75 + cell.carbon / std::max(pulp, 1e-9));
+        part.waterKg += water;
+        part.dryFoodKg += starch;
+    }
+    part.saltKg = 0.035 * sat(lf.saltLoad) * part.waterKg;
     // detach from plant: cells die, physiology stops investing in it, geometry is reposed in snapshot
     lf.abscised = true; lf.alive = false; lf.health = 0.0;
     for(uint32_t c = 0; c < lf.cellCount; ++c){
@@ -1362,9 +1365,35 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
         if(ci < p.cells.size()){ p.cells[ci].alive = 0; p.cells[ci].chlorophyll = 0.0; }
     }
     p.deadLeaves++;
-    detached.push_back(part);
-    updateSnapshot();
+    if(!picked) part.vel[0] = part.vel[1] = part.vel[2] = 0.0;
+    system.detached.push_back(part);
     return (int)lf.shape;
+}
+
+int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
+    int bestPlant = -1, bestLeaf = -1;
+    double bestScore = 1e30;
+    for(size_t pi = 0; pi < plants.size(); ++pi){
+        Plant& p = plants[pi];
+        for(size_t li = 0; li < p.leaves.size(); ++li){
+            Leaf& lf = p.leaves[li];
+            if(lf.shape < LeafShape::FlowerCluster || !lf.alive || lf.abscised) continue;
+            if(lf.node < 0 || lf.node >= (int)p.nodes.size()) continue;
+            const SkeletonNode& nd = p.nodes[(size_t)lf.node];
+            double cx = nd.worldPos[0], cy = nd.worldPos[1], cz = nd.worldPos[2];
+            double dh = std::hypot(cx - x, cz - z);
+            double reachH = (lf.shape == LeafShape::CoconutCluster) ? 2.9 : 2.4;
+            double reachY = (lf.shape == LeafShape::CoconutCluster) ? 8.5 : 2.8;
+            if(dh > reachH) continue;
+            if(std::fabs(cy - (p.y + 1.4)) > reachY && p.y > cy - 0.5) continue;
+            double score = dh + 0.15 * std::max(0.0, cy - p.y);
+            if(score < bestScore){ bestScore = score; bestPlant = (int)pi; bestLeaf = (int)li; }
+        }
+    }
+    if(bestPlant < 0) return -1;
+    int shape = detachOrgan(*this,bestPlant,bestLeaf,x,z,vx,vz,true);
+    updateSnapshot();
+    return shape;
 }
 
 void FoliageSystem::clear(){
@@ -1391,6 +1420,22 @@ void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScal
         uint32_t beforeLeaves = (uint32_t)p.leaves.size();
         const FoliageLocalEnv* le = (locals && pi < locals->size()) ? &(*locals)[pi] : nullptr;
         stepPlant(p, dt, env, growthScale, le);
+        // Gust drag can tear storage organs free. Estimate stalk strength from
+        // tissue section, projected area, turgor and damage. Detached bodies
+        // then follow the exact same contact and consumption path as harvests.
+        if(dt > 0 && env.windSpeed > 0 && !p.dead){
+            double speed = canopyWind(p,env);
+            double pressure = 0.5*1.225*speed*speed;
+            // Skip leaf scans when pressure is below the minimum attachment strength.
+            if(pressure > 130*0.25*0.65) for(size_t li = 0; li < p.leaves.size(); ++li){
+                const auto& lf = p.leaves[li];
+                if(lf.shape < LeafShape::FlowerCluster || !lf.alive || lf.abscised) continue;
+                if(lf.node < 0 || size_t(lf.node) >= p.nodes.size()) continue;
+                double strength = (130*lf.area + 11000*lf.width*lf.thickness)
+                                * (0.25+0.75*lf.health) * (0.65+0.35*lf.turgor);
+                if(pressure*lf.area > strength) detachOrgan(*this,pi,li,0,0,0,0,false);
+            }
+        }
         if(p.nodes.size() != beforeNodes || p.leaves.size() != beforeLeaves) structureChanged = true;
     }
     if(structureChanged) structureVersion++;
@@ -1405,22 +1450,10 @@ void FoliageSystem::updateSnapshot(){
     snapshot.nodes.reserve((size_t)totalNodes);
     snapshot.plants.reserve((size_t)totalPlants);
     snapshot.nodePlant.reserve((size_t)totalNodes);
-    std::vector<std::pair<uint64_t, size_t>> detMap;
-    detMap.reserve(detached.size());
-    for(size_t di = 0; di < detached.size(); ++di)
-        detMap.push_back({((uint64_t)detached[di].plant << 32) | detached[di].node, di});
-    auto findDetached = [&](uint32_t pl, uint32_t nd) -> const DetachedPart* {
-        uint64_t key = ((uint64_t)pl << 32) | nd;
-        for(const auto& kv : detMap) if(kv.first == key) return &detached[kv.second];
-        return nullptr;
-    };
-    // map snapshot node index per plant for detached override
-    const DetachedPart* dummy = nullptr; (void)dummy;
-    uint64_t globalNodeBase = 0;
-    std::vector<uint64_t> plantNodeBase(plants.size(), 0);
-    for(size_t i = 0; i < plants.size(); ++i){ plantNodeBase[i] = globalNodeBase; globalNodeBase += plants[i].nodes.size(); }
+    snapshot.plantNodeBase.resize(plants.size());
     for(size_t pi = 0; pi < plants.size(); ++pi){
         const Plant& p = plants[pi];
+        snapshot.plantNodeBase[pi] = uint32_t(snapshot.nodes.size());
         // aggregate leaf optics
         double area = 0.0, chl = 0.0, sen = 0.0, wet = 0.0, salt = 0.0, health = 0.0, back = 0.0;
         for(const auto& lf : p.leaves){
@@ -1447,29 +1480,36 @@ void FoliageSystem::updateSnapshot(){
             FoliageGpuNode gn{};
             gn.pos[0] = (float)n.worldPos[0]; gn.pos[1] = (float)n.worldPos[1]; gn.pos[2] = (float)n.worldPos[2];
             gn.scale = 1.0f;
-            const DetachedPart* dp = findDetached((uint32_t)pi, ni);
-            if(dp){
-                Q pq = qFromNode(dp->quat);
-                V3d off = qrot(pq, V3d{dp->centerLocal[0], dp->centerLocal[1], dp->centerLocal[2]});
-                gn.pos[0] = (float)(dp->pos[0] - off.x);
-                gn.pos[1] = (float)(dp->pos[1] - off.y);
-                gn.pos[2] = (float)(dp->pos[2] - off.z);
-                gn.quat[0] = (float)dp->quat[0]; gn.quat[1] = (float)dp->quat[1];
-                gn.quat[2] = (float)dp->quat[2]; gn.quat[3] = (float)dp->quat[3];
-                gn.scale = 1.0f;
-            } else {
-                if(n.kind == NodeKind::Leaf && n.leafIndex < p.leaves.size()){
-                    const Leaf& lf = p.leaves[n.leafIndex];
-                    if(lf.abscised || !lf.alive) gn.scale = 0.0f;
-                }
-                gn.quat[0] = (float)n.worldQuat[0]; gn.quat[1] = (float)n.worldQuat[1];
-                gn.quat[2] = (float)n.worldQuat[2]; gn.quat[3] = (float)n.worldQuat[3];
+            if(n.kind == NodeKind::Leaf && n.leafIndex < p.leaves.size()){
+                const Leaf& lf = p.leaves[n.leafIndex];
+                if(lf.abscised || !lf.alive) gn.scale = 0.0f;
             }
+            gn.quat[0] = (float)n.worldQuat[0]; gn.quat[1] = (float)n.worldQuat[1];
+            gn.quat[2] = (float)n.worldQuat[2]; gn.quat[3] = (float)n.worldQuat[3];
             snapshot.nodes.push_back(gn);
             snapshot.nodePlant.push_back((uint32_t)pi);
         }
     }
     snapshot.structureVersion = structureVersion;
+    updateDetachedTransforms();
+}
+
+// One indexed pass over loose parts instead of a search per plant node. The
+// renderer can refresh a carried item between the slower plant simulation ticks.
+void FoliageSystem::updateDetachedTransforms(){
+    for(const auto& part : detached){
+        if(part.plant >= snapshot.plantNodeBase.size()) continue;
+        size_t index = snapshot.plantNodeBase[part.plant] + size_t(part.node);
+        if(index >= snapshot.nodes.size() || snapshot.nodePlant[index] != part.plant) continue;
+        FoliageGpuNode& node = snapshot.nodes[index];
+        node.scale = part.originalMassKg > part.massKg ? (float)std::cbrt(part.massKg/part.originalMassKg) : 1.0f;
+        Q q = qFromNode(part.quat);
+        V3d off = qrot(q, V3d{part.centerLocal[0],part.centerLocal[1],part.centerLocal[2]}) * node.scale;
+        node.pos[0] = float(part.pos[0]-off.x);
+        node.pos[1] = float(part.pos[1]-off.y);
+        node.pos[2] = float(part.pos[2]-off.z);
+        for(int k=0;k<4;++k) node.quat[k] = float(part.quat[k]);
+    }
 }
 
 uint32_t FoliageSystem::totalCells() const {

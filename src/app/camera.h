@@ -20,7 +20,7 @@ struct CameraCtl {
     float groundRate = 12.0f;   // walk eye-follow smoothing (1/s)
 
     void resetFromParams(Params& P);
-    void update(const InputState& in, float dt, const World& world, CameraState& cam, Params& P);
+    void update(const InputState& in, float dt, const World& world, CameraState& cam, Params& P, float walkingFactor = 1.0f);
 };
 
 } // namespace tl

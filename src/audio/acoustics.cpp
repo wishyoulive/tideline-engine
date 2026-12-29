@@ -1,5 +1,6 @@
 // Tideline Engine — audio acoustics / propagation math (phase 2 maximally-realistic audio).
 #include "audio/acoustics.h"
+#include "audio/rock_mesh.h"
 
 #include <algorithm>
 #include <cmath>
@@ -268,7 +269,16 @@ struct SceneHit {
     bool water = false;
     bool obstacle = false;
     float slope = 0.0f;
+    AcousticRockMesh::Hit rock;
 };
+
+// Open pores absorb part of the reflected/diffracted field. Model that fraction
+// with the same porous surface law as sediment, using the rock's flow resistivity.
+float rockResponse(const AcousticRockMesh::Hit& rock, int band, float cosine, float wet) {
+    if (rock.porosity <= 0 || rock.resistivity <= 0) return 1.0f;
+    float porous = porousReflectionMag(rock.resistivity, kBandCenterHz[band], cosine, wet);
+    return 1 - saturate01(rock.porosity) * (1 - porous);
+}
 
 bool rayEllipsoid(const AcousticObstacle& ob, float ox, float oy, float oz,
                   float dx, float dy, float dz, float tMax,
@@ -311,6 +321,13 @@ SceneHit traceSceneRay(const AcousticScene& sc, float ox, float oy, float oz,
             best.nx = nx; best.ny = ny; best.nz = nz;
             best.water = false; best.obstacle = true;
         }
+    }
+
+    if (sc.rockMesh && sc.rockMesh->intersect({ox,oy,oz}, {dx,dy,dz}, bestT, best.rock)) {
+        bestT = best.t = best.rock.t;
+        best.hit = best.obstacle = true;
+        best.px = ox + dx*bestT; best.py = oy + dy*bestT; best.pz = oz + dz*bestT;
+        best.nx = best.rock.normal.x; best.ny = best.rock.normal.y; best.nz = best.rock.normal.z;
     }
 
     // terrain march up to current nearest candidate
@@ -404,6 +421,8 @@ void reflectionBandsAt(const AcousticScene& sc, const SceneHit& h, float cosThet
     float wet = surfaceWetness(kind, sc, h);
     float sigmaEta = (kind == SurfaceKind::Water) ? sceneWaveRms(sc) : 0.0f;
     surfaceReflectionBands(kind, kBandCenterHz, clampf(cosTheta, 0.05f, 1.0f), wet, sigmaEta, outR);
+    if (h.obstacle && h.rock.t > 0)
+        for (int b = 0; b < kBands; ++b) outR[b] *= rockResponse(h.rock, b, cosTheta, wet);
 }
 
 bool segmentVisible(const AcousticScene& sc, float ax, float ay, float az,
@@ -411,9 +430,11 @@ bool segmentVisible(const AcousticScene& sc, float ax, float ay, float az,
     float dx = bx - ax, dy = by - ay, dz = bz - az;
     float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (dist < 1e-3f) return true;
-    // ellipsoids analytic
+    // Exact mesh and optional analytic primitives
     float invDist = 1.0f / dist;
     float ux = dx * invDist, uy = dy * invDist, uz = dz * invDist;
+    AcousticRockMesh::Hit rock;
+    if (sc.rockMesh && sc.rockMesh->intersect({ax,ay,az}, {ux,uy,uz}, dist-0.02f, rock)) return false;
     for (int i = 0; i < sc.obstacleCount; ++i) {
         float t, nx, ny, nz;
         if (rayEllipsoid(sc.obstacles[i], ax, ay, az, ux, uy, uz, dist - 0.02f, t, nx, ny, nz))
@@ -464,7 +485,28 @@ void occlusionBandGains(const AcousticScene& sc, float ax, float ay, float az,
             }
         }
     }
-    if (bestH <= 0.02f) return;
+    // Test the actual segment first, including thin rocks between terrain samples.
+    // Estimate a single diffraction edge by lifting the blocked segment until
+    // it clears the mesh. This also handles vertical facets and separated rocks.
+    AcousticRockMesh::Hit rock;
+    V3 direction = V3{dx,dy,dz} / dist;
+    if (sc.rockMesh && sc.rockMesh->intersect({ax,ay,az}, direction, dist-0.001f, rock)) {
+        float low = 0, high = sc.rockMesh->top() - std::min(ay,by) + 0.01f;
+        float t = rock.t;
+        for (int i = 0; i < 8; ++i) {
+            float mid = (low + high) * 0.5f;
+            AcousticRockMesh::Hit edge;
+            if (sc.rockMesh->intersect({ax,ay+mid,az}, direction, dist-0.001f, edge)) {
+                low = mid;
+                t = edge.t;
+            } else high = mid;
+        }
+        if (high > bestH) {
+            bestX = ax + direction.x*t;
+            bestY = ay + direction.y*t + high;
+            bestZ = az + direction.z*t;
+        }
+    } else if (bestH <= 0.02f) return;
     float d1x = bestX - ax, d1y = bestY - ay, d1z = bestZ - az;
     float d2x = bx - bestX, d2y = by - bestY, d2z = bz - bestZ;
     float d1 = std::sqrt(d1x * d1x + d1y * d1y + d1z * d1z);
@@ -472,7 +514,8 @@ void occlusionBandGains(const AcousticScene& sc, float ax, float ay, float az,
     float delta = std::max(0.0f, d1 + d2 - dist);
     (void)bestU;
     diffractionBandGains(delta, speed, outGain);
-    for (int b = 0; b < kBands; ++b) outGain[b] = clampf(outGain[b], 0.015f, 1.0f);
+    for (int b = 0; b < kBands; ++b) outGain[b] = clampf(
+        outGain[b] * rockResponse(rock, b, -dot(direction,rock.normal), 0.4f), 0.015f, 1.0f);
 }
 
 void addTap(PropSnapshot& snap, float delayL, float delayR,
@@ -563,6 +606,11 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
     const float sigmaEta = std::max(scene.waveRmsHeight, 0.0f);
     float directEnergy[kBands]{};
 
+    auto bounceVisible = [&](float x, float y, float z, const SurfSource& src) {
+        return segmentVisible(scene, lx, ly, lz, x, y, z, 0.0f) &&
+               segmentVisible(scene, x, y, z, src.x, src.y, src.z, 0.0f);
+    };
+    float activitySum = 0;
     auto addSurfSource = [&](const SurfSource& src) {
         if (out.surfCount >= kMaxSurfSrc) return;
         float dx = src.x - lx, dy = src.y - ly, dz = src.z - lz;
@@ -588,6 +636,12 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
         ps.dirRight = (hx / std::max(dist, 0.01f));
         ps.dirFwd = (hf / std::max(dist, 0.01f));
         ps.dirUp = (dy / std::max(dist, 0.01f));
+        if (src.activity > 0) {
+            float activity = saturate01(src.activity) * spread * diff[2];
+            out.eventPan += ps.dirRight * activity;
+            activitySum += activity;
+            out.eventActivity = std::max(out.eventActivity, activity);
+        }
         if (!underwater) {
             for (int b = 0; b < kBands; ++b) {
                 float air = std::pow(10.0f, -alpha[b] * dist / 20.0f);
@@ -607,7 +661,7 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
             for (int b = 0; b < kBands; ++b) {
                 float att = std::exp(-out.bubbleExtinction[b] * std::min(waterPath, 4.0f));
                 float base = norm * strength * cone * out.pressureGain * (10.0f / (10.0f + waterPath))
-                           * att;
+                           * att * diff[b];
                 ps.gain[0][b] = base * hrtfL[b];
                 ps.gain[1][b] = base * hrtfR[b];
                 directEnergy[b] += ps.gain[0][b] * ps.gain[0][b] + ps.gain[1][b] * ps.gain[1][b];
@@ -617,7 +671,6 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
             // bottom reflection path (image source across bottom sediment impedance)
             float groundY = terrainAt(scene, lx, lz);
             if (groundY > scene.seaLevel - 0.2f) groundY = scene.seaLevel - std::max(3.0f, depth * 2.0f);
-            float D = std::max(0.5f, scene.seaLevel - groundY);
             float imgY = 2.0f * groundY - src.y;
             float vdiff = ly - imgY; // 2D - depth
             float bPath = std::sqrt(horiz * horiz + vdiff * vdiff);
@@ -631,11 +684,14 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
                 gl[b] = base * hrtfL[b];
                 gr[b] = base * hrtfR[b];
             }
-            addTap(out, bPath / cWater + 0.5f * itd, bPath / cWater - 0.5f * itd, gl, gr);
+            float t = (ly-groundY) / std::max(0.001f,vdiff);
+            if (t > 0 && t < 1 && bounceVisible(lx+dx*t, groundY, lz+dz*t, src))
+                addTap(out, bPath / cWater + 0.5f * itd, bPath / cWater - 0.5f * itd, gl, gr);
         }
         out.surf[out.surfCount++] = ps;
     };
     for (int i = 0; i < nSrc; ++i) addSurfSource(scene.surfSources[i]);
+    if (activitySum > 0) out.eventPan /= activitySum;
 
     if (underwater) {
         // Pressure-release surface + impedance bottom give a short underwater reverberant field.
@@ -672,7 +728,8 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
                 if (t > 0.0f && t < 1.0f) {
                     float bx = lx + (src.x - lx) * t;
                     float bz = lz + (src.z - lz) * t;
-                    if (terrainAt(scene, bx, bz) < scene.seaLevel - 0.02f) {
+                    if (terrainAt(scene, bx, bz) < scene.seaLevel - 0.02f &&
+                        bounceVisible(bx,scene.seaLevel,bz,src)) {
                         float pLen = std::sqrt(horiz * horiz + (my - ly) * (my - ly));
                         float cosInc = std::fabs(scene.seaLevel - ly) /
                                        std::max(0.05f, std::sqrt((bx - lx) * (bx - lx) + (bz - lz) * (bz - lz) +
@@ -715,7 +772,8 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
                         float bx = lx + (src.x - lx) * t;
                         float bz = lz + (src.z - lz) * t;
                         float bg = terrainAt(scene, bx, bz);
-                        if (std::fabs(bg - planeY) < 0.35f && bg > scene.seaLevel + 0.02f) {
+                        if (std::fabs(bg - planeY) < 0.35f && bg > scene.seaLevel + 0.02f &&
+                            bounceVisible(bx,bg,bz,src)) {
                             SceneHit bounce;
                             bounce.px = bx; bounce.py = bg; bounce.pz = bz;
                             bounce.nx = 0; bounce.ny = 1; bounce.nz = 0;
@@ -787,7 +845,6 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
 
         // arrival HRTF for first hit direction
         float arrX = h1.px - lx, arrY = h1.py - ly, arrZ = h1.pz - lz;
-        float arrD = std::max(0.05f, std::sqrt(arrX * arrX + arrY * arrY + arrZ * arrZ));
         float az1 = std::atan2((arrX * rgtX + arrZ * rgtZ), (arrX * fwdX + arrZ * fwdZ));
         float el1 = std::atan2(arrY, std::max(std::sqrt(arrX * arrX + arrZ * arrZ), 0.05f));
         float itd1 = hrtfItdSeconds(az1, speed);

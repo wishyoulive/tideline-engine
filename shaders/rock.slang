@@ -3,6 +3,7 @@
 // canonical capillary wet band (shoreTex.r) / underwater spectral absorption + caustics.
 // Vertex layout 48 B: pos, nrm, localQ (normalized boulder frame), ao, rockId, fresh flags.
 #include "common.slang"
+#include "rock_salt.slangh"
 
 [[vk::binding(1, 0)]] SamplerState sampClamp;
 [[vk::binding(2, 0)]] Texture2D<float4> skyTex;
@@ -53,8 +54,7 @@ float4 depth_vs_main(VSIn i) : SV_Position {
 }
 
 [shader("fragment")]
-float4 depth_fs_main() : SV_Target {
-    return float4(0.0, 0.0, 0.0, 1.0);
+void depth_fs_main() {
 }
 
 float3 mineralColor(float u, float v, float4 mix) {
@@ -263,6 +263,10 @@ float4 rock_fs_main(VSOut i) : SV_Target {
 
     // ---------------- canonical wetness (shoreTex.r) + capillary wet band + algae ----------------
     float surfHere = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
+    // The solver bed includes the top of each rock. A dry obstacle has no
+    // liquid surface at that height. Use the marine datum until water returns.
+    float dryCell = 1.0 - smoothstep(SWASH_DRY_EPS, 0.005, swashDepthAt(swashTex, p));
+    surfHere = lerp(surfHere, min(surfHere, sea), dryCell * swashDomainWeight(p, 2.0));
     float bed = heightSample(heightTex, sampClamp, p);
     float wet;
     float canonicalOn = step(0.5, u.p12.z);
@@ -275,38 +279,44 @@ float4 rock_fs_main(VSOut i) : SV_Target {
         float wMix = (inShore > 0.5) ? saturate(swashDomainWeight(p, 2.0)) : 0.0;
         wet = lerp(fallbackWet, sw, wMix);
         // capillary rise band above the instantaneous water surface (run-up aware)
-        float capBand = smoothstep(surfHere + capLen, surfHere - 0.02, wp.y);
+        float capBand = 1.0 - smoothstep(surfHere - 0.02, surfHere + capLen, wp.y);
         wet = max(wet, capBand * 0.86);
     } else {
-        float inside; float4 swR = swashSample(swashTex, p, inside); float4 bdR = swashSample(bedTex, p, inside);
+        float inside; float4 bdR = swashSample(bedTex, p, inside);
         float wetMap = inside > 0.5 ? clamp(bdR.r, 0.0, 1.0) : 0.0;
-        wet = smoothstep(surfHere + 0.35, surfHere - 0.08, wp.y);
-        wet = max(wet, wetMap * smoothstep(surfHere + 0.75, surfHere - 0.02, wp.y) * 0.90);
-        wet = max(wet, smoothstep(sea + 0.75, sea + 0.05, wp.y) * 0.20);
+        wet = 1.0 - smoothstep(surfHere - 0.08, surfHere + 0.35, wp.y);
+        wet = max(wet, wetMap * (1.0 - smoothstep(surfHere - 0.02, surfHere + 0.75, wp.y)) * 0.90);
+        wet = max(wet, (1.0 - smoothstep(sea + 0.05, sea + 0.75, wp.y)) * 0.20);
     }
-    wet = clamp(wet, 0.0, 1.0);
+    wet = max(wet, 1.0 - smoothstep(surfHere, surfHere + 0.02, wp.y));
+    float wind = saturate(u.p1.w / 16.0);
+    float sprayHeight = max(0.08, u.p5.z) + 0.12 + 0.28 * wind + 0.18 * saturate(u.p2.x);
+    float marineReach = 1.0 - smoothstep(0.2, 2.0, (wp.y - max(sea, surfHere)) / sprayHeight);
     // algae / barnacle band from the canonical wet transition instead of a painted waterline
-    float band = exp(-pow((wet - 0.56) / 0.26, 2.0)) * (1.0 - 0.55 * fresh);
+    float wetOffset = (wet - 0.56) / 0.26;
+    float band = exp(-wetOffset * wetOffset) * (1.0 - 0.55 * fresh) * marineReach;
     float algaeN = fbm2(p * 9.0 + wp.y * 4.0, 3, 731u);
-    float algae = saturate(band * (0.30 + 0.85 * algaeN) + wet * 0.22 * algaeN) * (1.0 - 0.5 * fresh);
+    float algae = saturate(band * (0.30 + 0.85 * algaeN) + wet * 0.22 * algaeN * marineReach) * (1.0 - 0.5 * fresh);
     alb = lerp(alb, float3(0.070, 0.080, 0.042), algae * 0.46);
     float fleck = smoothstep(0.90, 0.975, hash21(p * 38.0 + wp.y * 22.0, 741u)) * band * (1.0 - fresh * 0.5);
     alb = lerp(alb, float3(0.58, 0.56, 0.50), fleck * 0.55);
     // wet darkening (porosity + material wet darkening), sand contact darkening
+    float rain = saturate(u.p18.z * (1.0 - u.p18.w));
+    wet = saturate(max(wet, rain * (0.55 + 0.45 * upFacing)));
     alb *= lerp(1.0, 1.0 - wetDark, wet);
-    float contact = smoothstep(0.20, 0.0, wp.y - bed);
+    float contact = 1.0 - smoothstep(0.0, 0.20, wp.y - bed);
     alb *= lerp(1.0, 0.72, contact);
 
     // ---------------- lighting ----------------
     float3 V = normalize(u.camPosTime.xyz - wp);
     float3 L = u.sunDir.xyz;
     float3 sunRadFull = sunLightRadiance();
-    float3 sunRad = sunRadFull * 1.80;
+    float3 sunRad = sunRadFull;
+    // Match the refracted sand bed. The near-sun horizon is a poor estimate
+    // of diffuse skylight, especially when the sun is close to the water.
+    float3 skyAmb = skyIrradiance(skyTex, sampSky, L) / PI;
+    float3 amb = skyAmb;
     bool camUnder = (passMode < 0.5) && (u.p6.w > 0.5);
-    float3 E_skyR = skyIrradiance(skyTex, sampSky, L);
-    float3 skyUp = sampleSky(skyTex, sampSky, float3(0.0, 1.0, 0.0));
-    float3 skyHor = sampleSky(skyTex, sampSky, normalize(float3(L.x, 0.08, L.z)));
-    float3 amb = (skyUp * 0.30 + skyHor * 0.22) * 1.85;
     float wDepth = max(surfHere - wp.y, 0.0);
     float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wDepth));
     float3 caustic = uwCausticLight(p, t);
@@ -326,14 +336,28 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     }
 
     float ndl = saturate(dot(N, L));
-    float sh = shadowFactor(wp + N * 0.09, ndl, shadowTex, sampClamp) * cloudShadowTrans(wp, L);
-    float bounce = saturate(1.0 - wp.y * 0.35 + 0.2) * 0.30 * smoothstep(1.0, -0.2, N.y);
-    float3 col = alb * (sunRad * (ndl * sh + bounce * ao * float3(1.05, 0.86, 0.62)) + amb * ao);
+    float sh = shadowFactor(wp + N * 0.025, ndl, shadowTex) * cloudShadowTrans(wp, L);
+    // Evaporating spray leaves a pale, rough halite bloom. Wetness carries
+    // the shore's drying history. Rewetting redissolves the equilibrium solid.
+    float sunFlux = saturate(dot(sunRadFull, float3(0.2126, 0.7152, 0.0722)) / 6.0);
+    float exposure = saturate(0.28 * wind + 0.85 * sh * saturate(dot(normalize(i.wn), L)) * sunFlux);
+    float brine = rockBrineLoad(porosity, M.p[1].x, marineReach);
+    float solid = rockHaliteMass(brine, u.p9.w, wet, exposure, rain);
+    // Prefer pore mouths, joints and grain boundaries. Reuse the material's
+    // footprint-filtered detail so crystal flecks stay attached to the rock.
+    float sites = saturate(0.45 + 1.7 * (mott - 0.5) + 0.45 * poreMask + 0.22 * crack
+                         + 0.80 * (g2 - 0.5) * aaFine + 0.65 * (micro - 0.5) * aaMicro);
+    // Optical half-coverage around 1.5 micrometres at 2165 kg/m^3.
+    float crust = (solid / (solid + 0.00325)) * sites * (0.65 - 0.42 * fresh);
+    alb = lerp(alb, float3(0.83, 0.82, 0.78), crust);
+    float bounce = saturate(1.0 - wp.y * 0.35 + 0.2) * 0.30 * (1.0 - smoothstep(-0.2, 1.0, N.y));
+    float3 col = alb * (sunRad * (ndl * sh + bounce * ao * saturate(L.y) * float3(1.05, 0.86, 0.62)) / PI + amb * ao);
 
     // ---------------- specular / wet sheen ----------------
     float roughBase = M.p[5].z;
     float rough = lerp(clamp(roughBase + 0.18 * (macro - 0.5), 0.45, 0.95), 0.20, wet);
     rough = clamp(rough * (0.90 + 0.22 * (1.0 - aaMicro)) - 0.15 * saturate(cement), 0.10, 0.95);
+    rough = lerp(rough, 0.90, crust);
     float spec = ggxSpec(N, L, V, rough);
     col += sunRad * spec * ndl * sh * (0.25 + 0.55 * wet + 0.10 * fresh);
     if (wet > 0.02) {

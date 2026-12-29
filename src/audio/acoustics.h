@@ -117,6 +117,8 @@ struct PropSnapshot {
     float meanReflect = 0.2f;
     float bubbleExtinction[kBands] = { 0.0f, 0.0f, 0.0f, 0.0f };
     float pressureGain = 1.0f;
+    float eventActivity = 0.0f;       // strongest audible tile
+    float eventPan = 0.0f;            // activity-weighted bearing
 };
 
 // Deterministic propagation build: direct shoreline emitters with ISO air absorption,

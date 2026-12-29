@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = os.path.join(ROOT, "build", "tideline.exe")
+EXE = os.path.join(ROOT, "build", "tideline.exe" if os.name == "nt" else "tideline")
 OUT = os.path.join(ROOT, "shots", "extreme")
 os.makedirs(OUT, exist_ok=True)
 

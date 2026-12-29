@@ -309,6 +309,7 @@ ConsoleAction consoleExec(Console& c, const std::string& line, int wrapCols, con
         consoleAppend(c,
             "console  : help | clear | quit | screenshot | cam | fps\n"
             "params   : list [prefix] | get <path> | set <path> <expr> | describe <path> | reset <path>|all | eval <expr>\n"
+            "walking    F walk/fly | E harvest | G lift/drop loose objects | X eat a portion | Shift run | stop to rest\n"
             "keys     : Enter run | Up/Down history | Left/Right/Home/End/Del edit | Tab indent | ~ close\n"
             "examples : set swash.inflow.amp 0.1 | get swash.inflow.period | list swash. | describe ocean.tide",
             wrapCols);

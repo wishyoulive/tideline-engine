@@ -38,6 +38,9 @@ struct World {
     std::vector<RockRec> rocks;           // up to 64 boulders
     std::vector<uint8_t> matTex;          // 1024x640 RGBA8 (SWASH grid): matId, flags, d50 class, manning mul
     uint32_t seed = 1337;
+    // Preserve the reference beach and derive independent deterministic streams
+    // for terrain, stone and vegetation on other maps.
+    uint32_t variation() const { return seed ^ 1337u; }
 
     void generate(uint32_t s);
     float heightAt(float x, float z) const;

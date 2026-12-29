@@ -1,5 +1,6 @@
 #pragma once
 #include "gpu/vk.h"
+#include "audio/rock_mesh.h"
 #include "world/world.h"
 #include "core/math.h"
 #include "sim/coast_contract.h"
@@ -14,7 +15,7 @@ namespace tl {
 
 // UBO layout: 60 float4 slots, must match shaders/common.slang FrameUB exactly.
 // 0..26 = legacy slots, 27..31 = W5 p13..p17 (quality/clouds/flare), 32..35 = reflection VP rows,
-// 36..58 = shared WaveUB (hdr[3], compA[10], compB[10], 368 B), 59 = p18 (water clarity/spare).
+// 36..58 = shared WaveUB (hdr[3], compA[10], compB[10], 368 B), 59 = p18 (water optics and precipitation).
 struct UboData { float f[60][4]; };
 struct WaveUboData { float f[23][4]; };
 
@@ -43,9 +44,9 @@ public:
     int RW = 0, RH = 0;      // reflection target size
     int VW = 0, VH = 0;      // 3D scene render target size (render.scale of W,H; UI/post stay W,H)
     int BW = 0, BH = 0;      // bloom target size
+    int requestedShadow = 0;  // remember failed requests so a fallback is stable
     int SH = 2048;           // shadow map size
     int particleCount = 160000;
-    float renderScale = 1.0f;
 
     // public state for main / console
     bool skyDirty = true;
@@ -66,6 +67,7 @@ public:
     void rebuildFoliageMesh();
     void uploadFoliageBuffers();
     void stepFoliage(double time, float dt);
+    std::vector<phys::fol::DetachedPart>& harvestedParts(){ return foliage.detached; }
     int harvestNear(float x, float z, float vx, float vz); // E key harvest/detach foliage organ
     // Player interaction state (walk mode): feet world position, velocity, and a 0..1
     // footstep impulse (non-zero on the frame a foot lands). Feeds the particle emission
@@ -86,6 +88,8 @@ public:
     bool dumpSim(const std::string& prefix);
     bool swashReady() const { return swashInited; }
     double swashInitialVolume() const { return simInitVolume; }
+    AcousticRockMesh rockAudioMesh;
+    const float* shoreAudioTiles() const { return coastBackend == 1 && swTileShoreValid ? swTileShoreData.data() : nullptr; }
     const SwashAudioStats& swashAudioStats() const { return swAudio; }
     const WaveUboData& waveField() const { return waveData; }
     bool cameraUnderwater() const { return lastCamUnder; }
@@ -129,7 +133,7 @@ private:
     Buf worldDataBuf;            // SSBO: MaterialRec[32] + RockRec[64]
     WaveUboData waveData{};
     float waveKey[8] = {-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f};
-    VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE, sampNoise = VK_NULL_HANDLE;
+    VkSampler sampClamp = VK_NULL_HANDLE, sampSky = VK_NULL_HANDLE, sampNoise = VK_NULL_HANDLE, sampShadow = VK_NULL_HANDLE;
     // GPU timestamp query pool (per-pass performance diagnostics; gracefully disabled if unsupported)
     VkQueryPool tsPool = VK_NULL_HANDLE;
     bool tsValid = false;
@@ -139,6 +143,10 @@ private:
     int perfFrameCounter = 0;
     uint64_t tsPrev[8]{};
     // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
+    static constexpr int FOOTPRINT_RES = 2048;
+    struct FootprintBounds {
+        int x0 = FOOTPRINT_RES, z0 = FOOTPRINT_RES, x1 = -1, z1 = -1;
+    } footprintDirty;
     Img footprintImg;
     Buf footprintStaging;
     Buf coastStage[5];             // persistent upload staging: state, bed, foam, foamAux, shore
@@ -159,12 +167,19 @@ private:
     std::vector<float> swTileShoreData; // per-tile mean wetness, bed dz, wet+foam proxy
     bool swTileShoreValid = false;
     SwashAudioStats swAudio;
+    uint32_t precipitationCount = 0;
     bool lastCamUnder = false;
     float lastCamDepth = 0.0f;
     std::vector<uint8_t> footprintCpu;
     int footprintStamps = 0;
 
     // meshes
+    // Bounds in the horizontal plane also cover moving water and the mirrored camera.
+    struct Batch {
+        uint32_t first, count;
+        float x, z, halfX, halfZ;
+    };
+    std::vector<Batch> terrainBatches, oceanBatches, rockBatches;
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
     // Procedural cellular foliage
     phys::fol::FoliageSystem foliage;
@@ -176,8 +191,12 @@ private:
     std::vector<phys::fol::FoliageLocalEnv> foliageLocals;
     uint64_t foliageMeshVersion = 0;
     uint32_t foliageIndexCount = 0, foliageVertexCount = 0;
-    struct FoliageDrawRange { float cx=0, cz=0, radius=0; uint32_t first=0, count=0; };
+    struct FoliageDrawRange {
+        float cx=0, cz=0, radius=0, plantRadius=0;
+        uint32_t first=0, count=0, coarseFirst=0, coarseCount=0;
+    };
     std::vector<FoliageDrawRange> foliageRanges;
+    std::vector<uint32_t> foliagePlantRange;
     uint32_t foliageNodeCap = 0, foliagePlantCap = 0;
     Buf foliageVB, foliageIB, foliageNodeBuf, foliagePlantBuf;
 
@@ -210,7 +229,6 @@ private:
     bool swapchainReady = false;
     bool swapOutOfDate = false;
     bool swapFormatSrgb = false;
-    bool uiUploadPending = false;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat swapFormat = VK_FORMAT_B8G8R8A8_UNORM;
     VkExtent2D swapExtent{};
@@ -267,7 +285,8 @@ private:
     void cmdBloom(VkCommandBuffer cmd);
     void cmdPostLdr(VkCommandBuffer cmd);
     void cmdPostSwap(VkCommandBuffer cmd, uint32_t imageIndex);
-    void cmdUploadUi(VkCommandBuffer cmd);
+    void cmdUploadUi(VkCommandBuffer cmd, int rows);
+    void cmdUploadFootprints(VkCommandBuffer cmd);
     void createRenderPasses();
     void createPipelines();
     void createDescriptorSets();
@@ -307,6 +326,7 @@ struct UiImage {
     int w = 0, h = 0;
     std::vector<uint8_t> pixels;
     bool dirty = true;
+    int dirtyRows = 0;  // Positive values limit the upload to the top rows. Zero uploads the full image.
 };
 
 } // namespace tl

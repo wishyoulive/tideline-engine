@@ -56,7 +56,12 @@ struct DetachedPart {
     double centerLocal[3] = {0,0,0};
     double massKg = 0.05, radius = 0.08, dragArea = 0.01;
     double ageS = 0.0, groundY = 0.0;
-    bool resting = false;
+    bool resting = false, held = false;
+    // The storage tissue belongs to this object even after dropping it. Salt is
+    // included in the wet mass. Consumed dry matter excludes structural fibre.
+    double waterKg = 0, dryFoodKg = 0, saltKg = 0;
+    double originalMassKg = 0;
+    double servingKg() const { return waterKg + dryFoodKg; }
 };
 
 // Optional per-plant local environment sampled from the live coastal solver (tile readback):
@@ -180,6 +185,7 @@ struct FoliageGpuPlant {
 struct FoliageSnapshot {
     std::vector<FoliageGpuNode> nodes;
     std::vector<FoliageGpuPlant> plants;
+    std::vector<uint32_t> plantNodeBase; // first snapshot node per plant
     std::vector<uint32_t> nodePlant; // plant index per node (for mesh association, optional)
     uint64_t structureVersion = 0;
 };
@@ -206,6 +212,7 @@ struct FoliageSystem {
     // Returns leaf shape value (4..7) on success, -1 if nothing is in reach.
     int harvestNearest(double x, double z, double vx, double vz);
     void updateSnapshot();
+    void updateDetachedTransforms();
     uint32_t totalCells() const;
     uint32_t totalLeaves() const;
     uint32_t totalNodes() const;

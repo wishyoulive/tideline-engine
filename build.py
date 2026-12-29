@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tideline Engine build driver.
-Portable: uses Zig's bundled Clang/C++ runtime (no Visual Studio/CMake), Slang for SPIR-V.
+Windows uses Zig, Linux uses system C/C++ compilers. Both use Slang for SPIR-V.
 Compiles shaders -> embeds SPIR-V -> compiles changed C++ units -> links standalone exe.
 """
+from concurrent.futures import ThreadPoolExecutor
 import os, sys, subprocess, time, glob, shutil, hashlib
+from tools.setup import DEST as SLANG_DIR
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(ROOT, "build")
@@ -22,8 +24,8 @@ def find_tool(names, extra_dirs=()):
                 if os.path.isfile(p): return p
     return None
 
-ZIG = find_tool(["zig"])
-SLANGC = find_tool(["slangc"], [os.path.join(ROOT, "tools", "bin", "slang")])
+WINDOWS = sys.platform == "win32"
+SLANGC = find_tool(["slangc"], [SLANG_DIR / "bin", os.path.join(ROOT, "tools", "bin", "slang")])
 STB_INC = os.path.join(ROOT, "third_party")
 
 # (output_name, source_file, entry_point, stage)
@@ -75,7 +77,7 @@ def compile_shaders(force=False):
         srcp = os.path.join(SHADERS, src)
         outp = os.path.join(spvdir, name + ".spv")
         if not os.path.isfile(srcp):
-            print("missing shader source", srcp); continue
+            sys.exit(f"Missing shader source: {srcp}")
         # rebuild if source or any included shader newer than spv
         deps = [srcp] + glob.glob(os.path.join(SHADERS, "*.slang*"))
         newest = max(os.path.getmtime(d) for d in deps)
@@ -99,7 +101,7 @@ def compile_shaders(force=False):
     sig_s = sig.hexdigest()
     sig_file = os.path.join(BUILD, ".shader_sig")
     old = open(sig_file).read().strip() if os.path.isfile(sig_file) else ""
-    if any_changed or old != sig_s or not os.path.isfile(emb_path):
+    if any_changed or old != sig_s or not os.path.isfile(emb_path) or not os.path.isfile(hdr_path):
         hdr = ["#pragma once", "#include <cstdint>", "namespace tl {"]
         cpp = ['#include "shaders_embedded.h"', "namespace tl {"]
         for n,p in sorted(spv_files.items()):
@@ -107,7 +109,6 @@ def compile_shaders(force=False):
             words = [int.from_bytes(data[i:i+4], "little") for i in range(0, len(data), 4)]
             hdr.append(f"extern const uint32_t SPV_{n}[]; extern const uint32_t SPV_{n}_size;")
             body = ",".join(str(w) for w in words)
-            cpp.append(f"static const uint32_t SPV_{n}_data[] = {{{body}}};")
             cpp.append(f"const uint32_t SPV_{n}[] = {{{body}}};")
             cpp.append(f"const uint32_t SPV_{n}_size = {len(words)};")
         hdr.append("}")
@@ -129,50 +130,59 @@ def newest_mtime():
     return newest
 
 def compile_cpp(force=False):
-    if not ZIG:
-        print("zig not found on PATH"); sys.exit(1)
+    if WINDOWS:
+        zig = find_tool(["zig"])
+        if not zig:
+            sys.exit("zig not found on PATH")
+        cc, cxx = [zig, "cc"], [zig, "c++"]
+        defs = ["-DVK_USE_PLATFORM_WIN32_KHR", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"]
+        libs = ["-luser32", "-lgdi32", "-lshcore", "-lole32", "-lwinmm"]
+    elif sys.platform.startswith("linux"):
+        cc, cxx = [os.environ.get("CC", "cc")], [os.environ.get("CXX", "c++")]
+        for compiler in (cc, cxx):
+            if not shutil.which(compiler[0]):
+                sys.exit(f"{compiler[0]} not found. Install a C11 and C++20 toolchain or set CC and CXX.")
+        defs = ["-DTL_HEADLESS"]
+        libs = ["-ldl", "-pthread"]
+    else:
+        sys.exit("Supported builds: Windows desktop and Linux headless")
     os.makedirs(OBJ, exist_ok=True)
     srcs = []
     for root, dirs, files in os.walk(SRC):
+        if not WINDOWS and root == SRC:
+            dirs[:] = [d for d in dirs if d not in ("platform", "app", "audio", "ui")]
         for f in sorted(files):
             if f.endswith((".cpp", ".cc", ".c")):
                 srcs.append(os.path.join(root, f))
     srcs.append(os.path.join(BUILD, "shader_data.cpp"))
-    csrcs = [os.path.join(ROOT, "third_party", "volk.c")]
-    objs = []
-    newest = newest_mtime()
-    inc = ["-I", STB_INC, "-I", SRC, "-I", BUILD]
-    defs = ["-DVK_USE_PLATFORM_WIN32_KHR", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS"]
-    for s in srcs:
+    srcs.append(os.path.join(ROOT, "third_party", "volk.c"))
+    newest = max(newest_mtime(), os.path.getmtime(__file__))
+    inc = ["-isystem", STB_INC, "-I", SRC, "-I", BUILD]
+    def compile_one(s):
         rel = os.path.relpath(s, ROOT).replace("\\", "/").replace(":", "").replace("/", "_")
         o = os.path.join(OBJ, rel + ".o")
-        objs.append(o)
         if (not force) and os.path.isfile(o) and os.path.getmtime(o) >= max(os.path.getmtime(s), newest):
-            continue
+            return o
         t0 = time.time()
         if s.endswith(".c"):
-            cmd = [ZIG, "cc", "-c", "-std=c11", "-O2", *defs, *inc, s, "-o", o]
+            cmd = [*cc, "-c", "-std=c11", "-O2", *defs, *inc, s, "-o", o]
         else:
-            cmd = [ZIG, "c++", "-c", "-std=c++20", "-O2", "-fno-rtti", "-Wno-unused-function", *defs, *inc, s, "-o", o]
+            cmd = [*cxx, "-c", "-std=c++20", "-O2", "-fno-rtti", "-Wno-unused-function", *defs, *inc, s, "-o", o]
         r = subprocess.run(cmd)
         if r.returncode != 0:
             print("COMPILE FAILED:", s); sys.exit(1)
         print(f"  cc {os.path.basename(s)} ({time.time()-t0:.1f}s)")
-    for s in csrcs:
-        o = os.path.join(OBJ, "volk.o")
-        objs.append(o)
-        if (not force) and os.path.isfile(o) and os.path.getmtime(o) >= max(os.path.getmtime(s), newest):
-            continue
-        cmd = [ZIG, "cc", "-c", "-std=c11", "-O2", *defs, *inc, s, "-o", o]
-        subprocess.run(cmd, check=True)
-        print("  cc volk.c")
-    exe = os.path.join(BUILD, "tideline.exe")
+        return o
+    jobs = max(1, int(os.environ.get("TIDELINE_JOBS", min(4, os.cpu_count() or 1))))
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        objs = list(pool.map(compile_one, srcs))
+    exe = os.path.join(BUILD, "tideline.exe" if WINDOWS else "tideline")
     t0 = time.time()
-    cmd = [ZIG, "c++", "-O2", *objs, "-o", exe, "-luser32", "-lgdi32", "-lshcore", "-lole32", "-lwinmm"]
+    cmd = [*cxx, "-O2", *objs, "-o", exe, *libs]
     r = subprocess.run(cmd)
     if r.returncode != 0:
         print("LINK FAILED"); sys.exit(1)
-    print(f"  link build/tideline.exe ({time.time()-t0:.1f}s, {os.path.getsize(exe)/1e6:.2f} MB)")
+    print(f"  link build/{os.path.basename(exe)} ({time.time()-t0:.1f}s, {os.path.getsize(exe)/1e6:.2f} MB)")
     return exe
 
 def main():

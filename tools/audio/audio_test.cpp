@@ -4,6 +4,7 @@
 // Optional --live runs a short WASAPI smoke test (skips gracefully if unavailable).
 #include "audio/audio.h"
 #include "audio/acoustics.h"
+#include "audio/shore_events.h"
 
 #include <algorithm>
 #include <chrono>
@@ -395,6 +396,62 @@ int main(int argc, char** argv) {
     allOk &= check(stats[1].rms > stats[0].rms * 2.0f, "storm RMS > 2x calm RMS");
     allOk &= check(stats[3].bandHigh < stats[1].bandHigh * 0.35f,
                    "underwater high-band fraction < 0.35x storm");
+
+    // Exercise the actual runtime BVH and tile mapping without Vulkan or a device.
+    {
+        std::printf("\n=== rock mesh and solver-driven events ===\n");
+        std::vector<float> verts;
+        std::vector<uint32_t> indices;
+        // Nine thin triangles force a BVH split. Only the last blocks this ray.
+        for (int i=8; i>=0; --i) {
+            float x = float(i);
+            for (V3 p : {V3{x,0,-1}, V3{x,0,1}, V3{x,2,0}}) {
+                indices.push_back(uint32_t(verts.size()/12));
+                verts.insert(verts.end(), {p.x,p.y,p.z, 0,0,0, 0,0,0, 1,0,0});
+            }
+        }
+        std::vector<RockRec> rocks(1);
+        std::vector<MaterialRec> mats(2);
+        rocks[0].ident.y = 1;
+        mats[1].p[5].w = 250000;
+        AcousticRockMesh mesh;
+        mesh.build(verts, indices, rocks, mats);
+        AcousticRockMesh::Hit hit;
+        allOk &= check(mesh.intersect({-2,1,0},{1,0,0},10,hit) && hit.t == 2 &&
+                       hit.material == 1 && hit.normal.x < -0.99f, "nearest triangle and material ID");
+        allOk &= check(!mesh.intersect({-2,1,0},{1,0,0},2,hit) &&
+                       !mesh.intersect({-2,1,0.9f},{1,0,0},10,hit), "endpoint and empty part of bounding box stay clear");
+        AcousticScene sc;
+        sc.surfSources[0] = {0.8f,1,0,1,0.9f};
+        sc.surfSourceCount = 1;
+        float listener[3] = {-2,1,0};
+        acoustics::PropSnapshot clear, blocked, porous;
+        acoustics::buildPropagationSnapshot(sc,listener,0,clear);
+        sc.rockMesh = &mesh;
+        acoustics::buildPropagationSnapshot(sc,listener,0,blocked);
+        mats[1].p[0].w = 0.18f;
+        mesh.build(verts, indices, rocks, mats);
+        acoustics::buildPropagationSnapshot(sc,listener,0,porous);
+        allOk &= check(clear.surf[0].gain[1][3] > blocked.surf[0].gain[1][3] &&
+                       blocked.surf[0].gain[1][3] > porous.surf[0].gain[1][3],
+                       "rock silhouette and porosity attenuate direct sound");
+        allOk &= check(clear.eventPan > 0.9f && clear.eventActivity > blocked.eventActivity,
+                       "breaker and bubble events follow audible source direction and screening");
+        std::vector<float> tiles(32*20*4,0);
+        tiles[0] = 1; tiles[1] = -0.04f; tiles[2] = 0.5f; tiles[3] = 1024;
+        auto sample = sampleShoreAudio(tiles.data(),SHORE_X0+8,SHORE_Z0+4);
+        FootstepContact fc;
+        mats[0].p[1].y = 0.018f; mats[0].p[4].w = 2650; mats[0].p[5].x = MF_GRAVEL;
+        applyShoreContact(fc, mats[0], sample, 0.3f, 0);
+        allOk &= check(sample.activity == 1 && fc.moisture == 0.5f && fc.rockiness > 0 &&
+                       fc.grainDiameterM == 0.018f && fc.waterDepthM == 0, "wet gravel contact between tiles");
+        applyShoreContact(fc, mats[0], sample, 0, 0);
+        tiles[3] = -1;
+        allOk &= check(fc.waterDepthM == 0.02f && sampleShoreAudio(nullptr,0,0).activity < 0 &&
+                       sampleShoreAudio(tiles.data(),SHORE_X0,SHORE_Z0).activity < 0 &&
+                       sampleShoreAudio(tiles.data(),SHORE_X0-1,0).activity < 0,
+                       "bed change affects splashes, invalid and out-of-grid tiles use fallback");
+    }
 
     // ---- synthetic propagation / acoustics physics unit tests
     {

@@ -44,10 +44,11 @@
   pairwise gravity/Coulomb/dispersion/capillary/Hertz-contact, tracked force accumulator with
   mandatory dominant-force comparison; standalone test 0 FAIL. Still needs integration + GPU parity.
 
-## MISSING FROM REQUEST — Graphics settings UI
-- Proper in-game Graphics settings tab (F1): resolution/render scale, quality tier, clouds/volumetric
-  quality, shadows size/cascades, reflections, bloom/exposure/saturation/flare/godrays, FOV,
-  RT toggle, texture/shadow up to 32K with warnings, v-sync; wired live to Params/renderer.
+## Graphics controls
+
+- Implemented F1 output presets, render scale, contrast recovery, cloud quality, reflections,
+  post settings, shadow resolution with VRAM estimates, fallback and live resize.
+- Remaining work includes a real hardware ray tracing path, cascades and tiled shadow pages.
 
 ## DONE — Pass 3 merge/fixes (committed on main)
 - W1 optics/wind WaveUB, W2 shore state/rocks, W3 foam population, W4 acoustics, W5 clouds/terrain/post merged.
@@ -56,15 +57,11 @@
 - Recent commits: 49eae02 (W3 merge), 9523f49, 2ad5366, 5652584, d2572a6, 4e7bb5f.
 
 ## NOW — Critical gaps before content
-- **Real audio (still proxy-driven):** W4 synthesis/spatial acoustics are physical, but surf/foam/bubble
-  sources still use waveEnergy/shoreFlow/foam proxies. Implement non-stalling GPU compute downsample
-  readback (~32x20 tiles, triple-buffered, ~20 Hz) of foam layers/bubbles/breaker/TKE/flow/wetness;
-  drive acoustic emitters from solver state; feed canonical rock geometry/material table into
-  occlusion/reflection (replace old ellipsoid obstacles/heightfield).
-- **Clouds (weather3d live coupling active; microphysics/rain still partial):**
-  LivePhysicsRuntime steps WeatherModel3D and feeds cloud cover/base/top/wind into sky/cloud UBO;
-  remaining: precipitation/rain/thunder, cloud shadows on terrain/ocean, fuller multiple-scattering
-  radiative transfer.
+- **Audio.** Ray tests now use the renderer's rock mesh and materials, including reflected
+  paths. A reduced 32×20 shore readback informs local sounds. The next step is to expose
+  separate turbulence and bubble counts so fewer sources need aggregate proxies.
+- **Clouds and weather.** Live weather drives rain, snow and plant responses. Heavy rain
+  under dense cloud can trigger optional lightning and delayed thunder.
   - Currently: precomputed tileable 3D noise + weather map + Beer-Powder/self-shadow march + HG phase +
     calibrated sun/sky ambient; in-cloud post overlay/whiteout tuned with partial neutral lighting.
   - Added: weather3d precipitation -> `LivePhysicsRuntime::rainIntensity` (surface precipitation
@@ -72,11 +69,11 @@
   - Added: cloud shadows on terrain/ocean/rocks (`shaders/cloud_shadow.slang`) sampling the same
     cloud slab/weather map along the sun ray, projecting cloud cores onto the scene and modulating
     direct sun/specular/Fresnel light.
-  - Missing: rain/snow visual particles + hydrology/wetness coupling, thunder/lightning, full
+  - Remaining work includes runoff, snow accumulation, salt transport, full
     thermodynamic weather state, proper multiple scattering / radiative transfer, cloud microphysics
     droplet spectra in renderer; remove neutral-colour artistic hacks once radiometry is right.
 - **Proper procedural planet/Earth terrain generation (big missing system):**
-  - Current world is a fixed ~400 m beach heightfield (world.cpp analytic beach/dunes/headlands/boulders),
+  - Current world is a seed-generated beach with a fixed extent (world.cpp analytic beach/dunes/headlands/boulders),
     not a planet. Need function-driven bounds + streamed regions: plate tectonics/continental masks,
     elevation orogeny/erosion/hydrology (rivers/coastlines), climate/biome/soil maps, procedural
     planet curvature/scale, seamless ocean-atmosphere coupling, detail-signal streaming/LOD (grain → beach →
@@ -87,37 +84,23 @@
 - **DONE this pass � verification cleanup (partial):** selftest minimize/restore retry hardened;
   `--selftest` 31 PASS / 0 FAIL; `tests/run_swash_tests.py` T0 static checks modernized for the new
   coastal engine/GPU shader + log parser + sparse-foam thresholds, T0 26/26 and T2 98/98 PASS.
-  REMAINING: rerun/rebaseline T3..T12 + visual baselines, cool-GPU 60-fps optimization beyond
-  render scale (4K upscaled at scale 0.25 = 21.5 ms/frame = 46.4 fps: swash 6.5 ms + sky 3.1 ms +
-  post 1.7 ms fixed overheads dominate).
+  See [shoreline measurements](SHORELINE.md) for the current T3–T12 checks and render baselines.
+  Sustained 60 FPS at 4K remains open.
   - Single universal canonical state across renderer/solver/collision/audio/save; eliminate remaining legacy paths.
   - General kernels: rigid/soft bodies, granular digging/excavation, contact with mandatory force comparison,
     material fracture/breakage (rock aggregate → clasts/cavities/gas), wood/vegetation structural mechanics,
     coupled fluids/wetness/evaporation/seepage, heat/thermo/chemistry hooks.
   - Robust extreme-state limits (wind 1000 / sea level 5 m checkerboard spikes, giant polygon/seam, foam
     aftermath) and tests.
-- **Verification cleanup:** update/rebaseline full `tests/run_swash_tests.py` + docs; fix selftest flaky
-  `clean_console_shutdown` when window stays minimized; benchmark cool GPU for 4K60/1080p60 targets.
+- **Verification.** Test on more devices, including native Windows and thermally stable 4K targets.
 - **Remaining visual polish:** cloud crispness/above-deck structure, rock geometry/material look closer to
   old, water dark-blue/clear banding/seam continuity, underwater/refraction/caustics, wind whitecap density.
 
 ## LATER — Game/content tier (user will direct tiers after physics core; reference benchmark gap)
-- Reference benchmark has full interaction breadth already: digging terrain/sand, chopping wood with
-  stone tools, plucking plants, eating coconuts, etc. Ours currently has NONE of those object/tool/
-  vegetation/consumption systems — we are far behind on gameplay-relevant physics, not just visuals.
-- Needed systems: interactive entities/objects layer; hand/tool physics + force comparison; procedural
-  vegetation with harvestable/breakable parts (palms, trees, grass, coconuts); wood/stone fracture &
-  felling; digging/terrain deformation with material excavation; food/consumption (mass/energy/toxicity/
-  hydration); carrying/inventory/diegetic interaction; persistence of all state; ecology/growth.
-- Playable activity loop on the beach ("first person on Earth", real-life loop): physical goals and
-  consequences driven by the same universal sim; no numeric HUD (physical signs only).
-- Core survival/sandbox distinction:
-  - Sandbox/Creator: free-fly, live definitions, spawn/sculpt, export Custom packs.
-  - Survival: new save → Real (built-ins only) or Custom (explicitly exported content); `~` console.
-- Physical interaction breadth: picking up/dropping objects, building things, tools, fire, water,
-  food/biology, weather exposure; interactions emerge from general kernels, not per-object scripts.
-- Real-state feedback: wetness/drying, footprints, sand deformation, wind/rain, foam, bubbles,
-  temperature, wear; persistent world state + fast tiny math-based saves.
+- Harvest and gusts can detach plant parts. Walkers can carry/drop an object and consume
+  part of its stored food. Energy, hydration, wetness and fatigue feed back into movement.
+- Open items include hand and tool mechanics, structural fracture, digging with material
+  excavation, persistent inventory, nutrition and toxicity, and ecosystem succession.
 
 ## DONE � Procedural cellular foliage / vegetation system
 - Engine module `src/physics/engine/foliage.{h,cpp}` (STL-only, no renderer deps):
@@ -169,7 +152,7 @@
     nodes with terrain-height callback; console status shows what was harvested; tests added.
   - Leaf collision: foliage vertex shader now samples terrain height + canonical swash/rock obstacle
     elevation and clamps leaf/frond/flower/coconut/cone vertices above the surface (per-vertex contact).
-- REMAINING foliage extensions: eating/using harvested coconuts/flowers (consumption/content tier),
+- REMAINING foliage extensions: broader uses for harvested parts beyond eating and carrying,
   more species/ecology succession, GPU instancing/LOD for massive forests, leaf-vs-branch collision,
   visual secondary growth rings.
 

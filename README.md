@@ -1,20 +1,17 @@
 # Tideline Engine
 
-**A real-life sandbox engine written from scratch in C++ and Vulkan — no imported assets, no painted
-shortcuts.** Terrain, ocean, foam, sand grains, pebbles, plants, clouds, weather and sound all come
-out of math, conserved physics and small measured data tables. The whole thing compiles to one small
-standalone executable and saves deterministic state, not screenshots.
-
-This repository is the native C++ engine (`c++_build`). The earlier single-file HTML prototype lives
-next door in `../old_html/`.
+Tideline is a native C++20 and Vulkan coastal sandbox. A procedural heightfield, plant tissues,
+waves, sand, sky and synthesized audio respond to shared environmental conditions. The current
+playable area is one beach. A seed regenerates its starting layout. Player and simulation progress
+last for the session.
 
 ## A look at what's there
 
-![Golden shore at procedural sunset](docs/screenshots/preset1_1600.png)
+![Golden shore at procedural sunset](docs/screenshots/shore_720p.png)
 
 *Golden hour — procedural swell, wet sand, cloud shadows and dune grass grown from cells.*
 
-![Palm grove on the dune](docs/screenshots/preset4_1600.png)
+![Palm grove on the dune](docs/screenshots/grove_720p.png)
 
 *Coconut palms, shrubs, pines and sea oats — each plant built from meristem, xylem, bark, mesophyll
 and root cells, with leaves/fronds shaped by turgor, light, wind and salt.*
@@ -28,7 +25,7 @@ and root cells, with leaves/fronds shaped by turgor, light, wind and salt.*
 - **Engine-owned physics core** (`src/physics/engine/`): fluid grid + conservative shallow water,
   foam bubble populations (Ft/Fr/Gb/Nb/Ns/age), cellular biology, thermodynamics/chemistry database,
   optics + spectral radiative transfer, 2D FDTD electromagnetism, 3D Yee Maxwell FDTD with CPML,
-  weather3d (moist moist Boussinesq boundary layer with Kessler warm-rain microphysics), rigid/DEM,
+  weather3d (moist Boussinesq boundary layer with Kessler warm-rain microphysics), rigid/DEM,
   FEM elasticity/plasticity/fracture, quantum chemistry (STO-3G RHF), TDSE/quantum dynamics,
   acoustics and a procedural planet/climate module.
 - **Live coastal simulation** (`coastal.h/cpp`): well-balanced HLLC shallow water + Manning friction +
@@ -45,53 +42,70 @@ and root cells, with leaves/fronds shaped by turgor, light, wind and salt.*
   shader with reflection/turbidity/scattering, sky + volumetric clouds + cloud shadows, foam and wet
   sand, GPU-skinned foliage with shadows, procedural bark/leaf/flower/coconut shading.
 - **Audio without samples**: procedural surf, foam pops, wind, rain hiss, footsteps on granular
-  media and forest echo — all synthesized at runtime from physical state.
+  media, thunder and forest echo. Acoustic rays intersect the same triangles used to draw the rocks.
+  Local foam, wetness and inundation influence shoreline sounds.
 - **In-game tooling**: F1 settings panel (graphics, water/sky, simulation, camera), `~` console for
   live parameter edits, debug views, headless screenshots and deterministic state dumps.
 
 ## Build and run
 
-You only need Python 3 and a portable Zig toolchain (`zig c++`). The Slang shader compiler is fetched
-by the setup script into `tools/bin/slang/`. No Visual Studio, CMake or runtime assets required.
+Install Python 3, a Vulkan 1.3 driver and a C++ toolchain. Windows x64 uses Zig on
+`PATH`. Linux x86-64 uses a system C11 and C++20 compiler and supports headless rendering.
+The setup script checks the pinned Slang archive and installs it under `tools/bin/`.
 
 ```bash
-python tools/setup.py          # fetch Slang (safe to re-run)
-python build.py                # compile shaders + engine -> build/tideline.exe
-
-build/tideline.exe --width 960 --height 540      # interactive window
-build/tideline.exe --shot beach.png --preset 4 --width 1600 --height 900
+python tools/setup.py
+python build.py
 ```
 
-A prebuilt Windows x64 binary lives in [`releases/tideline.exe`](releases/tideline.exe) (build info
-in [`releases/README.txt`](releases/README.txt)). Runtime needs a Vulkan 1.3 capable GPU driver.
+Windows can also run the [prebuilt executable](releases/tideline.exe). See the
+[build details](releases/README.txt).
+
+```powershell
+build/tideline.exe --resolution 720p --seed 1729
+build/tideline.exe --selftest shots/selftest --resolution 540p
+```
+
+On Linux, use `python3` and `build/tideline`. The same headless options work on Windows.
+
+```bash
+build/tideline --shot shore.png --resolution 1080p --preset 1
+build/tideline --seed 7 --shot rain.png --resolution 720p --preset 3 --exec "set weather.precipitation 1; set weather.airTempC 12; set sky.clouds 0.96"
+build/tideline --resolution 720p --warmup 8 --bench 60 --preset 1
+```
+
+`--seed` accepts integers from 0 through 4294967295. The default, 1337, preserves the original
+beach layout. New seeds vary the bay, dunes, substrate, boulder clusters, pebble distribution and
+plant placement. `--resolution` accepts 540p, 720p, 1080p, 1440p and 2160p. Custom dimensions
+are available with `--width` and `--height`. For build parallelism set `TIDELINE_JOBS`.
 
 ### Controls
 
 - **Mouse / click** — capture mouse and look around
 - **WASD + Space/Ctrl** — fly (or walk with **F**), **Shift** boost
 - **1–4** — camera presets (Golden shore, Wet sand, Swash close, Dune overlook)
-- **E** — harvest a nearby flower, seed head, coconut cluster or pine cone
+- **E** — harvest nearby reproductive parts. Strong gusts can also detach them.
+- **G** in walk mode — pick up or drop a nearby detached part. Flying releases it.
+- **X** in walk mode — eat a portion of a held edible part. Rest to recover from exertion.
 - **F1** — settings panel · **`~`** — developer console · **F12** — screenshot
 - **Esc** — release mouse (double-tap to quit)
 
-Useful console examples: `set wind.speed 18`, `set sky.clouds 0.75`, `set weather.frontPeriod 20`,
-`set foliage.growth 20`, `set physics.gpu 0`, `set debug.view 25`, `list`.
+### Try a change that propagates through the world
 
-## Honest status
+- Set `weather.precipitation` to 1 and `weather.airTempC` to 12. Rain wets sand and leaves,
+  reduces visible salt crusts on rocks and drives rain noise. Set temperature to -6 for snow.
+  Return to live weather with `set weather.precipitation -1` and `set weather.airTempC -100`.
+- Lightning is **off by default**. `set weather.lightning 1` enables flashes and delayed
+  directional thunder in heavy rain under dense cloud. Use 0 to turn it off.
+- `set ocean.salinity 0` switches off salt deposits. `set ocean.salinity 35` restores marine spray.
+- Try `set render.scale 0.5` at a large output size, then tune `render.sharpness`.
+  The 3D scene changes resolution while the interface stays at the output size. F1 also
+  offers discrete shadow sizes, an estimated texture footprint and automatic fallback.
+- Use `list` to inspect parameters, `set debug.view 25` to inspect foam, and `set debug.view 0`
+  to return to the normal camera.
 
-The foundation is real and broad, but this is still a vertical slice, not a finished game. The beach
-and its physics are the deepest part; elsewhere some systems are live-but-partial or still on paper.
-Known gaps are listed below rather than hidden.
-
-Things that work end-to-end today: conserved coastal/foam/sediment simulation, live weather front with
-wind/cloud/rain/cooling, volumetric clouds + cloud shadows, foliage cell growth/physiology/rendering/
-harvest, granular sand + pebbles + footprints, procedural ocean optics, F1 settings, headless
-deterministic shots/tests, and audio synthesis.
-
-Known rough edges: GPU performance on a hot RTX 2050 drops from thermal throttling (cool-GPU
-headless 960×540 is ~15 ms GPU; 4K needs render-scale/optimisation), foliage geometry is stylized
-procedural rather than photoreal, leaf contact is vertex-level clamp rather than full cloth/branch
-collision, and some physics lanes are live telemetry/coupling rather than visible objects.
+See [measurements and verification](docs/SHORELINE.md) for a comparison with the previous
+renderer, test commands, and limits of the simulation.
 
 ## Roadmap / TODO
 
@@ -116,29 +130,36 @@ version.
   live shadow-map resize, rain audio driven by weather, cloud shadows, extreme-state test suite,
   selftests modernised.
 
+### Completed on the shoreline branch
+
+- [x] Mesh and material based acoustic obstruction and reflection, with local solver inputs for surf,
+  bubbles and footsteps.
+- [x] Rain, snow, opt-in lightning and delayed thunder. Liquid rain wets plants and the shore.
+- [x] Repeatable beach generation, wind-driven fruit fall, carrying, eating and movement costs.
+- [x] Foliage distance detail, resolution presets, scale-aware sharpening, shadow-size warnings
+  and hardware limits. Added Linux headless builds and a synchronized benchmark.
+- [x] Revisited the T3–T12 physics and rendering checks and refreshed the image baselines.
+
 ### Still to do (engineering)
 
-- **Audio:** replace the ellipsoid acoustic obstacles with exact rock mesh/material occlusion; add
-  richer bubble/breaker/footstep event emitters from solver tile fields.
-- **Clouds/weather:** visible rain/snow particles, thunder/lightning, more complete multi-scattering
-  radiative transfer, tighter hydrology/wetness/erosion coupling and cloud-radiation feedback.
+- **Audio and weather.** Direct bubble counts and turbulence per emitter, fuller atmospheric
+  multiple scattering, runoff, snow accumulation, and transport of dissolved salts.
 - **Planet / streaming world:** replace the fixed ~400 m beach heightfield with streamed procedural
   planet terrain — plate tectonics, orogeny/erosion, rivers/coastlines, climate/soil/biome maps,
   curvature/LOD hierarchy and tiny deterministic saves.
 - **Physics perfection:** one canonical universal state shared by renderer/solver/collision/audio/
   save; rigid/soft/granular contact and fracture breadth (wood, rock breakage → clasts/cavities/gas,
   tools), coupled seepage/heat/chemistry fields; extreme-state checkerboard/seam fuzzing.
-- **Graphics / perf:** 4K60 upscaled path (current render scale 1.0/0.5/0.35/0.25 → ~9.5/24/34/46 fps
-  headless), GPU instancing/LOD for large forests, tiled 32K shadow pages, discrete resolution
-  presets, real RT toggle/path, texture-size selector warnings.
-- **Verification:** rerun/rebaseline the full `tests/run_swash_tests.py` groups T3–T12 and visual
-  baselines; keep selftest + extreme-state green on cool hardware.
+- **Graphics and performance.** Sustained 4K60, GPU instancing for large forests, tiled 32K
+  shadow maps, a hardware ray-tracing path and a general texture budget selector.
+- **Verification.** More GPUs, native Windows performance measurements, broader interaction
+  coverage and tests for extreme-state seams and checkerboard artifacts.
 
 ### Later — gameplay / content
 
-- **Harvest & survival loop:** eating/using coconuts and fruit, tools, digging sand/terrain
+- **Harvest & survival loop:** tools, digging sand/terrain
   deformation with material excavation, chopping/felling with structural fracture, plucking plants,
-  carrying/inventory, fire/water/shelter/food, wetness/wear/temperature exposure.
+  persistent inventory, fire, shelter, food safety and long-term exposure.
 - **Life & ecology:** plants/animals grown from the cellular biology layer, growth cycles, ecology
   coupled to chemistry and weather (biology was explicitly deferred by the user until core physics
   lands).
@@ -194,7 +215,7 @@ conserved physics kernels, from grain to galaxy.
   or compiled from measured constants, not shipped art.
 - **Be honest in the code and docs.** Known approximations are documented; dead legacy paths are
   archived (`fallback/`) rather than quietly kept alive.
-- **Small, portable, deterministic.** One executable, tiny math-based saves, tests that run headless.
+- **Small, portable, deterministic.** One executable, seed-based generation and headless tests.
 
 ## Repository map
 

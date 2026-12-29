@@ -71,6 +71,42 @@ struct OnePole {
     inline float hp(float x, float a) { y += a * (x - y); return x - y; }
 };
 
+// Lightning is scheduled once on the game thread. The audio clock handles
+// propagation delay and the much slower decay of low-frequency thunder.
+struct ThunderVoice {
+    Rng noise;
+    OnePole low, high, crack;
+    uint32_t delay = 0;
+    float gain = 0, pan = 0, onset = 0, tail = 0, snap = 0;
+    float rise = 0, decay = 0, crackDecay = 0, bass = 0, cut = 0, air = 0;
+
+    void trigger(float sr, float seconds, float strength, float direction) {
+        delay = uint32_t(seconds * sr);
+        gain = strength;
+        pan = 0.62f * direction;
+        low.reset(); high.reset(); crack.reset();
+        onset = 0; tail = snap = 1;
+        rise = 1.0f - std::exp(-1.0f / (0.015f * sr));
+        decay = std::exp(-1.0f / (0.92f * sr));
+        crackDecay = std::exp(-1.0f / (0.15f * sr));
+        bass = 1.0f - std::exp(-kTwoPi * 104.0f / sr);
+        cut = 1.0f - std::exp(-kTwoPi * 29.0f / sr);
+        air = 1.0f - std::exp(-kTwoPi * (1350.0f / (1.0f + 0.5f * seconds)) / sr);
+    }
+    void render(float& left, float& right) {
+        if(delay) { --delay; return; }
+        onset += (1.0f - onset) * rise;
+        float n = noise.nextBipolar();
+        float roll = high.hp(low.lp(n, bass), cut);
+        float y = gain * onset * (3.6f * tail * roll + 0.92f * snap * crack.lp(n, air));
+        left += y * (1.0f - pan);
+        right += y * (1.0f + pan);
+        snap *= crackDecay;
+        tail *= decay;
+        if(tail < 0.002f) gain = 0;
+    }
+};
+
 // TPT state-variable filter (stable under modulation).
 struct Svf {
     float ic1 = 0.0f, ic2 = 0.0f;
@@ -409,11 +445,13 @@ struct AudioEngine::Impl {
     std::atomic<float> pMasterVolume{0.8f};
     std::atomic<float> pRainIntensity{0.0f};
 
-    // ---- footstep SPSC ring
+    // ---- one-shot SPSC ring
     struct Event {
         FootstepContact contact;
         float strength = 1.0f;
+        float thunderDelay = -1.0f; // non-negative for a thunder event
     };
+    void enqueue(const Event& event);
     static constexpr uint32_t kEventCap = 64; // power of two
     Event events[kEventCap];
     std::atomic<uint32_t> evWrite{0};
@@ -503,6 +541,7 @@ struct AudioEngine::Impl {
     BreakerVoice breakers[kBreakers];
     MinnaertVoice uwBubbles[kUwBubbles];
     StepVoice steps[kSteps];
+    ThunderVoice thunder;
 
     // ---- spatial surf emitters (decorrelated per-source synthesis + band delay rings)
     Svf srcSplit[kMaxSurfSrc][3];
@@ -785,6 +824,7 @@ void AudioEngine::Impl::spawnUwBubble(float depth) {
     float amp = (0.030f + 0.035f * rngUwBubble.nextFloat()) *
                 (0.55f + 0.75f * sizeScale) * (0.55f + 0.45f * saturate01(foamS));
     float pan = rngUwBubble.nextBipolar() * 0.8f;
+    pan += acCur.eventActivity * (acCur.eventPan - pan);
     float rise = f0 * (0.010f + 0.020f * rngUwBubble.nextFloat());
     for (auto& b : uwBubbles) {
         if (b.active) continue;
@@ -868,18 +908,22 @@ void AudioEngine::Impl::controlUpdate() {
     surgeWash += cWash * (surge - surgeWash);
 
     // --- discrete breakers (wave-set crests + secondary breaking)
+    // Let active nearby swash pull transients toward the audible breaker.
+    // With no tile coverage these reduce to the original open-ocean generators.
+    float activity = acCur.eventActivity;
+    auto eventPan = [&](float pan) { return pan + activity*(acCur.eventPan-pan); };
     float windPan = clampf(windDirS, -1.0f, 1.0f);
     if (newWave && waveE > 0.08f) {
         float bs = 0.55f + 0.85f * std::min(waveE, 1.8f) + 0.25f * swellAmp;
-        spawnBreaker(bs, clampf(windPan * 0.5f + 0.35f * rng.nextBipolar(), -0.9f, 0.9f));
+        spawnBreaker(bs, eventPan(clampf(windPan * 0.5f + 0.35f * rng.nextBipolar(), -0.9f, 0.9f)));
     }
     breakerTimer -= 32.0f;
     if (breakerTimer <= 0.0f) {
-        float rate = 0.045f + 0.18f * std::min(waveE, 2.0f) + 0.035f * std::min(flow, 4.0f);
+        float rate = 0.045f + 0.4f*activity + 0.18f * std::min(waveE, 2.0f) + 0.035f * std::min(flow, 4.0f);
         breakerTimer = srd / std::max(0.02f, rate) * (0.55f + 0.9f * rng.nextFloat());
         if (waveE > 0.10f) {
             float bs = 0.35f + 0.55f * std::min(waveE, 1.8f) + 0.15f * rng.nextFloat();
-            spawnBreaker(bs, clampf(windPan * 0.4f + 0.6f * rng.nextBipolar(), -0.9f, 0.9f));
+            spawnBreaker(bs, eventPan(clampf(windPan * 0.4f + 0.6f * rng.nextBipolar(), -0.9f, 0.9f)));
         }
     }
 
@@ -906,10 +950,10 @@ void AudioEngine::Impl::controlUpdate() {
     fizzGrain += cFizz * (fizzTarget - fizzGrain);
     foamPopTimer -= 32.0f;
     if (foamPopTimer <= 0.0f) {
-        float popRate = 1.5f + 14.0f * std::min(foam, 1.5f) + 3.0f * std::min(waveE, 2.0f) + 2.0f * std::min(flow, 4.0f);
+        float popRate = 1.5f + 12.0f*activity + 14.0f * std::min(foam, 1.5f) + 3.0f * std::min(waveE, 2.0f) + 2.0f * std::min(flow, 4.0f);
         foamPopTimer = srd / std::max(0.3f, popRate) * (0.55f + 0.9f * rng.nextFloat());
-        if (foam > 0.015f || waveE > 0.25f) {
-            spawnFoamPop(0.55f + 0.8f * std::min(foam + 0.25f * waveE, 1.6f), rng.nextBipolar() * 0.85f);
+        if (foam > 0.015f || waveE > 0.25f || activity > 0.15f) {
+            spawnFoamPop(0.55f + 0.8f * std::min(foam + 0.25f * waveE, 1.6f), eventPan(rng.nextBipolar() * 0.85f));
         }
     }
 
@@ -936,7 +980,7 @@ void AudioEngine::Impl::controlUpdate() {
 
     // --- underwater Minnaert bubble triggers
     if (uw > 0.02f) {
-        float rate = uw * (1.2f + 0.30f * std::min(depth, 20.0f) +
+        float rate = uw * (1.2f + 5.0f*activity + 0.30f * std::min(depth, 20.0f) +
                            3.0f * std::min(foam, 2.0f) + 0.5f * std::min(flow, 4.0f));
         // Poisson probability per control block
         if (rngUwBubble.nextFloat() < rate * ctrlDt) {
@@ -1144,7 +1188,8 @@ void AudioEngine::Impl::consumeEvents() {
     uint32_t w = evWrite.load(std::memory_order_acquire);
     while (r != w) {
         const Event& e = events[r & (kEventCap - 1u)];
-        spawnFootstep(e);
+        if(e.thunderDelay >= 0.0f) thunder.trigger(float(sr), e.thunderDelay, e.strength, e.contact.pan);
+        else spawnFootstep(e);
         ++r;
     }
     evRead.store(r, std::memory_order_release);
@@ -1320,6 +1365,8 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
                 if (p.active) p.render(fsr, rainL, rainR);
             }
         }
+
+        if(thunder.gain > 0) thunder.render(rainL, rainR);
 
         // ---- foam fizz: granular high-pass hiss + noise-based air foam bursts
         float nFoamL = rngFoamL.nextBipolar();
@@ -1724,18 +1771,28 @@ void AudioEngine::updateParams(const AudioParams& p) noexcept {
     impl_->pRainIntensity.store(p.rainIntensity, std::memory_order_relaxed);
 }
 
-void AudioEngine::triggerFootstep(const FootstepContact& contact, float strength) noexcept {
-    if (!impl_) return;
-    uint32_t w = impl_->evWrite.load(std::memory_order_relaxed);
-    uint32_t r = impl_->evRead.load(std::memory_order_acquire);
-    if (w - r >= Impl::kEventCap) {
-        impl_->evDropped.fetch_add(1, std::memory_order_relaxed);
+void AudioEngine::Impl::enqueue(const Event& event) {
+    uint32_t w = evWrite.load(std::memory_order_relaxed);
+    uint32_t r = evRead.load(std::memory_order_acquire);
+    if (w - r >= kEventCap) {
+        evDropped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    Impl::Event& e = impl_->events[w & (Impl::kEventCap - 1u)];
-    e.contact = contact;
-    e.strength = clampf(strength, 0.05f, 2.0f);
-    impl_->evWrite.store(w + 1, std::memory_order_release);
+    events[w & (kEventCap - 1u)] = event;
+    evWrite.store(w + 1, std::memory_order_release);
+}
+
+void AudioEngine::triggerFootstep(const FootstepContact& contact, float strength) noexcept {
+    if (impl_) impl_->enqueue({contact, clampf(strength, 0.05f, 2.0f)});
+}
+
+void AudioEngine::triggerThunder(float delaySeconds, float strength, float pan) noexcept {
+    if (!impl_ || !std::isfinite(delaySeconds) || !std::isfinite(strength) || !std::isfinite(pan)) return;
+    Impl::Event e;
+    e.thunderDelay = clampf(delaySeconds, 0.0f, 20.0f);
+    e.strength = saturate01(strength);
+    e.contact.pan = clampf(pan, -1.0f, 1.0f);
+    impl_->enqueue(e);
 }
 
 void AudioEngine::triggerFootstep(FootstepSurface surface, float strength, float pan) noexcept {

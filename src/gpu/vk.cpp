@@ -35,7 +35,13 @@ static std::string vkLowerCopy(const char* s){
     return r;
 }
 
-bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter){
+bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter, bool validate){
+#ifdef TL_HEADLESS
+    if(enableSurfaceExt || nativeWindow){
+        fprintf(stderr, "[vk] Window surfaces unavailable in headless builds\n");
+        return false;
+    }
+#endif
     VkResult vr = volkInitialize();
     if(vr != VK_SUCCESS){ fprintf(stderr, "[vk] No Vulkan runtime (volkInitialize failed: %s)\n", vkResultStr(vr)); return false; }
 
@@ -57,8 +63,10 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
     };
 
     std::vector<const char*> exts;
+    const char* surfExt = nullptr;
+#ifndef TL_HEADLESS
     if(enableSurfaceExt){
-        const char* surfExt = windowSurfaceExtensionName();
+        surfExt = windowSurfaceExtensionName();
         if(!hasInstExt(VK_KHR_SURFACE_EXTENSION_NAME)){
             fprintf(stderr, "[vk] instance extension %s not available\n", VK_KHR_SURFACE_EXTENSION_NAME);
             return false;
@@ -70,11 +78,12 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
         exts.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
         exts.push_back(surfExt);
     }
+#endif
 
     std::vector<const char*> layers;
     {
         const char* ve = getenv("TIDELINE_VALIDATION");
-        bool wantValidation = ve && ve[0] && ve[0] != '0';
+        bool wantValidation = validate || (ve && ve[0] && ve[0] != '0');
         if(wantValidation){
             uint32_t lc = 0; vkEnumerateInstanceLayerProperties(&lc, nullptr);
             std::vector<VkLayerProperties> ls(lc);
@@ -126,6 +135,7 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
 
     // ---- window surface (only when a native window was supplied) ----
     hasSurface = false;
+#ifndef TL_HEADLESS
     if(nativeWindow){
         void* s = nullptr;
         if(!windowCreateVkSurface(nativeWindow, (void*)instance, &s)){
@@ -136,6 +146,7 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
         surface = (VkSurfaceKHR)s;
         hasSurface = true;
     }
+#endif
     if(hasSurface && (!vkGetPhysicalDeviceSurfaceSupportKHR || !vkGetPhysicalDeviceSurfaceCapabilitiesKHR ||
                       !vkGetPhysicalDeviceSurfaceFormatsKHR || !vkGetPhysicalDeviceSurfacePresentModesKHR)){
         fprintf(stderr, "[vk] surface instance procedures missing\n");
@@ -159,6 +170,14 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
             std::string nm = vkLowerCopy(p.deviceName);
             if(nm.find(filter) == std::string::npos) continue;
         }
+        // Slang uses DrawParameters for SV_VertexID. Check before ranking GPUs.
+        if(p.apiVersion < VK_API_VERSION_1_3) continue;
+        VkPhysicalDeviceShaderDrawParametersFeatures draw{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES };
+        VkPhysicalDeviceFeatures2 features{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        features.pNext = &draw;
+        vkGetPhysicalDeviceFeatures2(pdevs[i], &features);
+        if(!draw.shaderDrawParameters) continue;
+
         uint32_t ec = 0;
         vkEnumerateDeviceExtensionProperties(pdevs[i], nullptr, &ec, nullptr);
         std::vector<VkExtensionProperties> dex(ec);
@@ -190,11 +209,10 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
         int score = 0;
         if(p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score += 1000;
         else if(p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) score += 100;
-        score += (p.apiVersion >= VK_API_VERSION_1_3) ? 50 : 0;
         if(score > bestScore){ bestScore = score; best = (int)i; bestQueueFamily = qfam; bestPresentFamily = pfam; }
     }
     if(best < 0){
-        fprintf(stderr, "[vk] no suitable GPU%s%s\n",
+        fprintf(stderr, "[vk] no suitable Vulkan 1.3 GPU with shaderDrawParameters%s%s\n",
                 hasSurface ? " with window surface support" : "",
                 filter.empty() ? "" : " matching --gpu filter");
         failCleanup();
@@ -235,7 +253,7 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
     }
 
     std::vector<const char*> dexts;
-    if(hasSwapchainExt || hasSurface) dexts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if(hasSurface) dexts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
     // Enable the optional features we use only when the selected device actually supports them
     // (requesting an unsupported feature fails vkCreateDevice, e.g. shaderInt64 on Intel iGPU).
@@ -247,7 +265,10 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
     feats.fragmentStoresAndAtomics = supported.fragmentStoresAndAtomics;
     feats.vertexPipelineStoresAndAtomics = supported.vertexPipelineStoresAndAtomics;
 
+    VkPhysicalDeviceShaderDrawParametersFeatures draw{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES };
+    draw.shaderDrawParameters = VK_TRUE;
     VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    dci.pNext = &draw;
     dci.queueCreateInfoCount = qciCount;
     dci.pQueueCreateInfos = qci;
     dci.enabledExtensionCount = (uint32_t)dexts.size();
@@ -312,7 +333,7 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter)
             props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated" : "other");
     if(hasSurface){
         fprintf(stderr, "[vk] surface: %s | queues: graphics/compute=%u present=%u%s\n",
-                windowSurfaceExtensionName(), queueFamily, presentFamily,
+                surfExt, queueFamily, presentFamily,
                 presentFamily == queueFamily ? " (shared)" : " (separate)");
     }
     return true;
@@ -436,13 +457,15 @@ void Gpu::destroyImage(Img& im){
     im = Img();
 }
 
-VkSampler Gpu::createSampler(VkFilter filter, VkSamplerAddressMode addr, VkSamplerMipmapMode mip, VkSamplerAddressMode addrV, float maxLod, VkSamplerAddressMode addrW){
+VkSampler Gpu::createSampler(VkFilter filter, VkSamplerAddressMode addr, VkSamplerMipmapMode mip, VkSamplerAddressMode addrV, float maxLod, VkSamplerAddressMode addrW, bool shadowCompare){
     VkSamplerCreateInfo sci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     sci.magFilter = filter; sci.minFilter = filter;
     sci.mipmapMode = mip;
     sci.addressModeU = addr; sci.addressModeV = addrV; sci.addressModeW = addrW;
     sci.maxLod = maxLod;
     sci.minLod = 0.0f;
+    sci.compareEnable = shadowCompare;
+    sci.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     sci.anisotropyEnable = VK_FALSE;
     VkSampler s = VK_NULL_HANDLE;
     VKREQ(vkCreateSampler(device, &sci, nullptr, &s));
@@ -628,12 +651,14 @@ void Gpu::transitionSimple(VkCommandBuffer cmd, Img& im, VkImageLayout newLayout
                VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
 }
 void Gpu::copyImageToBuffer(VkCommandBuffer cmd, Img& im, VkBuffer dst, uint32_t w, uint32_t h){
+    // The LDR target stays in TRANSFER_SRC. Sampled textures need their layout restored.
+    const VkImageLayout original = im.layout;
     transition(cmd, im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     VkBufferImageCopy c{}; c.bufferOffset=0; c.bufferRowLength=0; c.bufferImageHeight=0;
     c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     c.imageOffset = {0,0,0}; c.imageExtent = {w,h,1};
     vkCmdCopyImageToBuffer(cmd, im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1, &c);
-    transition(cmd, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT);
+    transition(cmd, im, original, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT);
 }
 void Gpu::copyImage(VkCommandBuffer cmd, Img& src, Img& dst, uint32_t w, uint32_t h){
     transition(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);

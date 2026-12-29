@@ -1,7 +1,8 @@
 // Quantitative verification suite for the engine-owned coastal physics (CoastalSim).
 // Build: zig c++ -std=c++20 -O2 -Wall -Wextra -I src tools/physics/coastal_test.cpp \
-//        src/physics/engine/coastal.cpp src/physics/engine/*.cpp src/physics/*.cpp -o build/coastal_test.exe
+//        src/physics/engine/*.cpp src/physics/*.cpp -o build/coastal_test.exe
 #include "physics/engine/coastal.h"
+#include "core/precipitation.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -67,6 +68,61 @@ void testLakeAtRest() {
     check(maxq < 1e-3, "well-balanced lake at rest: no spurious momentum", maxq, "m^2/s");
     check(maxdh < 1e-3, "well-balanced lake at rest: depth preserved", maxdh, "m");
     check(drift < 1e-5, "lake at rest: volume conserved", drift, "rel");
+}
+
+void testRainFilm() {
+    // High, initially dry ground isolates the surface film from capillary rise and swash.
+    constexpr int nx = 16, ny = 8;
+    const std::vector<double> elev(nx * ny, 2.0);
+    const std::vector<CoastalMaterial> mats(nx * ny);
+    CoastalSim sim;
+    sim.init(nx, ny, 0, 0, 1.0, 9.81, elev, mats, 0.0);
+    sim.params.canonical = 1;
+    sim.params.drainage = 0.02;
+    sim.params.evaporation = 0.004;
+    sim.params.dryTau = 45.0;
+    const tl::Precipitation snow{1.0f, -5.0f, 1.0f};
+    const tl::Precipitation rain{1.0f, 15.0f, 0.0f};
+    sim.params.rainFlux = snow.liquid() * tl::Precipitation::maxFlux;
+    sim.step(0.02, 0.0);
+    check(*std::max_element(sim.wetness.begin(), sim.wetness.end()) == 0.0,
+          "frozen precipitation leaves the liquid film dry");
+    sim.params.rainFlux = rain.liquid() * tl::Precipitation::maxFlux;
+    for (int n = 0; n < 25; ++n) sim.step(0.02, (n + 1) * 0.02);
+    const double source = sim.params.rainFlux / 0.25;
+    const double rate = source + 1.0 / sim.params.dryTau;
+    const double expected = source / rate * (1.0 - std::exp(-0.5 * rate));
+    const auto [lo, hi] = std::minmax_element(sim.wetness.begin(), sim.wetness.end());
+    check(*lo > 0.0 && *hi < 1.0 && std::fabs(*lo - expected) < 1e-10 && std::fabs(*hi - expected) < 1e-10,
+          "rain wets every exposed cell at the expected rate", *lo);
+    check(sim.volume() == 0.0 && sim.maxSpeed() == 0.0, "rain film does not create spurious wave motion");
+    sim.params.rainFlux = 0.0;
+    sim.step(0.02, 0.52);
+    const double after = sim.wetness.front();
+    check(after > 0.0 && after < expected && std::fabs(after - expected * std::exp(-0.02 / sim.params.dryTau)) < 1e-10,
+          "film persists and dries after the rain stops", after);
+}
+
+void testFilmMomentum() {
+    constexpr int nx = 16, ny = 8;
+    const std::vector<double> elev(nx * ny, 2.0);
+    const std::vector<CoastalMaterial> mats(nx * ny);
+    CoastalSim sim;
+    sim.params.substeps = 1;
+    sim.params.windSpeed = 0.0;
+    sim.params.friction = 0.0;
+    sim.params.infiltration = 0.01;
+    sim.init(nx, ny, 0, 0, 1.0, 9.81, elev, mats, 0.0);
+    // A uniform thin sheet isolates water removal from horizontal flux gradients.
+    constexpr double depth = 0.025, speed = 0.9;
+    std::fill(sim.grid->h.begin(), sim.grid->h.end(), depth);
+    std::fill(sim.grid->qy.begin(), sim.grid->qy.end(), depth * speed);
+    sim.step(0.01, 0.0);
+    constexpr int center = (ny / 2) * nx + nx / 2;
+    const double h = sim.grid->h[center];
+    const double v = h > 0.0 ? sim.grid->qy[center] / h : 0.0;
+    check(h < depth && sim.wetness[center] > 0.0 && std::fabs(v - speed) < 1e-8,
+          "infiltration removes water without accelerating flow", v, "m/s");
 }
 
 void testDamBreak() {
@@ -203,6 +259,8 @@ void testStabilitySteepWave() {
 int main() {
     std::printf("=== CoastalSim (new physics engine) verification ===\n");
     testLakeAtRest();
+    testRainFilm();
+    testFilmMomentum();
     testDamBreak();
     testIncidentWavesAndDeterminism();
     testExnerConservation();
