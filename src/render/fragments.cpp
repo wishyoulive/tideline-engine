@@ -91,6 +91,7 @@ void Renderer::advanceLooseBodies(double dt){
             reactions.push_back({b.pos[0],b.pos[2],j.x,j.z,b.entryImpulse});
     };
     for(const auto& p:foliage.detached) react(p);
+    for(const auto& branch:foliage.branches) react(branch);
     for(const auto& p:clasts) react(p);
     if(dt>0) updateClasts();
 }

@@ -49,10 +49,12 @@ float3 qrotF(float4 q, float3 v) {
 VSOut foliage_vs_main(VSIn i) {
     VSOut o;
     uint link = 0;
+    int ni = (int)(i.extra.z < 0.0 ? i.ids.x : i.extra.x);
+    FoliageNode nd = fNodes[ni];
     if (i.extra.z < 0.0) {
         // A rooted stem widens into the substrate. The sign carries this
         // flag only on stems, not on articulated joints or loose timber.
-        float collar = (i.tube.x < 0.0) ? 1.0 - i.pos.y : 0.0;
+        float collar = (i.tube.x < 0.0 && nd.posScale.w>0.0) ? 1.0 - i.pos.y : 0.0;
         float base = abs(i.tube.x);
         float radius = lerp(base, i.tube.y, i.pos.y) * (1.0 + 0.35*collar);
         i.pos *= float3(radius, i.tube.z, radius);
@@ -63,12 +65,14 @@ VSOut foliage_vs_main(VSIn i) {
         i.extra.xyz = float3(i.ids.x,floor(i.ids.y),0.0);
     }
 
-    int ni = (int)i.extra.x;
-    FoliageNode nd = fNodes[ni];
     float4 q = normalize(nd.quat);
     // Matching junction rings use the same quaternion and radius on
     // both sides. A joint cannot open when the next branch bends away.
-    if (link!=0) q = normalize(fNodes[ni-int(link)].quat);
+    if (link!=0) {
+        FoliageNode parent = fNodes[ni-int(link)];
+        // Only weld two rings on the same moving piece of timber.
+        if (parent.sizeM.x==nd.sizeM.x) q = normalize(parent.quat);
+    }
     float sc = nd.posScale.w;
     float3 delta = qrotF(q, i.pos * abs(sc));
     float3 normal = qrotF(q, i.nrm);

@@ -1378,7 +1378,8 @@ void Renderer::stepFoliage(double time, float dt){
         shadowDirty = true;
     }
     advanceLooseBodies(dt);
-    if(!foliage.detached.empty()) foliage.updateDetachedTransforms();
+    const bool movingOrgans=!foliage.detached.empty() || !foliage.branches.empty();
+    if(movingOrgans) foliage.updateDetachedTransforms();
     // Keep the static bound and include the actual tracked motion of organs
     // and wildlife, in three dimensions including the reflected camera.
     for(auto& dr:foliageRanges) dr.radius=dr.plantRadius;
@@ -1390,9 +1391,11 @@ void Renderer::stepFoliage(double time, float dt){
     };
     for(const auto& part:foliage.detached) if(!part.stowed)
         extend(part.plant,part.pos[0],part.pos[1],part.pos[2],float(part.length+part.width));
+    for(const auto& b:foliage.branches)
+        extend(b.plant,b.pos[0],b.pos[1],b.pos[2],float(b.extent));
     for(const auto& c:foliage.crabs) if(c.alive && c.rig<foliage.plants.size())
         extend(c.rig,c.x,foliage.plants[c.rig].y,c.z,0.45f);
-    if(plantsDue || structureChanged || !foliage.detached.empty()) uploadFoliageBuffers();
+    if(plantsDue || structureChanged || movingOrgans) uploadFoliageBuffers();
 }
 
 void Renderer::initParticles(){

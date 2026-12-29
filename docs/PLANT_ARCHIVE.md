@@ -11,6 +11,8 @@ The archive includes structure meshes' skeletons, imported loose-organ rigs
 and animal joint poses in their original slots. It excludes scene pointers,
 callbacks, graphics resources, collision caches and external body motion.
 The checkpoint owner retains detached bodies and wildlife records separately.
+When a branch fractures, the FOL2 archive also owns the [fallen branch](BRANCH_FRACTURE.md)
+and its support geometry, including the mapping to its original wooden segments.
 The renderer also owns its fractional time to the next plant tick.
 
 ## Integration

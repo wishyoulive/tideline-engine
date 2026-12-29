@@ -723,7 +723,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 consoleSetStatus(console,"Entered a new coastal sector");
             }
             if(ctl.walkMode || !session.survival){
-                for(char key:std::string_view("QBHJKNVM")) if(in.keyPressed[int(key)]){
+                for(char key:std::string_view("QBHLJKNVM")) if(in.keyPressed[int(key)]){
                     consoleSetStatus(console,key=='M' ? renderer.strikeRock(session,cam) :
                                      renderer.useTool(session,cam,key=='V' ? 'R' : key));
                     break;

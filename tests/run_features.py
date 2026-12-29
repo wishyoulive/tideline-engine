@@ -29,6 +29,8 @@ CASES = {
     "canopy_mesh": ["tests/foliage_geometry.cpp"],
     "plant_detail": ["tests/plant_detail.cpp", *PLANTS],
     "plant_archive": ["tests/plant_archive.cpp", *PLANTS],
+    "branch_fracture": ["tests/branch_fracture.cpp", *PLANTS],
+    "branch_tool": ["tests/branch_tool.cpp", *PLANTS],
     "tissue": ["tests/tissue.cpp",*PLANTS],
     "canopy_topology": ["tests/canopy_topology.cpp", *PLANTS],
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],

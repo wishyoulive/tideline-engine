@@ -94,3 +94,19 @@ carbon balance, a previously harvested palm, rigid leaf poses, rock impact,
 erosion beneath one end, sleep and restart during both flight and contact.
 A seeded pine test keeps the tree intact through calm and 6 m/s wind and
 checks deterministic fracture order during a 44 m/s storm.
+
+## Testing a cut from the player camera
+
+Aim at a branch within 2.35 m and press **L**. Solid ground, rock or a
+trunk in front of the target blocks the stroke. The tool uses a 0.9 kg
+head at up to 10 m/s. The effective mass at contact incorporates both
+the limb's translation and the moment about its center. The applied
+impulse can flex a stiff joint or release the subtree. **H** retains
+the separate trunk notch and felling action. Detached timber cannot
+also be collected from the original trunk.
+
+`tests/branch_scene.cpp` exercises the actual tool, physical release,
+rendering and save path in `python3 tests/run_water_contact.py`.
+After linking, `build/branch_scene gpu build/limb` also captures a
+before/after pair across one second. The scene is selected from the
+seeded plant rig, so the test can follow changes to procedural geometry.

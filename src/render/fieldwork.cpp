@@ -1,6 +1,7 @@
 #include "render/renderer.h"
 #include "sim/checkpoint.h"
 #include "physics/engine/plant_archive.h"
+#include "physics/engine/branch_tool.h"
 #include "sim/state_block.h"
 #include "core/params.h"
 #include <cstring>
@@ -50,6 +51,9 @@ void plantSeed(FoliageSystem& f, const FoliageWeather& weather,const Fieldwork::
         auto it=std::find_if(f.plants.begin(),f.plants.end(),[](const Plant& q){return q.construction || q.looseOrgan;});
         const size_t slot=it-f.plants.begin();
         for(auto& item:f.detached) if(item.plant>=slot) ++item.plant;
+        for(auto& branch:f.branches) if(branch.plant>=slot) ++branch.plant;
+        for(auto& crab:f.crabs) if(crab.rig>=slot) ++crab.rig;
+        if(slot<f.work.size()) f.work.insert(f.work.begin()+slot,FoliageSystem::PlantWork{});
         f.plants.insert(it,std::move(p));
     }
 }
@@ -291,6 +295,28 @@ void Renderer::refreshBed(float cx,float cz,float radius) {
 const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) {
     auto& work=s.work;
     const bool creator=!s.survival;
+    if(action=='L'){
+        if(!foliageReady) return "Enable foliage for pruning";
+        if(!creator && work.edge<=0) return "Tool worn out";
+        V3 f,right,up;
+        World::cameraBasis(cam.yawDeg,cam.pitchDeg,f,right,up);
+        const auto hit=aimBranch(foliage,{cam.pos.x,cam.pos.y,cam.pos.z},{f.x,f.y,f.z},2.35);
+        if(!hit) return "Aim at a branch within reach";
+        if(hit->trunk) return "Aim past the trunk or press H to fell";
+        RockMesh::Hit block;
+        if(rockAudioMesh.intersect(cam.pos,f,float(hit->distance),block)) return "Rock blocks the tool";
+        for(float t=0;t<hit->distance;t+=0.08f){
+            V3 p=cam.pos+f*t;
+            if(p.y<world->heightAt(p.x,p.z)) return "Terrain blocks the tool";
+        }
+        auto blow=branchBlow(foliage.plants[hit->plant],*hit,creator?1:work.edge);
+        if(!(blow.impulseNs>0)) return "Aim at living wood";
+        if(!creator) work.edge=std::max(0.,work.edge-0.009);
+        bool released=foliage.strikeBranch(hit->plant,hit->node,hit->point,
+                                         hit->direction*blow.impulseNs,blow.durationS);
+        shadowDirty=true;
+        return released ? "Branch broke free" : "Branch flexed";
+    }
     const float yaw=radians(cam.yawDeg);
     const float x=cam.pos.x+1.6f*std::sin(yaw), z=cam.pos.z-1.6f*std::cos(yaw);
     const auto surface=surfaceAt(x,z);

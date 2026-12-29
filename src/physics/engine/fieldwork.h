@@ -62,6 +62,7 @@ struct Fieldwork {
         if (p.dead || p.species==fol::Species::DuneGrass || (!creator && edge<=0)) return false;
         double radius=0, wood=0;
         for (const auto& node:p.nodes) {
+            if (node.separated()) continue;
             if (node.kind!=fol::NodeKind::Stem && node.kind!=fol::NodeKind::Branch) continue;
             radius=std::max(radius,node.radiusBase);
             wood+=rd::kPi*node.length*(node.radiusBase*node.radiusBase+
