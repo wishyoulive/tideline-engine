@@ -18,7 +18,47 @@ static void balance(const H& h,double water0=0,double salt0=0) {
     assert(std::abs(dw)<1e-7 && std::abs(ds)<1e-7);
 }
 
+// Isolate a single sloping face. Each skin and deep layer start at the
+// same temperature so advection is the only inter-cell energy exchange.
+static void sheetHeat(double sourceSalt,double targetSalt,bool reverse) {
+    using namespace tl::phys;
+    H h; h.reset();
+    h.terrain.assign(h.count,5.0);
+    const int a=10*h.nx+10;
+    const int source=a+int(reverse), target=a+int(!reverse);
+    h.terrain[source]=4;
+    h.terrain[target]=3;
+    h.cells[source].water=10;
+    h.cells[source].salt=sourceSalt;
+    h.cells[target].water=0.25;
+    h.cells[target].salt=targetSalt;
+    h.columns[source]={30,30,0};
+    h.columns[target]={12,12,0};
+    auto energy=[&](int i) {
+        return columnEnergyJm2(h.columns[i],h.substrate[i],h.cells[i]);
+    };
+    const double donor=energy(source), receiver=energy(target);
+    H::Forcing f;
+    f.thermodynamic=true;
+    f.boundary.atmosphere=false;
+    f.salinity=f.infiltration=f.drainage=0;
+    h.advance(H::interval,f);
+    const double kg=10-h.cells[source].water;
+    const double grams=sourceSalt-h.cells[source].salt;
+    assert(kg>0 && std::abs(grams-kg*std::min(360.,sourceSalt/10))<1e-10);
+    assert(std::abs(h.cells[target].water-0.25-kg)<1e-12);
+    assert(std::abs(h.cells[target].salt-targetSalt-grams)<1e-10);
+    const double moved=(w3d::Cl*kg+0.86*grams)*30+(3900./58.44277)*grams;
+    assert(std::abs(donor-energy(source)-moved)<1e-6);
+    assert(std::abs(energy(target)-receiver-moved)<1e-6);
+    assert(std::abs(h.columns[source].surfaceC-30)<1e-10);
+    assert(h.budget.externalJ==0 && h.budget.exportedJ==0);
+}
+
 int main() {
+    sheetHeat(350,0,false);   // warm brine carrying dissolved salt
+    sheetHeat(4000,0,true);   // crust stays behind, opposite flow direction
+    sheetHeat(0,2000,false);  // fresh runoff dissolves a receiver's crust
     H h; h.reset();
     for(int i=0;i<H::count;++i) h.terrain[i]=(i%H::nx)*0.1-0.05;
     H::Forcing f;

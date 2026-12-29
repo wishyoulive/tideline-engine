@@ -298,6 +298,13 @@ private:
             if constexpr(Chemistry) carbonate.face<false>(a,b,water/from.water);
             change[a].water-=water; change[b].water+=water;
             change[a].salt-=salt; change[b].salt+=salt;
+            if(f.thermodynamic) {
+                // The donor loses the sensible heat of the liquid and
+                // dissolved salt, plus the salt's dissolution enthalpy.
+                const auto parcel=Groundwater::Parcel::liquid(water,salt,columns[a].surfaceC);
+                change[a].enthalpy-=parcel.heat;
+                change[b].enthalpy+=parcel.heat;
+            }
         };
         if(mobile) for(int j=0;j<nz;++j) for(int i=0;i<nx;++i) {
             const int k=j*nx+i;
