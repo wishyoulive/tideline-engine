@@ -34,10 +34,16 @@ int main(){
     for(int n=0;n<10 && w.timber==0;++n) assert(w.chop(tree,0,false));
     assert(w.timber>4 && !w.chop(tree,0,false));
     assert(w.build(1,0,0,true,false) && w.build(-0.8,0,0,false,false));
+    auto& roof=w.camps.front().membrane;
+    for(int i=0;i<20;++i) roof.advance(1.0/60.0,{}, {1,0,-5},0.003);
+    assert(roof.wetness()>0 && roof.covered(1,1,0));
     phys::PlayerEnvironment weather;
     weather.rain=1; weather.airTempC=0;
     w.advance(1,0.1,0,weather,s.player);
     assert(w.sheltered && w.warmth>0 && weather.rain<0.1 && w.camps.back().fuel<0.65);
+    auto high=w;
+    high.advance(0.01,0.1,0,weather,s.player,5.0);
+    assert(!high.sheltered);
     auto& item=s.items.emplace_back();
     item.stowed=true;
     item.shape=uint8_t(phys::fol::LeafShape::PineCone);
@@ -54,6 +60,7 @@ int main(){
     assert(s.save("test.sav") && s.save("test.sav"));
     Checkpoint loaded;
     assert(loaded.load("test.sav"));
+    assert(loaded.work.camps.at(0).membrane.snapshot()==roof.snapshot());
     assert(loaded.survival && loaded.seed==999 && loaded.sector==-1 && loaded.items[0].stowed);
     assert(loaded.strikes.size()==1 && loaded.strikes[0].rock==3 && loaded.strikes[0].energy==90);
     assert(loaded.player.waterKg==1.4 && loaded.crabs[0].x==-17.3);
@@ -72,6 +79,8 @@ int main(){
     loaded.sectors[150001]={};
     assert(!loaded.save("copy.sav"));
     loaded.sectors.erase(150001);
+    loaded.work.camps.front().x+=1;
+    assert(!loaded.save("copy.sav")); // anchors do not match the frame
     auto bytes=read("test.sav");
     assert(bytes==read("copy.sav"));
     bytes[20]^=1;

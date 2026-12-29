@@ -13,11 +13,13 @@ WORLD = ["src/world/world.cpp", "src/world/rock_gen.cpp", "src/world/planet_stre
 PLANTS = ["src/physics/engine/foliage.cpp", "src/physics/engine/ecology.cpp", *MOTION]
 CASES = {
     "checkpoint": ["tests/checkpoint.cpp", "src/sim/checkpoint.cpp", "src/core/params.cpp",
-                   "src/physics/engine/mechanics.cpp", "-ffunction-sections", "-Wl,--gc-sections"],
+                   "src/physics/engine/mechanics.cpp", "src/physics/engine/fabric.cpp", *MOTION,
+                   "-ffunction-sections", "-Wl,--gc-sections"],
     "targets": ["tests/target_budget.cpp"],
     "detail": ["tests/detail.cpp"],
     "frustum": ["tests/frustum.cpp"],
     "shadows": ["tests/shadow_clipmaps.cpp"],
+    "fabric": ["tests/fabric.cpp","src/physics/engine/fabric.cpp",*MOTION],
     "canopy_mesh": ["tests/foliage_geometry.cpp"],
     "plant_detail": ["tests/plant_detail.cpp", *PLANTS],
     "canopy_topology": ["tests/canopy_topology.cpp", *PLANTS],

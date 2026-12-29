@@ -69,7 +69,24 @@ void region(Archive& a, Region& s, uint32_t version){
     a.sparse(w.elevation,1048576,1048576,[&](auto& h){a(h); a.good &= std::abs(h)<=2000;});
     a.sparse(w.cuts,8192,UINT32_MAX,[&](auto& c){a(c.fraction,c.yaw,c.angle,c.speed);});
     a.list(w.planted,512,[&](auto& v){a(v.x,v.y,v.z,v.seed);});
-    a.list(w.camps,64,[&](auto& c){a(c.x,c.y,c.z,c.fuel,c.roof);});
+    a.list(w.camps,64,[&](auto& c){
+        a(c.x,c.y,c.z,c.fuel,c.roof);
+        a.good &= std::abs(c.x)<1e5 && std::abs(c.z)<1e5 && std::abs(c.y)<1e5 && c.fuel>=0;
+        if(!a.good || !c.roof) return;
+        if(a.reading) a.good &= c.membrane.shelter({c.x,c.y,c.z});
+        if(version>=4){
+            std::vector<double> state;
+            if(!a.reading) state=c.membrane.snapshot();
+            a.list(state,4096,[&](double& v){a(v);});
+            if(a.good){
+                // Validate geometry, pins and independent degrees of freedom
+                // in both directions before accepting a checkpoint.
+                phys::Fabric verify;
+                a.good &= verify.shelter({c.x,c.y,c.z}) && verify.restore(state);
+                if(a.good && a.reading) c.membrane=std::move(verify);
+            }
+        }
+    });
     a.list(s.strikes,256,[&](auto& hit){
         a(hit.rock,hit.point.x,hit.point.y,hit.point.z,hit.energy);
         a.good &= hit.energy>0 && hit.energy<=1e6 && std::abs(hit.point.x)<=2048 &&
@@ -131,9 +148,9 @@ void region(Archive& a, Region& s, uint32_t version){
 }
 
 bool encode(Archive& a, Checkpoint& s) {
-    uint32_t tag=0x45444954, version=3;
+    uint32_t tag=0x45444954, version=4;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>3) return false;
+    if(tag!=0x45444954 || version<1 || version>4) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||

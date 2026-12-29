@@ -29,9 +29,9 @@ Plant structure(const Fieldwork::Camp& c) {
             beam({x,-0.25f,-0.92f},{x,2.15f,-0.92f},0.052);
             beam({x,1.22f,0.92f},{x,2.15f,-0.92f},0.048);
         }
-        for(int k=0;k<=20;++k){
-            float z=(k-10)*0.102f, y=1.76f-0.51f*z;
-            beam({-1.2f,y,z},{1.2f,y,z},0.065);
+        for(float z:{-0.92f,0.92f}){
+            float y=1.76f-0.51f*z;
+            beam({-1.14f,y,z},{1.14f,y,z},0.048);
         }
     } else for(int k=0;k<8;++k){
         const float a=k*PI/4;
@@ -95,7 +95,7 @@ void Renderer::restoreSession(Checkpoint& s) {
         catchment.refresh(Params::I().get("ocean.tide",0),Params::I().get("ocean.salinity",35));
         catchmentDirty=true;
     }
-    if(!foliageReady) return;
+    if(!foliageReady){ stageShelters(s,0); return; }
     if(!s.crabs.empty()) foliage.restoreWildlife(s.crabs);
     for(auto& seed:s.work.planted) plantSeed(foliage,foliageWeather,seed);
     for(auto& c:s.work.camps) foliage.plants.push_back(structure(c));
@@ -147,6 +147,7 @@ void Renderer::restoreSession(Checkpoint& s) {
 }
 
 void Renderer::updateFieldwork(Checkpoint& s,double dt) {
+    stageShelters(s,dt);
     if(s.work.cuts.empty() && s.work.camps.empty()) return;
     if(!s.work.camps.empty() && !catchment.heatWm2.empty()){
         std::fill(catchment.heatWm2.begin(),catchment.heatWm2.end(),0);

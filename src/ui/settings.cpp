@@ -112,6 +112,7 @@ const Item kSim[] = {
     {"foliage.growth", "Foliage live growth rate"},
     {"foliage.windResponse", "Foliage wind response"},
     {"foliage.density", "Foliage density (world start)"},
+    {"fabric.substeps", "Cloth solver substeps"},
     {"surface.energy", "Ground heat and brine"},
     {"surface.current", "Ground current (nA/m2)"},
     {"surface.heat", "Extra heat (W/m2)"},
@@ -286,7 +287,7 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
             if(g.dragIndex == i && down){
                 float frac = clampf((float)(mx - L.trackX) / (float)std::max(1, L.trackW), 0.0f, 1.0f);
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
-                if(p->path == "render.quality" || p->path == "swash.substeps" ||
+                if(p->path == "fabric.substeps" || p->path == "render.quality" || p->path == "swash.substeps" ||
                    p->path == "lod.maxLevel" || p->path == "debug.surface") nv = std::round(nv);
                 if(p->path == "render.textureMiB"){
                     int index = (int)std::round(frac * 6.0f);

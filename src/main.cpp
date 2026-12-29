@@ -87,6 +87,7 @@ static void defineParams(){
     P.define("particles.dustDensity", 1.0, "1", "Ambient dust/salt mote density multiplier (applied at world start)", 0.0, 3.0);
     P.define("render.fov", 56.0, "deg", "Vertical field of view", 20.0, 110.0);
     P.define("refl.enabled", 1.0, "1", "Planar water/wet-sand reflections (0 = sky reflection only)", 0.0, 1.0);
+    P.define("fabric.substeps", 8, "1", "Internal fabric solves per 120 Hz contact tick", 4, 32);
     P.define("foliage.enabled", 1.0, "1", "Procedural cellular foliage/vegetation (growth, physiology, wind, weather response)", 0.0, 1.0);
     P.define("foliage.density", 1.0, "1", "Foliage placement density multiplier (applied at world start)", 0.0, 3.0);
     P.define("foliage.growth", 1.0, "1", "Live foliage growth rate multiplier (meristem division/carbon allocation)", 0.0, 5000.0);
@@ -492,6 +493,7 @@ int main(int argc, char** argv){
     double totalMs = 0;
     for(int frame = 0; frame <= benchFrames; ++frame){
         auto start = Clock::now();
+        if(!session.work.camps.empty() || !session.work.cuts.empty()) renderer.updateFieldwork(session,1.0/60.0);
         if(!renderer.renderFrame(cam, tFinal + frame / 60.0, 1.0f/60.0f, true)){
             renderer.shutdown();
             gpu.shutdown();

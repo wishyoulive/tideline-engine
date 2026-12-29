@@ -40,6 +40,7 @@ SHADER_ENTRIES = [
     ("ocean_fs",     "ocean.slang",      "ocean_fs_main",   "fragment"),
     ("rock_vs",      "rock.slang",       "rock_vs_main",    "vertex"),
     ("rock_fs",      "rock.slang",       "rock_fs_main",    "fragment"),
+    ("weave_fs",     "weave.slang",      "weave_fs_main",   "fragment"),
     ("depth_vs",     "rock.slang",       "depth_vs_main",   "vertex"),
     ("depth_fs",     "rock.slang",       "depth_fs_main",   "fragment"),
     ("particles_sim","particles_sim.slang","particles_sim_main","compute"),

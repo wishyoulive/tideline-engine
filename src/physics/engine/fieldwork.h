@@ -1,5 +1,6 @@
 #pragma once
 #include "physics/engine/player.h"
+#include "physics/engine/fabric.h"
 #include "physics/engine/mechanics.h"
 #include <map>
 
@@ -11,6 +12,7 @@ struct Fieldwork {
     struct Camp {
         double x=0, y=0, z=0, fuel=0;
         bool roof=false;
+        Fabric membrane;
         double powerW=0; // burn rate for this tick, recomputed after loading
     };
     struct Planting { double x,y,z; uint32_t seed; };
@@ -93,12 +95,14 @@ struct Fieldwork {
             }
             if (d<(roof || c.roof ? 1.7 : 0.8)) return false;
         }
+        Camp camp{x,y,z,roof ? 0.0 : cost,roof};
+        if(roof && !camp.membrane.shelter({x,y,z})) return false;
         if (!creator) timber-=cost;
-        camps.push_back({x,y,z,roof ? 0.0 : cost,roof});
+        camps.push_back(std::move(camp));
         return true;
     }
 
-    void advance(double dt, double x, double z, PlayerEnvironment& env, Player& player) {
+    void advance(double dt, double x, double z, PlayerEnvironment& env, Player& player, double bodyY=-1e6) {
         if (!(dt>0)) return;
         sheltered=false;
         warmth=0;
@@ -106,7 +110,8 @@ struct Fieldwork {
             c.powerW=0;
             double range2=(c.x-x)*(c.x-x)+(c.z-z)*(c.z-z);
             if (c.roof) {
-                if (std::abs(c.x-x)<1.05 && std::abs(c.z-z)<0.94) sheltered=true;
+                // An opening can expose a player directly under the frame.
+                if (range2<9 && c.membrane.covered(x,bodyY,z)) sheltered=true;
             } else if (c.fuel>0) {
                 // Effective burn rate in kg/s. Rain consumes heat and extinguishes exposed fuel.
                 const double rate=0.00032*(1+0.12*env.windSpeed);

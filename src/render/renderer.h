@@ -163,6 +163,16 @@ private:
     Buf particlesBuf;
     // Small fractured bodies have their own dynamic vertex stream. They are
     // excluded from the static triangle BVH to avoid collisions with themselves.
+    struct ShelterVertex { V3 p,n,uvWet,info; };
+    static_assert(sizeof(ShelterVertex)==48);
+    std::vector<ShelterVertex> shelterVertices;
+    std::vector<uint32_t> shelterIndices;
+    bool shelterUpload=false;
+    Buf shelterVB,shelterIB;
+    void stageShelters(Checkpoint&,double);
+    void uploadShelters();
+    void drawShelters(VkCommandBuffer,bool depthOnly);
+
     Buf clastVB;
     std::vector<phys::RoundBody> clasts;
     std::vector<float> clastRest;
@@ -292,6 +302,7 @@ private:
     VkFramebuffer fbShadow = VK_NULL_HANDLE, fbRefl = VK_NULL_HANDLE, fbMain = VK_NULL_HANDLE, fbLdr = VK_NULL_HANDLE;
 
     // pipelines
+    VkPipeline pipeWeave=VK_NULL_HANDLE;
     VkPipeline pipeSky = VK_NULL_HANDLE, pipeTerrain = VK_NULL_HANDLE, pipeRock = VK_NULL_HANDLE, pipeDepth = VK_NULL_HANDLE, pipeTerrainDepth = VK_NULL_HANDLE,
                pipeOcean = VK_NULL_HANDLE, pipeOceanCover = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,

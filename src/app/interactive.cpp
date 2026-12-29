@@ -759,7 +759,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 env.rain = precip.liquid();
                 env.depth = std::max(0.0,surface.elevation()-ctl.walker.feet.y);
                 env.gravity = P.getf("core.gravity",9.81f);
-                session.work.advance(dtSim,cam.pos.x,cam.pos.z,env,player);
+                session.work.advance(dtSim,cam.pos.x,cam.pos.z,env,player,ctl.walker.feet.y+0.85);
                 player.advance(dtSim, std::hypot(cam.pos.x-start.x,cam.pos.z-start.z),
                     surface.bed-startSurface.bed, payload, env);
 
@@ -1079,7 +1079,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             ambient.airTempC=precip.airTempC;
             ambient.rain=precip.liquid();
             ambient.windSpeed=P.get("wind.speed",4.5);
-            session.work.advance(dtSim,cam.pos.x,cam.pos.z,ambient,player);
+            session.work.advance(dtSim,cam.pos.x,cam.pos.z,ambient,player,cam.pos.y);
         }
         renderer.updateFieldwork(session,dtSim);
         // ---------------- present ----------------
