@@ -17,6 +17,7 @@ CASES = {
                    "src/physics/engine/fracture_gas.cpp",
                    "-ffunction-sections", "-Wl,--gc-sections"],
     "targets": ["tests/target_budget.cpp"],
+    "state_block": ["tests/state_block.cpp"],
     "detail": ["tests/detail.cpp"],
     "frustum": ["tests/frustum.cpp"],
     "shadows": ["tests/shadow_clipmaps.cpp"],
