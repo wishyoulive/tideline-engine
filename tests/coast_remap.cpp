@@ -252,6 +252,10 @@ void checkInvalid(Sim& s, Planes& p) {
     p.data[0][nf*4-2]=0;
     g.Ns.back()=-1;
     require(!raiseCoast(s,p.dst) && p.depth(0,0)==0,"invalid count rejects whole output");
+    // A late conversion which would round a finite count above the GPU
+    // archive's ceiling must fail before changing the first destination pixel.
+    g.Ns.back()=(1e20-1e11)/coarseToFine;
+    require(!raiseCoast(s,p.dst) && p.depth(0,0)==0,"late float representability");
     g.Ns.back()=0;
     p.terrain.back()=std::numeric_limits<float>::infinity();
     require(!raiseCoast(s,p.dst,p.terrain.data()) && p.depth(0,0)==0,"invalid terrain");

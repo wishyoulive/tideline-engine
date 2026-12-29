@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <type_traits>
 
 namespace tl {
 namespace coast_remap {
@@ -31,10 +32,11 @@ inline bool ready(const Sim& s) {
 }
 
 template<class Float>
-inline bool distinctPlanes(const std::array<Float*,5>& planes, const float* terrain) {
+inline bool validPlanes(const std::array<Float*,5>& planes, const float* terrain) {
     constexpr auto bytes = std::uintptr_t(SWASH_NX)*SWASH_NZ*4*sizeof(float);
     for (int i=0; i<5; ++i) {
         if (!planes[i]) return false;
+        if constexpr (std::is_const_v<Float>) continue; // read-only planes may share zero data
         const auto a = reinterpret_cast<std::uintptr_t>(planes[i]);
         for (int j=-1; j<i; ++j) {
             if (j<0 && !terrain) continue;
@@ -49,6 +51,7 @@ inline bool distinctPlanes(const std::array<Float*,5>& planes, const float* terr
 // NaNs and infinities. A dry cell may legitimately retain bubbles and sand.
 inline bool valid(const Cell& c) {
     return c[H]>=0 && c[H]<=1e4 &&
+           std::abs(c[Qx])<1e8 && std::abs(c[Qz])<1e8 &&
            std::abs(c[Qx])<=1e4*c[H] && std::abs(c[Qz])<=1e4*c[H] &&
            c[Sediment]>=0 && c[Sediment]<1e8 && c[Tke]>=0 && c[Tke]<=1e9 &&
            c[Thick]>=0 && c[Thick]<=1e6 && c[Raft]>=0 && c[Raft]<=1e6 &&
@@ -56,8 +59,8 @@ inline bool valid(const Cell& c) {
            c[Surface]>=0 && c[Surface]<1e20 && c[Age]>=0 && c[Age]<=1e14 &&
            std::abs(c[Dx])<1e8 && std::abs(c[Dz])<1e8 &&
            c[Stranded]>=0 && c[Stranded]<=1e9 && std::abs(c[BedChange])<=1e4 &&
-           c[Foam]>=0 && c[Foam]<=1e4 && c[Wet]>=0 && c[Wet]<=1.0001 &&
-           c[Compact]>=0 && c[Compact]<=1.0001 && c[Armour]>=0 && c[Armour]<=1.0001;
+           c[Foam]>=0 && c[Foam]<=1e4 && c[Wet]>=0 && c[Wet]<=1.0001f &&
+           c[Compact]>=0 && c[Compact]<=1.0001f && c[Armour]>=0 && c[Armour]<=1.0001f;
 }
 
 inline Cell readCpu(const Sim& s, int k) {
@@ -207,7 +210,7 @@ inline bool convert(double areaRatio, bool terrain, Read read, Base base, Write 
             for (int f=0; f<Foam; ++f) c[f]*=areaRatio;
             const int global=(bz*D+j)*blocksX*D+bx*D+i;
             const double bed=base(global);
-            if (!pass && !(std::abs(bed)<=1e9)) return false;
+            if (!pass && !(std::abs(bed)<=1e9 && std::abs(bed+c[BedChange])<=1e9)) return false;
             if (wet>0) depth[k]=eta/wet-(bed+c[BedChange]);
         }
         if (terrain) balance<D>(out,depth);
@@ -217,7 +220,12 @@ inline bool convert(double areaRatio, bool terrain, Read read, Base base, Write 
             const double surface=c[Thick]+c[Raft];
             for (int f=Age; f<=Dz; ++f) c[f]=surface>0 ? c[f]/surface : 0;
             for (int f=Wet; f<=Armour; ++f) c[f]=std::clamp(c[f],0.0,1.0);
-            if (!pass && !valid(c)) return false;
+            if (!pass) {
+                // Check the representable result as well as the source.
+                // A subnormal depth could disappear while a flux remains.
+                if constexpr (D==8) for (double& v:c) v=static_cast<float>(v);
+                if (!valid(c)) return false;
+            }
             if (pass) write((bz*D+j)*blocksX*D+bx*D+i,c);
         }
     }
@@ -232,7 +240,7 @@ inline bool convert(double areaRatio, bool terrain, Read read, Base base, Write 
 [[nodiscard]] inline bool lowerCoast(phys::CoastalSim& dest,
         const std::array<const float*,5>& gpu, const float* gpuBaseElev=nullptr) {
     using namespace coast_remap;
-    if (!ready(dest) || !distinctPlanes(gpu,gpuBaseElev)) return false;
+    if (!ready(dest) || !validPlanes(gpu,gpuBaseElev)) return false;
     const double ratio=64*swashCellArea()/(9*dest.cell*dest.cell);
     return convert<8,3>(ratio,gpuBaseElev!=nullptr,[&](int k,double& base) -> Cell {
         if (gpuBaseElev) base=gpuBaseElev[k];
@@ -240,9 +248,8 @@ inline bool convert(double areaRatio, bool terrain, Read read, Base base, Write 
         const auto *st=gpu[0]+p, *bd=gpu[1]+p, *fm=gpu[2]+p, *fa=gpu[3]+p, *sh=gpu[4]+p;
         // The CPU has a single wetness field. Preserve the canonical shore
         // film in canonical mode and the solver's pore value in legacy mode.
-        const float wet=dest.params.canonical ? sh[0] : bd[0];
-        if (!(bd[0]>=0 && bd[0]<=1.0001f && sh[0]>=0 && sh[0]<=1.0001f))
-            base=std::numeric_limits<double>::quiet_NaN();
+        const bool goodWet=bd[0]>=0 && bd[0]<=1.0001f && sh[0]>=0 && sh[0]<=1.0001f;
+        const float wet=goodWet ? (dest.params.canonical ? sh[0] : bd[0]) : -1;
         return {st[0],st[1],st[2],bd[1],bd[3],fm[0],fm[1],fm[2],fm[3],fa[2],
                 fa[3],fa[0],fa[1],bd[2],sh[1],st[3],wet,sh[2],sh[3]};
     },[&](int k){ return dest.baseElev[k]; },
@@ -252,7 +259,7 @@ inline bool convert(double areaRatio, bool terrain, Read read, Base base, Write 
 [[nodiscard]] inline bool raiseCoast(const phys::CoastalSim& src,
         const std::array<float*,5>& gpu, const float* gpuBaseElev=nullptr) {
     using namespace coast_remap;
-    if (!ready(src) || !distinctPlanes(gpu,gpuBaseElev)) return false;
+    if (!ready(src) || !validPlanes(gpu,gpuBaseElev)) return false;
     const double ratio=9*src.cell*src.cell/(64*swashCellArea());
     return convert<3,8>(ratio,gpuBaseElev!=nullptr,[&](int k,double& base) {
         base=src.baseElev[k];
