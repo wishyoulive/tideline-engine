@@ -1,4 +1,4 @@
-// c++ -std=c++20 -O2 -Isrc tests/player.cpp src/physics/engine/foliage.cpp -o build/test-player
+// c++ -std=c++20 -O2 -Isrc tests/player.cpp src/physics/engine/{foliage,ecology,scene_motion,rigid_dem}.cpp -o build/test-player
 #include "physics/engine/player.h"
 #include <cassert>
 #include <cstdio>
@@ -38,7 +38,8 @@ int main(){
     assert(player.eat(part)==Player::Bite::Ate);
     assert(player.eat(part)==Player::Bite::Chewing);
     plants.updateDetachedTransforms();
-    assert(plants.snapshot.nodes[index].scale < 1 && plants.snapshot.nodes[index].scale > 0);
+    const double scale = plants.snapshot.nodes[index].scale;
+    assert(scale<0 && std::abs(scale+std::cbrt(part.massKg/start))<1e-6);
     double ingested = player.stomachFoodKg + player.stomachWaterKg;
     assert(std::abs(part.massKg + ingested - start) < 1e-10);
     assert(std::abs(part.servingKg() + ingested - food) < 1e-10);

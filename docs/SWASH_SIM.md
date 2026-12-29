@@ -1,10 +1,10 @@
-# Swash / thin-water GPU simulation (`shaders/swash_sim.slang`)
+# Swash / thin-water GPU simulation (`shaders/coast_gpu_sim.slang`)
 
 Stateful depth-integrated incompressible Navier–Stokes solver for thin water sheets (swash on a
 beach, sheet flow / run-up, and — with different boundary forcing — river/channel flow or
 standing water). Rendering must derive water depth, wet sand, foam and sediment from these
-fields; nothing in this solver references a shoreline function or a biome. Only terrain height
-(`heightTex`) and generic boundary forcing enter the kernel.
+fields; nothing in this solver references a shoreline function or a biome. The kernel uses elevation, material, shore,
+footprint and wave data. The separate shore pass receives runoff from the [catchment](HYDROLOGY.md).
 
 ## Grid and state
 
@@ -27,9 +27,11 @@ Textures (RGBA32F, ping-pong, fixed size):
 
 Bindings (compute set 0): `0` SwashUB uniform buffer, `1` terrain height `Texture2D<float>`
 (R32F, manual bilinear sample matching `common.slang`), `2` `stateIn`, `3` `bedIn`, `4`
-`stateOut` (RWTexture2D), `5` `bedOut` (RWTexture2D). Entry `swash_step_main`, `[numthreads(8,8,1)]`.
+`stateOut` (RWTexture2D), `5` `bedOut` (RWTexture2D), `6` elevation, `7` material, `8` wave
+parameters, `9..12` foam and foam auxiliary inputs and outputs, `13` foam parameters,
+`14` shore and `15` footprint texture. Entry `swash_step_main`, `[numthreads(8,8,1)]`.
 
-`SwashUB` is 192 bytes (`float4 u[12]`, std430-safe, matches `src/sim/swash.h`):
+`SwashUB` is 352 bytes (`float4 u[22]`, matches `src/sim/coast_gpu_support.h`):
 
 ```
 u[0] = (nx, nz, substep, frame)          u[1] = (x0, z0, cell, dt)
@@ -37,11 +39,13 @@ u[2] = (time, seaLevel, gravity, manningN) u[3] = (infiltration, evaporation, dr
 u[4] = (foamDecay, foamStrand, foamMinDepth, foamMax)
 u[5] = (inflowAmp, inflowPeriod, inflowMean, inflowAngle)
 u[6] = (inflowAmp2, inflowPeriod2, inflowPhase, minDepth)
-u[7] = (sedimentErode, sedimentDeposit, maxSpeed, pad)
+u[7] = (sedimentErode, sedimentDeposit, maxSpeed, canonicalShore)
 u[8] = (turbCs, turbDamp, shieldsCrit, settling)
 u[9] = (windDrag, windSpeed, windAngle, pad)
 u[10] = (playerX, playerZ, bodyRadius, wadeStrength 0/1)    live walking coupling
-u[11] = (playerVelX, playerVelZ, footstepImpulse, pad)
+u[11] = (playerVelX, playerVelZ, footstepImpulse, count)
+u[12..19] = (cellX, cellZ, deltaQx, deltaQz) for up to eight object impulses
+u[20..21] = outward discharge per neighbour at entry
 ```
 
 When `wadeStrength > 0` (walk mode in the window), nearby wet cells receive body drag / momentum
@@ -138,7 +142,7 @@ Closures (all coefficients runtime-editable via `Params`):
     still-water boundary.
   - Landward and lateral: mirrored ghost states (normal momentum sign flipped, depth
     extrapolated) = free-slip reflective walls, zero mass flux.
-- **Initialisation** (`src/sim/swash.cpp`, CPU, deterministic): `beach` fills water where
+- **Initialisation** (`src/sim/coast_gpu_support.cpp`, CPU, deterministic): `beach` fills water where
   `z < seaLevel` and sets initial wetness with a 0.20 m capillary fringe; `dry` starts empty;
   `bowl` fills a closed standing-water basin with wetness 1 below water; `channel` fills a
   river-like channel to `seaLevel + 0.55 m` with initial `+z` velocity `0.9 m/s`.

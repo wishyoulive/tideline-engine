@@ -591,7 +591,13 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
     const int nSrc = std::min(scene.surfSourceCount, kMaxSurfSrc);
     const float norm = 0.85f / std::sqrt((float)std::max(1, nSrc));
 
-    // underwater bubble-layer extinction approximation (from sea-state foam)
+    // Use gas volume per unit surface and the number of submerged bubbles
+    // to recover a representative sphere size and number per cubic metre.
+    auto extinction = [&](const SurfWater& water, int band) {
+        float n = water.submergedPerM2/std::max(water.depthM,0.01f);
+        if (water.gasDepthM<=0 || n<=0) return 0.0f;
+        return clampf(bubbleExtinctionNpPerM(kBandCenterHz[band],water.radiusM(),n,depth,cWater),0,2);
+    };
     if (underwater) {
         float foam = clampf(scene.foam, 0.0f, 1.5f);
         float beta = 0.00015f + 0.0012f * foam;
@@ -599,7 +605,8 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
         float N = beta / ((4.0f / 3.0f) * kPi * aB * aB * aB);
         for (int b = 0; b < kBands; ++b) {
             float ext = bubbleExtinctionNpPerM(kBandCenterHz[b], aB, N, depth, cWater);
-            out.bubbleExtinction[b] = clampf(ext, 0.0f, 2.0f);
+            out.bubbleExtinction[b] = scene.listenerWater.valid() ?
+                extinction(scene.listenerWater,b) : clampf(ext, 0.0f, 2.0f);
         }
     }
 
@@ -636,8 +643,29 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
         ps.dirRight = (hx / std::max(dist, 0.01f));
         ps.dirFwd = (hf / std::max(dist, 0.01f));
         ps.dirUp = (dy / std::max(dist, 0.01f));
-        if (src.activity > 0) {
-            float activity = saturate01(src.activity) * spread * diff[2];
+        float sourceActivity = src.activity;
+        float low = 1, high = 1;
+        if (src.water.valid()) {
+            out.measuredWater = true;
+            const auto& w = src.water;
+            // Compress the large range of simulated counts for a bounded
+            // number of audible transients. TKE sets turbulent RMS speed.
+            float rms = std::sqrt(2*w.tkeM2S2/3);
+            float agitation = rms/(rms+0.18f);
+            float fizz = w.surfacePerM2/(w.surfacePerM2+1.0e5f);
+            float plume = w.submergedPerM2/(w.submergedPerM2+1.0e6f);
+            float area = std::sqrt(w.coverage);
+            low = 0.70f+area*0.70f*agitation;
+            high = 0.55f+area*(0.60f*fizz+0.35f*agitation);
+            sourceActivity = area*(0.6f*agitation+0.4f*fizz);
+            ps.popRateHz = (3+12*agitation)*area*fizz;
+            ps.bubbleRadiusM = w.radiusM();
+            ps.bubbleRateHz = ps.bubbleRadiusM>0 ? (2+6*agitation)*area*plume : 0;
+            ps.eventGain = saturate01(strength*spread*diff[2]);
+        }
+        auto sourceBand = [=](int b) { return low+(high-low)*float(b)/float(kBands-1); };
+        if (sourceActivity > 0) {
+            float activity = saturate01(sourceActivity) * spread * diff[2];
             out.eventPan += ps.dirRight * activity;
             activitySum += activity;
             out.eventActivity = std::max(out.eventActivity, activity);
@@ -645,7 +673,7 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
         if (!underwater) {
             for (int b = 0; b < kBands; ++b) {
                 float air = std::pow(10.0f, -alpha[b] * dist / 20.0f);
-                float base = norm * strength * spread * air * diff[b];
+                float base = norm * strength * spread * air * diff[b] * sourceBand(b);
                 ps.gain[0][b] = base * hrtfL[b];
                 ps.gain[1][b] = base * hrtfR[b];
                 directEnergy[b] += ps.gain[0][b] * ps.gain[0][b] + ps.gain[1][b] * ps.gain[1][b];
@@ -658,10 +686,16 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
             float cone = 0.12f + 0.88f / (1.0f + (horiz / (1.13f * std::max(depth, 0.05f))) *
                                                (horiz / (1.13f * std::max(depth, 0.05f))));
             float waterPath = std::sqrt(horiz * horiz + depth * depth);
+            float pathExt[kBands];
             for (int b = 0; b < kBands; ++b) {
-                float att = std::exp(-out.bubbleExtinction[b] * std::min(waterPath, 4.0f));
+                // Linear column interpolation along this specific emitter path.
+                pathExt[b] = src.water.valid() ?
+                    0.5f*(extinction(src.water,b)+out.bubbleExtinction[b]) : out.bubbleExtinction[b];
+            }
+            for (int b = 0; b < kBands; ++b) {
+                float att = std::exp(-pathExt[b] * std::min(waterPath, 4.0f));
                 float base = norm * strength * cone * out.pressureGain * (10.0f / (10.0f + waterPath))
-                           * att * diff[b];
+                           * att * diff[b] * sourceBand(b);
                 ps.gain[0][b] = base * hrtfL[b];
                 ps.gain[1][b] = base * hrtfR[b];
                 directEnergy[b] += ps.gain[0][b] * ps.gain[0][b] + ps.gain[1][b] * ps.gain[1][b];
@@ -677,10 +711,10 @@ bool buildPropagationSnapshot(const AcousticScene& scene, const float listenerPo
             float rBot = underwaterBottomReflection(1800.0f, 1650.0f, 1025.0f, cWater);
             float gl[kBands], gr[kBands];
             for (int b = 0; b < kBands; ++b) {
-                float att = std::exp(-out.bubbleExtinction[b] * std::min(bPath, 6.0f));
+                float att = std::exp(-pathExt[b] * std::min(bPath, 6.0f));
                 float rb = rBot * (1.0f - 0.10f * (float)b); // sediment absorbs highs slightly
                 float base = norm * strength * cone * out.pressureGain * (10.0f / (10.0f + bPath))
-                           * att * rb;
+                           * att * rb * sourceBand(b);
                 gl[b] = base * hrtfL[b];
                 gr[b] = base * hrtfR[b];
             }

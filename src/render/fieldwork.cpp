@@ -1,0 +1,268 @@
+#include "render/renderer.h"
+#include "sim/checkpoint.h"
+#include "core/params.h"
+#include <cstring>
+
+namespace tl {
+namespace {
+using namespace phys;
+using namespace phys::fol;
+
+// Buildings use the existing stem mesh pipeline and shadow passes. A frame is
+// a set of tapered timber sections, each oriented between its endpoints.
+Plant structure(const Fieldwork::Camp& c) {
+    Plant p;
+    p.construction=true;
+    p.x=c.x; p.y=c.y; p.z=c.z;
+    auto beam=[&](V3 a,V3 b,double r) {
+        SkeletonNode node;
+        node.attach[0]=a.x; node.attach[1]=a.y; node.attach[2]=a.z;
+        V3 axis=normalize(b-a);
+        auto q=rd::Quat(axis.y+1,axis.z,0,-axis.x).normalized();
+        node.restQuat[0]=q.x; node.restQuat[1]=q.y; node.restQuat[2]=q.z; node.restQuat[3]=q.w;
+        node.radiusBase=r; node.radiusTip=r*0.95; node.length=length(b-a);
+        p.nodes.push_back(node);
+    };
+    if(c.roof) {
+        for(float x:{-1.04f,1.04f}){
+            beam({x,-0.25f,0.92f},{x,1.22f,0.92f},0.052);
+            beam({x,-0.25f,-0.92f},{x,2.15f,-0.92f},0.052);
+            beam({x,1.22f,0.92f},{x,2.15f,-0.92f},0.048);
+        }
+        for(int k=0;k<=20;++k){
+            float z=(k-10)*0.102f, y=1.76f-0.51f*z;
+            beam({-1.2f,y,z},{1.2f,y,z},0.065);
+        }
+    } else for(int k=0;k<8;++k){
+        const float a=k*PI/4;
+        beam({0.32f*std::cos(a),0.04f,0.32f*std::sin(a)},
+             {-0.06f*std::cos(a),0.36f,-0.06f*std::sin(a)},0.046);
+    }
+    computeTransforms(p);
+    return p;
+}
+void plantSeed(FoliageSystem& f, const FoliageWeather& weather,const Fieldwork::Planting& s) {
+    Plant p;
+    PlantPlacement site{Species::BeachShrub,s.x,s.y,s.z,0,s.seed,30};
+    if(initPlant(p,site,weather)) {
+        auto it=std::find_if(f.plants.begin(),f.plants.end(),[](const Plant& q){return q.construction || q.looseOrgan;});
+        const size_t slot=it-f.plants.begin();
+        for(auto& item:f.detached) if(item.plant>=slot) ++item.plant;
+        f.plants.insert(it,std::move(p));
+    }
+}
+}
+
+void Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) const {
+    s.seed=world->seed; s.planet=world->isPlanet;
+    s.latitude=world->latitude; s.longitude=world->longitude; s.sector=world->planetSector;
+    s.eye=cam.pos; s.yaw=cam.yawDeg; s.pitch=cam.pitchDeg;
+    s.time=time;
+    s.density=Params::I().get("foliage.density",1);
+    s.walking=Params::I().get("camera.walkMode",0)>0.5;
+    s.items=foliage.detached;
+    s.wildlife=Params::I().get("ecology.enabled",1)>0.5;
+    s.crabs=foliage.crabs;
+    s.footprints.clear();
+    if(footprintStamps) for(size_t i=0;i<footprintCpu.size();i+=4){
+        uint32_t px=0;
+        std::memcpy(&px,footprintCpu.data()+i,4);
+        if(px) s.footprints[uint32_t(i/4)]=px;
+    }
+    s.hydroTime=catchment.elapsed;
+    s.reservoirs.clear();
+    for(uint32_t i=0;i<catchment.cells.size();++i){
+        auto c=catchment.cells[i];
+        if(c.water || c.snow || c.soil || c.brine || c.salt) s.reservoirs[i]=c;
+    }
+}
+
+void Renderer::restoreSession(Checkpoint& s) {
+    if(!s.strikes.empty()) restoreRockStrikes(s);
+    for(auto [i,px]:s.footprints) std::memcpy(footprintCpu.data()+4*i,&px,4);
+    if(!s.footprints.empty()){
+        footprintDirty={0,0,FOOTPRINT_RES-1,FOOTPRINT_RES-1};
+        footprintStamps=1;
+    }
+    for(auto& [i,c]:s.reservoirs) if(i<catchment.cells.size()) catchment.cells[i]=c;
+    catchment.elapsed=s.hydroTime;
+    if(!s.reservoirs.empty() && !catchment.cells.empty()) catchment.refresh();
+    if(!foliageReady) return;
+    if(!s.crabs.empty()) foliage.restoreWildlife(s.crabs);
+    for(auto& seed:s.work.planted) plantSeed(foliage,foliageWeather,seed);
+    for(auto& c:s.work.camps) foliage.plants.push_back(structure(c));
+    const auto plantCount=foliage.plants.size();
+    auto removeLeaf=[&](uint32_t plant,uint32_t leaf,uint8_t shape){
+        if(plant>=plantCount) return -1;
+        auto& p=foliage.plants[plant];
+        if(leaf>=p.leaves.size()) return -1;
+        auto& organ=p.leaves[leaf];
+        if(uint8_t(organ.shape)!=shape || organ.node<0 || size_t(organ.node)>=p.nodes.size()) return -1;
+        organ.abscised=true;
+        organ.alive=false;
+        for(size_t i=0;i<organ.cellCount && organ.firstCell+i<p.cells.size();++i)
+            p.cells[organ.firstCell+i].alive=0;
+        return organ.node;
+    };
+    for(const auto& r:s.removed) removeLeaf(r.plant,r.leaf,r.shape);
+    for(auto b:s.items){
+        if(b.transported || removeLeaf(b.plant,b.leaf,b.shape)!=int(b.node)){
+            // Recreate just the original procedural mesh with an independent
+            // snapshot node. No carbon, living cells or second harvest.
+            b.transported=true;
+            b.plant=uint32_t(foliage.plants.size());
+            b.node=b.leaf=0;
+            Plant& p=foliage.plants.emplace_back();
+            p.dead=p.looseOrgan=true;
+            p.x=b.pos[0]; p.y=b.pos[1]; p.z=b.pos[2];
+            auto& node=p.nodes.emplace_back();
+            node.kind=NodeKind::Leaf;
+            node.leafIndex=0;
+            auto& organ=p.leaves.emplace_back();
+            organ.shape=LeafShape(b.shape);
+            organ.node=0;
+            organ.length=b.length;
+            organ.width=b.width;
+            organ.alive=false;
+            organ.abscised=true;
+        }
+        foliage.detached.push_back(b);
+    }
+    updateFieldwork(s,0);
+    foliage.updateSnapshot();
+    if(foliage.plants.size()!=plantCount || !s.work.camps.empty() || !s.work.planted.empty()){
+        ++foliage.structureVersion;
+        rebuildFoliageMesh();
+    }
+    uploadFoliageBuffers();
+    shadowDirty=true;
+}
+
+void Renderer::updateFieldwork(Checkpoint& s,double dt) {
+    if(s.work.cuts.empty() && s.work.camps.empty()) return;
+    size_t camp=0;
+    for(auto& p:foliage.plants) {
+        if(p.animal || p.looseOrgan) continue;
+        if(p.construction){
+            if(camp<s.work.camps.size()) p.ember=float(std::min(1.0,s.work.camps[camp++].fuel*10));
+            continue;
+        }
+        auto it=s.work.cuts.find(p.seed);
+        if(it==s.work.cuts.end() || it->second.fraction<1) continue;
+        auto& cut=it->second;
+        if(p.fallAngle>=1.53) continue;
+        // Gravity acting about a remaining hinge at the base of the trunk.
+        cut.speed+=dt*1.5*Params::I().get("core.gravity",9.81)*std::sin(cut.angle)/std::max(0.4,p.height);
+        cut.angle=std::clamp(cut.angle+dt*cut.speed,0.001,1.53);
+        p.fallAngle=cut.angle; p.fallYaw=cut.yaw;
+        p.dead=true;
+        computeTransforms(p);
+        shadowDirty=true;
+    }
+}
+
+// Patch coastal cell centres without restarting waves or erasing bed transport.
+void Renderer::refreshBed(float cx,float cz,float radius) {
+    auto height=[&](float xx,float zz){return std::max(world->heightAt(xx,zz),world->rockTopAt(xx,zz));};
+    const int ix=int((cx-SWASH_X0)/SWASH_CELL), iz=int((cz-SWASH_Z0)/SWASH_CELL);
+    const int width=int(std::ceil(radius/SWASH_CELL))+1;
+    int x0=std::max(0,ix-width),z0=std::max(0,iz-width);
+    int x1=std::min(SWASH_NX,ix+width),z1=std::min(SWASH_NZ,iz+width);
+    if(x1>x0 && z1>z0){
+        std::vector<float> data((x1-x0)*(z1-z0));
+        for(int b=z0;b<z1;++b) for(int a=x0;a<x1;++a){
+            float xx,zz; swashCellCenter(a,b,xx,zz);
+            data[(b-z0)*(x1-x0)+a-x0]=height(xx,zz);
+        }
+        auto& g=*gpu;
+        auto buf=g.createBuffer(data.size()*sizeof(float),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_ONLY,true);
+        g.writeBuffer(buf,data.data(),data.size()*sizeof(float));
+        g.immediateSubmit([&](VkCommandBuffer cmd){
+            g.transition(cmd,swashElevTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+            VkBufferImageCopy copy{};
+            copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+            copy.imageOffset={x0,z0,0};
+            copy.imageExtent={uint32_t(x1-x0),uint32_t(z1-z0),1};
+            vkCmdCopyBufferToImage(cmd,buf.handle,swashElevTex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+            g.transition(cmd,swashElevTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+        });
+        g.destroyBuffer(buf);
+    }
+    auto patch=[&](int nx,int nz,double cell,auto write){
+        int a=int((cx-SWASH_X0)/cell), b=int((cz-SWASH_Z0)/cell);
+        int n=int(std::ceil(radius/cell))+1;
+        for(int row=std::max(0,b-n);row<std::min(nz,b+n+1);++row)
+        for(int col=std::max(0,a-n);col<std::min(nx,a+n+1);++col)
+            write(row*nx+col,height(float(SWASH_X0+(col+0.5)*cell),float(SWASH_Z0+(row+0.5)*cell)));
+    };
+    if(coast && coast->sim.grid){
+        auto& sim=coast->sim;
+        patch(sim.nx,sim.ny,sim.cell,[&](int k,float h){
+            sim.grid->bed[k]+=h-sim.baseElev[k]; sim.baseElev[k]=h;
+            sim.material[k]=CoastWorldSim::materialAt(*world,sim.x0+(k%sim.nx+0.5)*sim.cell,
+                                                     sim.z0+(k/sim.nx+0.5)*sim.cell);
+        });
+    }
+    if(!catchment.terrain.empty()) patch(Hydrology::nx,Hydrology::nz,Hydrology::dx,
+        [&](int k,float h){catchment.terrain[k]=h;});
+    shadowDirty=true;
+}
+
+const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) {
+    auto& work=s.work;
+    const bool creator=!s.survival;
+    const float yaw=radians(cam.yawDeg);
+    const float x=cam.pos.x+1.6f*std::sin(yaw), z=cam.pos.z-1.6f*std::cos(yaw);
+    const auto surface=surfaceAt(x,z);
+    if(cam.pos.y-surface.bed>3.5 || cam.pos.y<surface.bed) return "Move closer to the ground";
+    if(action=='R') return work.repair() ? "Tool repaired" : "Need timber and a worn tool";
+    if(action=='Q' || action=='B'){
+        const int i=int(std::floor(x-World::HM_MIN)), j=int(std::floor(z-World::HM_MIN));
+        if(i<0 || j<0 || i>=World::HM || j>=World::HM || surface.hard ||
+           world->rockTopAt(x,z)>surface.bed) return "Rock blocks the shovel";
+        const uint32_t index=j*World::HM+i;
+        const double density=std::max(500.0f,world->materialRec(surface.material).p[0].x);
+        if(!work.earthwork(index,world->heights[index],density,surface.wetness,action=='B',creator))
+            return action=='B' ? "No sand to deposit" : "Unload sand or repair the tool";
+        gpu->waitIdle();
+        world->heights[index]=work.elevation[index];
+        uploadHeightmap();
+        refreshBed(i+0.5f+World::HM_MIN,j+0.5f+World::HM_MIN,1.f);
+        return action=='B' ? "Sand deposited" : "Sand excavated";
+    }
+    if(!foliageReady) return "Enable foliage for fieldwork";
+    if(action=='H'){
+        Plant* target=nullptr;
+        double range=1.25;
+        for(auto& p:foliage.plants){
+            if(p.animal || p.construction || p.dead || p.species==Species::DuneGrass) continue;
+            double d=std::hypot(x-p.x,z-p.z);
+            if(d<range){ target=&p; range=d; }
+        }
+        if(!target) return "Face a nearby shrub or tree";
+        if(!work.chop(*target,rd::kPi-yaw,creator)) return "Tool worn out";
+        return work.cuts[target->seed].fraction>=1 ? "Trunk fractured, branches collected" : "Notch cut";
+    }
+    if(surface.depth>0.04 || surface.hard) return "Find dry level sand";
+    if(action=='N'){
+        if(work.planted.size()>=512) return "Planting limit reached";
+        auto* seed=Player::held(foliage.detached);
+        if(!creator && (!seed || seed->shape!=uint8_t(LeafShape::SeedHead) || !seed->dryFoodKg))
+            return "Hold a seed head to sow";
+        if(!creator){ seed->massKg-=seed->dryFoodKg; seed->dryFoodKg=0; }
+        work.planted.push_back({x,surface.bed,z,world->seed^uint32_t(0x92a97b21u+work.planted.size())});
+        plantSeed(foliage,foliageWeather,work.planted.back());
+    } else {
+        const size_t before=work.camps.size();
+        if(!work.build(x,surface.bed,z,action=='J',creator)) return "Need timber or a clear site";
+        if(work.camps.size()==before) return "Fire refuelled";
+        foliage.plants.push_back(structure(work.camps.back()));
+    }
+    ++foliage.structureVersion;
+    foliage.updateSnapshot();
+    shadowDirty=true;
+    return action=='N' ? "Planted a shrub" : action=='J' ? "Shelter built" : "Fire lit";
+}
+} // namespace tl

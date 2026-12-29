@@ -26,6 +26,8 @@ const char* swashInitModeName(SwashInitMode m) {
 void CoastWorldSim::readParams() {
     auto& P = Params::I();
     auto& p = sim.params;
+    sim.gravity = std::max(0.0,P.get("core.gravity",9.81));
+    if(sim.grid) sim.grid->gravity = sim.gravity;
     p.friction = P.getf("swash.friction", 0.025f);
     p.infiltration = P.getf("swash.infiltration", 2e-4f);
     p.evaporation = P.getf("swash.evaporation", 0.004f);
@@ -84,6 +86,24 @@ void CoastWorldSim::readParams() {
     p.foamInitAge = P.getf("swash.foam.initAge", 0.0f);
 }
 
+phys::CoastalMaterial CoastWorldSim::materialAt(const World& world,double x,double z) {
+    tl::phys::CoastalMaterial cm;
+    const int gx = std::clamp((int)((x - SWASH_X0) / SHORE_CELL), 0, SHORE_NX - 1);
+    const int gz = std::clamp((int)((z - SWASH_Z0) / SHORE_CELL), 0, SHORE_NZ - 1);
+    const size_t gk = (size_t)gz * (size_t)SHORE_NX + (size_t)gx;
+    if (world.matTex.size() >= (gk + 1) * 4u) {
+        const uint8_t* px = &world.matTex[gk * 4u];
+        const uint32_t flags = px[1];
+        cm.rock = (flags & MF_ROCK) != 0 || (flags & MF_OBSTACLE) != 0 || (flags & MF_CLIFF) != 0;
+        cm.erodible = ((flags & MF_ERODIBLE) != 0) && !cm.rock;
+        cm.gravel = (flags & MF_GRAVEL) != 0;
+        cm.d50 = 5.0e-5 * std::pow(2.0, (px[2] / 255.0) * 11.0);
+        cm.manningMul = std::max(0.3, std::min(2.5, (px[3] / 255.0) * 2.5));
+        cm.infiltrationMul = cm.rock ? 0.12 : (cm.gravel ? 0.55 : 1.0);
+    }
+    return cm;
+}
+
 bool CoastWorldSim::init(const World& world, const std::string& mode, float seaLevel, double capillary) {
     SwashInitMode m = SwashInitMode::Beach;
     if (!parseSwashInitMode(mode, m)) {
@@ -107,21 +127,7 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
             const size_t k = static_cast<size_t>(j) * nx + i;
             elev[k] = e;
             minB = std::min(minB, e); maxB = std::max(maxB, e);
-            tl::phys::CoastalMaterial cm;
-            const int gx = std::clamp((int)((x - SWASH_X0) / SHORE_CELL), 0, SHORE_NX - 1);
-            const int gz = std::clamp((int)((z - SWASH_Z0) / SHORE_CELL), 0, SHORE_NZ - 1);
-            const size_t gk = (size_t)gz * (size_t)SHORE_NX + (size_t)gx;
-            if (world.matTex.size() >= (gk + 1) * 4u) {
-                const uint8_t* px = &world.matTex[gk * 4u];
-                const uint32_t flags = px[1];
-                cm.rock = (flags & MF_ROCK) != 0 || (flags & MF_OBSTACLE) != 0 || (flags & MF_CLIFF) != 0;
-                cm.erodible = ((flags & MF_ERODIBLE) != 0) && !cm.rock;
-                cm.gravel = (flags & MF_GRAVEL) != 0;
-                cm.d50 = 5.0e-5 * std::pow(2.0, (px[2] / 255.0) * 11.0);
-                cm.manningMul = std::max(0.3, std::min(2.5, (px[3] / 255.0) * 2.5));
-                cm.infiltrationMul = cm.rock ? 0.12 : (cm.gravel ? 0.55 : 1.0);
-            }
-            mats[k] = cm;
+            mats[k] = materialAt(world,x,z);
         }
     }
     // CPU fallback grid is independent of the full-res material texture.
@@ -162,6 +168,20 @@ void CoastWorldSim::applyInitialWaveField(const float waveUbo[23][4]) {
     initialVolume = sim.volume();
     initialMaxDepth = static_cast<float>(sim.maxDepth());
     initialWetCells = sim.wetCells();
+}
+
+// One 2 m catchment cell covers 3x3 CPU cells or 8x8 GPU cells.
+// Apply a spatially uniform depth within each block to preserve volume.
+void CoastWorldSim::receiveRunoff(const phys::Hydrology& source) {
+    using Grid = phys::Hydrology;
+    static_assert(COAST_CPU_NX==Grid::nx*3 && COAST_CPU_NZ==Grid::nz*3);
+    if(!sim.grid || !source.hasRunoff()) return;
+    for(int j=0; j<Grid::nz; ++j) for(int i=0; i<Grid::nx; ++i) {
+        double amount = source.image[j*Grid::nx+i].runoff;
+        if(amount<=0) continue;
+        for(int b=0;b<3;++b) for(int a=0;a<3;++a)
+            sim.grid->h[(3*j+b)*COAST_CPU_NX+3*i+a] += amount;
+    }
 }
 
 void CoastWorldSim::step(double time, float dt, const float waveUbo[23][4],

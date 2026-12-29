@@ -46,8 +46,9 @@ float2 sunScreenUV(float3 sd, out bool front) {
 float3 lensGhost(float2 uv, float2 gp, float aspect, float radius, float thickness, float3 tint) {
     float2 d = (uv - gp) * float2(aspect, 1.0);
     float r = length(d);
-    float body = smoothstep(radius, radius * 0.25, r);
-    float ring = exp(-pow((r - radius * 0.82) / (radius * 0.18), 2.0));
+    float body = 1.0 - smoothstep(radius * 0.25, radius, r);
+    float ringOffset = (r - radius * 0.82) / (radius * 0.18);
+    float ring = exp(-ringOffset * ringOffset);
     return tint * (body * body * 0.55 + ring * thickness * 0.35);
 }
 
@@ -176,15 +177,16 @@ float4 post_fs_main(PostVSOut i) : SV_Target {
 
     // ---- subtle physical lens flare + screen-space crepuscular shafts from the sun, gated by
     // the actual HDR sun visibility (clouds / terrain occlusion) so no flare appears at night
-    // or behind occluders. All contributions are bounded well below highlight clipping.
-    {
+    // or behind occluders. The air-space projection is invalid underwater,
+    // where the surface already renders a refracted, shadowed solar image.
+    if (u.p6.w < 0.5 && u.p6.z < 0.5 && (u.p14.x > 0.0 || u.p14.y > 0.0)) {
         float3 sunLin = sunLightRadiance();
         float sunLum = dot(sunLin, float3(0.2126, 0.7152, 0.0722));
         bool front = false;
         float2 sunUV = sunScreenUV(normalize(u.sunDir.xyz), front);
         float2 ndcS = abs(sunUV * 2.0 - 1.0);
         float off = max(ndcS.x, ndcS.y);
-        float active = (front && sunLum > 0.01) ? (1.0 - smoothstep(1.05, 1.45, off)) : 0.0;
+        float active = (front && sunLum > 0.01) ? (1.0 - smoothstep(0.98, 1.0, off)) : 0.0;
         if (active > 0.001) {
             float3 sunSample = hdrTex.SampleLevel(sampClamp, clamp(sunUV, float2(0.002, 0.002), float2(0.998, 0.998)), 0.0).rgb;
             float lumSun = dot(sunSample, float3(0.2126, 0.7152, 0.0722));
@@ -207,7 +209,8 @@ float4 post_fs_main(PostVSOut i) : SV_Target {
             // 3) very faint iris halo ring centred between sun and centre
             float2 hp = (uv - (0.5 - cUV * 0.55)) * asp;
             float hr = length(hp);
-            float halo = exp(-pow((hr - 0.17) / 0.010, 2.0)) * 0.035 + exp(-pow((hr - 0.11) / 0.03, 2.0)) * 0.020;
+            float2 offsets = (hr - float2(0.17,0.11)) / float2(0.010,0.03);
+            float halo = dot(exp(-offsets * offsets), float2(0.035,0.020));
             flare += float3(0.70, 0.82, 1.00) * halo;
             flare += sunTint * streak * 0.45;
             float3 sunCol = sunTint * (flare * u.p14.x * active * 0.070);
@@ -221,14 +224,20 @@ float4 post_fs_main(PostVSOut i) : SV_Target {
             if (gStr > 0.001) {
                 int nTaps = (u.p13.x <= 0.5) ? 4 : ((u.p13.x < 1.5) ? 6 : 8);
                 float2 delta = (sunUV - uv) / float(nTaps);
-                float2 suv = uv + delta * (hash21(uv * u.p0.xy, 7u) - 0.5);
+                // Integrate the diffuse glow at bin centres. A jittered
+                // endpoint intermittently hit the HDR disc itself, projecting
+                // bright orange speckles onto objects below the sun.
+                float2 suv = uv - delta * 0.5;
                 float3 shaft = float3(0.0, 0.0, 0.0);
                 float wsum = 0.0;
                 for (int k = 0; k < nTaps; k++) {
                     suv += delta;
-                    float3 s = hdrTex.SampleLevel(sampClamp, clamp(suv, float2(0.002, 0.002), float2(0.998, 0.998)), 0.0).rgb;
+                    // Reuse the prefiltered bright pass when present.
+                    // Limit each sample by luminance, preserving its hue.
+                    float3 s = u.p4.y > 0.0 ? bloomTex.SampleLevel(sampClamp, suv, 0.0).rgb
+                                            : hdrTex.SampleLevel(sampClamp, suv, 0.0).rgb;
                     float sl = dot(s, float3(0.2126, 0.7152, 0.0722));
-                    float m = saturate((sl - 0.75) / 1.8);
+                    float m = saturate((sl - 0.12) / 0.88) / (1.0 + 0.7 * sl);
                     float w = 1.0 - float(k) / float(nTaps);
                     shaft += s * m * w;
                     wsum += w;

@@ -1,6 +1,6 @@
 #pragma once
 // Swash / shallow-water simulation shared definitions (CPU side).
-// Mirrors shaders/common.slang (grid constants) and shaders/swash_sim.slang (SwashUB layout).
+// Mirrors shaders/common.slang (grid constants) and shaders/coast_gpu_sim.slang (SwashUB layout).
 // See docs/SWASH_SIM.md for the solver equations and parameter meanings.
 #include <cstdint>
 #include <string>
@@ -10,8 +10,8 @@
 
 namespace tl {
 
-struct SwashUB { float u[12][4]; void zero(){ for(auto& r:u) for(float& v:r) v=0.0f; } };
-static_assert(sizeof(SwashUB) == 192, "SwashUB must be 192 bytes");
+struct SwashUB { float u[22][4]; void zero(){ for(auto& r:u) for(float& v:r) v=0.0f; } };
+static_assert(sizeof(SwashUB) == 352, "SwashUB must be 352 bytes");
 struct FoamUB { float f[12][4]; void zero(){ for(auto& r:f) for(float& v:r) v=0.0f; } };
 static_assert(sizeof(FoamUB) == 192, "FoamUB must be 192 bytes");
 

@@ -93,6 +93,8 @@ struct PropSurf {
     float delayL = 0.0f, delayR = 0.0f;
     float gain[2][kBands]{};
     float strength = 1.0f;
+    float popRateHz = 0, bubbleRateHz = 0;
+    float bubbleRadiusM = 0, eventGain = 0;
     // Unit direction from listener to source in listener/camera frame (for Doppler).
     float dirRight = 0.0f, dirFwd = 1.0f, dirUp = 0.0f;
 };
@@ -117,6 +119,7 @@ struct PropSnapshot {
     float meanReflect = 0.2f;
     float bubbleExtinction[kBands] = { 0.0f, 0.0f, 0.0f, 0.0f };
     float pressureGain = 1.0f;
+    bool measuredWater = false;
     float eventActivity = 0.0f;       // strongest audible tile
     float eventPan = 0.0f;            // activity-weighted bearing
 };

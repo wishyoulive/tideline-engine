@@ -75,12 +75,10 @@ PSOut precipitationVertex(uint id, float2 c) {
 }
 
 [shader("vertex")]
-PSOut particles_vs_main(uint vid : SV_VertexID) {
+PSOut particles_vs_main(uint corner : SV_VertexID, uint pi : SV_InstanceID) {
     PSOut o;
-    uint pi = vid / 6u;
-    uint corner = vid % 6u;
-    float2 c = float2((corner == 1u || corner == 3u || corner == 4u) ? 1.0 : -1.0,
-                      (corner == 2u || corner == 4u || corner == 5u) ? 1.0 : -1.0);
+    // One triangle strip per particle, preserving the original quad diagonal.
+    float2 c = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);
     if (pi >= uint(u.p8.x)) return precipitationVertex(pi - uint(u.p8.x), c);
     Particle p = parts[pi];
     float3 wp = p.posSize.xyz;

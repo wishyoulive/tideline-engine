@@ -70,6 +70,28 @@ void testLakeAtRest() {
     check(drift < 1e-5, "lake at rest: volume conserved", drift, "rel");
 }
 
+void testContactForcing() {
+    constexpr int n=24;
+    CoastalSim sim;
+    sim.init(n,n,0,0,0.25,9.81,std::vector<double>(n*n,-1.0),std::vector<CoastalMaterial>(n*n),0);
+    auto& p=sim.params;
+    p.evaporation=p.infiltration=p.windSpeed=p.drainage=p.friction=0;
+    for(double& h : sim.grid->h) h=1;
+    const double volume=sim.volume();
+    p.reactions.push_back({3.02,3.06,1,-0.4,2.5});
+    sim.step(0.0001,0.0001);
+    double x=0,z=0;
+    for(double q : sim.grid->qx) x += 1025*sim.cell*sim.cell*q;
+    for(double q : sim.grid->qy) z += 1025*sim.cell*sim.cell*q;
+    check(p.reactions.empty() && std::abs(x-1)<1e-5 && std::abs(z+0.4)<1e-5,
+          "wet interior receives one reaction impulse",x,"N s");
+    p.playerX=p.playerZ=3;
+    p.wadeActive=true;
+    p.footImpulse=1;
+    sim.step(0.001,0.0011);
+    check(std::abs(sim.volume()-volume)<1e-8,"foot pressure adds no water",sim.volume()-volume,"m3");
+}
+
 void testRainFilm() {
     // High, initially dry ground isolates the surface film from capillary rise and swash.
     constexpr int nx = 16, ny = 8;
@@ -259,6 +281,7 @@ void testStabilitySteepWave() {
 int main() {
     std::printf("=== CoastalSim (new physics engine) verification ===\n");
     testLakeAtRest();
+    testContactForcing();
     testRainFilm();
     testFilmMomentum();
     testDamBreak();

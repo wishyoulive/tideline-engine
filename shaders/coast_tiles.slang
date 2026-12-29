@@ -1,58 +1,65 @@
-// GPU tile reduction of the coastal solver state for audio/foliage coupling.
-// 32x20 tiles (each 32x32 cells of the 1024x640 swash grid) -> tiny 10 KB readbacks at ~20 Hz
-// instead of copying 2.6 MB of full state, keeping audio/foliage coupling non-stalling.
-// tileOut:      r=sum flow speed [m/s], g=sum foam F, b=max flow speed, a=wet cell count (<0 = invalid)
-// tileShoreOut: r=sum shore wetness, g=sum bed dz [m], b=sum foam+wet, a=same wet count/flag
+// Reduce each 32x32-cell patch in one cooperative group. At 20 Hz the CPU
+// receives three 32x20 RGBA32F planes (30 KiB total) from the completed frame.
+// tileOut left: speed sum, foam sum, peak speed, wet count (negative on error)
+// tileOut right: surface count, submerged count, submerged gas depth, TKE sums
+// tileShoreOut: shore wetness, bed dz, wetness+foam, water depth sums
 [[vk::binding(0, 0)]] Texture2D<float4> swashState;
 [[vk::binding(1, 0)]] RWTexture2D<float4> tileOut;
 [[vk::binding(2, 0)]] Texture2D<float4> shoreState;
 [[vk::binding(3, 0)]] RWTexture2D<float4> tileShoreOut;
+[[vk::binding(4, 0)]] Texture2D<float4> foam;
+[[vk::binding(5, 0)]] Texture2D<float4> foamAux;
+[[vk::binding(6, 0)]] Texture2D<float4> bed;
 
-static const int TILE_NX = 32;
-static const int TILE_NY = 20;
-static const int TILE_CELLS = 32;
+groupshared float4 flowSum[64];
+groupshared float4 shoreSum[64];
+groupshared float4 bubbleSum[64];
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void coast_tiles_main(uint3 id : SV_DispatchThreadID) {
-    int tx = int(id.x);
-    int ty = int(id.y);
-    if (tx >= TILE_NX || ty >= TILE_NY) return;
-    int x0 = tx * TILE_CELLS;
-    int y0 = ty * TILE_CELLS;
-    float sumSpeed = 0.0;
-    float sumFoam = 0.0;
-    float maxSpeed = 0.0;
-    float wet = 0.0;
-    float sumWetShore = 0.0;
-    float sumDz = 0.0;
-    float sumWetFoam = 0.0;
-    bool bad = false;
-    for (int j = 0; j < TILE_CELLS; ++j) {
-        for (int i = 0; i < TILE_CELLS; ++i) {
-            float4 s = swashState.Load(int3(x0 + i, y0 + j, 0));
-            float4 sh = shoreState.Load(int3(x0 + i, y0 + j, 0));
-            float h = s.x, qx = s.y, qy = s.z, F = s.w;
-            if (!(h == h) || abs(h) > 3.0e38 || !(qx == qx) || abs(qx) > 3.0e38 ||
-                !(qy == qy) || abs(qy) > 3.0e38 || !(F == F) || abs(F) > 3.0e38 ||
-                h < -1e-6 || h > 1.0e4) {
-                bad = true;
-                continue;
-            }
-            if (sh.x == sh.x && abs(sh.x) < 1e10) sumWetShore += clamp(sh.x, 0.0, 1.0);
-            if (sh.y == sh.y && abs(sh.y) < 100.0) sumDz += sh.y;
-            if (h <= 0.01) continue;
-            float sp = sqrt(qx * qx + qy * qy) / h;
-            if (!(sp == sp) || abs(sp) > 3.0e38) { bad = true; continue; }
-            sumSpeed += min(sp, 20.0);
-            if (sp > maxSpeed) maxSpeed = sp;
-            float Fc = clamp(F, 0.0, 1.0);
-            sumFoam += Fc;
-            sumWetFoam += Fc + clamp(sh.x, 0.0, 1.0) * 0.25;
-            wet += 1.0;
+void coast_tiles_main(uint3 tile : SV_GroupID, uint lane : SV_GroupIndex) {
+    float4 flow = 0, shore = 0, bubbles = 0;
+    for (uint k = lane; k < 1024; k += 64) {
+        int3 p = int3(tile.xy * 32 + uint2(k % 32, k / 32), 0);
+        float4 s = swashState.Load(p);
+        float2 sh = shoreState.Load(p).xy;
+        if (!all(isfinite(s)) || s.x < -1e-6 || s.x > 1e4) {
+            flow.w = -1e6;
+            continue;
         }
+        float wetness = isfinite(sh.x) ? saturate(sh.x) : 0;
+        shore.x += wetness;
+        shore.y += abs(sh.y) < 100 ? sh.y : 0;
+        if (s.x <= 0.01) continue;
+        float speed = length(s.yz) / s.x;
+        if (!isfinite(speed)) { flow.w = -1e6; continue; }
+        flow.x += min(speed, 20.0);
+        flow.y += saturate(s.w);
+        flow.z = max(flow.z, speed);
+        flow.w += 1;
+        shore.z += saturate(s.w) + wetness * 0.25;
+        shore.w += s.x;
+        float4 gas = foam.Load(p);
+        float4 sample = float4(foamAux.Load(p).z, gas.w, gas.z, bed.Load(p).w);
+        if (all(isfinite(sample))) bubbles += max(sample,0.0);
     }
-    if (bad) wet = -1000000.0;
-    tileOut[int2(tx, ty)] = float4(sumSpeed, sumFoam, maxSpeed, wet);
-    tileShoreOut[int2(tx, ty)] = float4(sumWetShore, sumDz, sumWetFoam, wet);
+    flowSum[lane] = flow;
+    shoreSum[lane] = shore;
+    bubbleSum[lane] = bubbles;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint offset = 32; offset > 0; offset >>= 1) {
+        if (lane < offset) {
+            float4 b = flowSum[lane + offset];
+            float4 a = flowSum[lane];
+            flowSum[lane] = float4(a.xy+b.xy,max(a.z,b.z),a.w+b.w);
+            shoreSum[lane] += shoreSum[lane + offset];
+            bubbleSum[lane] += bubbleSum[lane + offset];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (lane == 0) {
+        tileOut[tile.xy] = flowSum[0];
+        tileOut[tile.xy+uint2(32,0)] = bubbleSum[0];
+        tileShoreOut[tile.xy] = shoreSum[0];
+    }
 }

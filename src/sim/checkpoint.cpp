@@ -1,0 +1,171 @@
+#include "sim/checkpoint.h"
+#include <bit>
+#include <filesystem>
+#include <fstream>
+#include <type_traits>
+
+namespace tl {
+namespace {
+// Fixed little-endian fields, with no struct padding or process-local addresses.
+struct Archive {
+    std::vector<uint8_t> data;
+    bool reading=false, good=true;
+    size_t cursor=0;
+    template<class T> void value(T& v) {
+        if(!good) return;
+        if constexpr(std::is_same_v<T,bool>) {
+            uint8_t b=v;
+            value(b);
+            if (b>1) good=false;
+            v=b!=0;
+        } else {
+            using Bits = std::conditional_t<sizeof(T)==8,uint64_t,
+                std::conditional_t<sizeof(T)==4,uint32_t,uint8_t>>;
+            Bits bits=0;
+            if (reading) {
+                if(cursor+sizeof(T)>data.size()){ good=false; return; }
+                for(size_t i=0;i<sizeof(T);++i) bits |= Bits(data[cursor++])<<(i*8);
+                v=std::bit_cast<T>(bits);
+            } else {
+                bits=std::bit_cast<Bits>(v);
+                for(size_t i=0;i<sizeof(T);++i) data.push_back(uint8_t(bits>>(i*8)));
+            }
+            if constexpr(std::is_floating_point_v<T>) good &= std::isfinite(v) && std::abs(v)<1e14;
+        }
+    }
+    template<class... T> void operator()(T&... fields){ (value(fields),...); }
+    template<class T> void array(T& a){ for(auto& v:a) value(v); }
+    template<class V,class F> void list(V& v,uint32_t limit,F record) {
+        uint32_t count=uint32_t(v.size());
+        value(count);
+        if(!good || count>limit){ good=false; return; }
+        if(reading) v.resize(count);
+        for(auto& item:v){ record(item); if(!good) break; }
+    }
+    template<class M,class F> void sparse(M& m,uint32_t limit,uint32_t bound,F record) {
+        uint32_t count=uint32_t(m.size());
+        value(count);
+        if(!good || count>limit){ good=false; return; }
+        if(reading) {
+            for(uint32_t i=0;i<count;++i) {
+                uint32_t k=0;
+                value(k);
+                if(!good || k>=bound || m.count(k)){ good=false; return; }
+                record(m[k]);
+            }
+        } else for(auto& entry:m){ auto k=entry.first; value(k); record(entry.second); }
+    }
+    uint32_t checksum(size_t bytes) const {
+        uint32_t h=2166136261u;
+        for(size_t i=0;i<bytes;++i) h=(h^data[i])*16777619u;
+        return h;
+    }
+};
+
+void region(Archive& a, Region& s){
+    auto& w=s.work;
+    a(w.timber,w.sand,w.edge,w.exposure);
+    a.good &= w.timber>=0 && w.sand>=0 && w.edge>=0 && w.edge<=1 && w.exposure>=0 && w.exposure<=1;
+    a.sparse(w.elevation,1048576,1048576,[&](auto& h){a(h); a.good &= std::abs(h)<=2000;});
+    a.sparse(w.cuts,8192,UINT32_MAX,[&](auto& c){a(c.fraction,c.yaw,c.angle,c.speed);});
+    a.list(w.planted,512,[&](auto& v){a(v.x,v.y,v.z,v.seed);});
+    a.list(w.camps,64,[&](auto& c){a(c.x,c.y,c.z,c.fuel,c.roof);});
+    a.list(s.strikes,256,[&](auto& hit){
+        a(hit.rock,hit.point.x,hit.point.y,hit.point.z,hit.energy);
+        a.good &= hit.energy>0 && hit.energy<=1e6 && std::abs(hit.point.x)<=2048 &&
+                  std::abs(hit.point.z)<=2048 && std::abs(hit.point.y)<=2048;
+    });
+    a.list(s.removed,16384,[&](auto& r){a(r.plant,r.leaf,r.shape);});
+    unsigned held=0;
+    a.list(s.items,16384,[&](auto& b){
+        a(b.plant,b.node,b.leaf,b.shape,b.transported,b.length,b.width);
+        a.good &= b.shape>=4 && b.shape<=7 && b.length>0 && b.length<10 && b.width>0 && b.width<10;
+        a.array(b.pos); a.array(b.vel); a.array(b.quat); a.array(b.angVel); a.array(b.centerLocal);
+        a(b.massKg,b.radius,b.dragArea,b.ageS,b.groundY,b.resting,b.held,b.stowed,
+          b.stillTime,b.inWater,b.waterKg,b.dryFoodKg,b.saltKg,b.originalMassKg,b.spoilage);
+        held+=b.held;
+        a.good &= held<=1 && b.massKg>0 && b.massKg<1e5 && b.radius>=0.001 && b.radius<10 &&
+            b.dragArea>=0 && b.waterKg>=0 && b.dryFoodKg>=0 && b.saltKg>=0 && b.servingKg()<b.massKg && !(b.held && b.stowed);
+        for (auto x:b.pos) a.good &= std::abs(x)<1e5;
+    });
+    a.sparse(s.footprints,4194304,4194304,[&](auto& px){a(px);});
+    a(s.hydroTime);
+    a.good &= s.hydroTime>=0 && s.hydroTime<phys::Hydrology::interval;
+    a.sparse(s.reservoirs,phys::Hydrology::count,phys::Hydrology::count,
+        [&](auto& c){
+            a(c.snow,c.water,c.salt,c.soil,c.brine);
+            a.good &= c.snow>=0 && c.water>=0 && c.salt>=0 && c.soil>=0 &&
+                      c.soil<=phys::Hydrology::soilCapacity+1e-8 && c.brine>=0;
+        });
+    a.list(s.crabs,64,[&](auto& c){
+        a(c.x,c.z,c.vx,c.vz,c.yaw,c.gait,c.reserveKg,c.age,c.wasteKg,c.trait,c.generation,c.alive);
+    });
+}
+
+bool encode(Archive& a, Checkpoint& s) {
+    uint32_t tag=0x45444954, version=1;
+    a(tag,version);
+    if(tag!=0x45444954 || version!=1) return false;
+    a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
+      s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
+    if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||
+       std::abs(s.eye.x)>1e5 || std::abs(s.eye.z)>1e5 || std::abs(s.yaw)>360 || std::abs(s.pitch)>90 ||
+       s.sector< -150000 || s.sector>150000) return false;
+    auto& p=s.player;
+    a(p.waterKg,p.energyJ,p.stomachWaterKg,p.stomachFoodKg,p.stomachSaltKg,
+      p.fatigue,p.wetness,p.chill,p.biteCooldown);
+    region(a,s);
+    uint32_t count=uint32_t(s.sectors.size());
+    a(count);
+    if(count>256 || !a.good) return false;
+    if(a.reading) for(uint32_t i=0;i<count;++i){
+        int64_t id=0;
+        a(id);
+        if(!a.good || id< -150000 || id>150000 || s.sectors.count(id) || s.sector==id) return false;
+        region(a,s.sectors[id]);
+    } else for(auto& entry:s.sectors){
+        int64_t id=entry.first;
+        if(id< -150000 || id>150000 || id==s.sector) return false;
+        a(id);
+        region(a,entry.second);
+    }
+    return a.good;
+}
+} // namespace
+
+bool Checkpoint::save(const std::string& path) const {
+    Archive a;
+    Checkpoint snapshot=*this;
+    if(!encode(a,snapshot) || a.data.size()+4>48*1024*1024) return false;
+    uint32_t check=a.checksum(a.data.size());
+    a(check);
+    std::string tmp=path+".tmp";
+    std::ofstream out(tmp,std::ios::binary);
+    out.write(reinterpret_cast<const char*>(a.data.data()),std::streamsize(a.data.size()));
+    out.close();
+    if(!out) return false;
+    std::error_code e;
+    std::filesystem::rename(tmp,path,e);
+    return !e;
+}
+
+bool Checkpoint::load(const std::string& path) {
+    std::ifstream in(path,std::ios::binary|std::ios::ate);
+    const auto bytes=in.tellg();
+    if(bytes<12 || bytes>48*1024*1024) return false;
+    Archive a;
+    a.reading=true;
+    a.data.resize(size_t(bytes));
+    in.seekg(0);
+    if(!in.read(reinterpret_cast<char*>(a.data.data()),bytes)) return false;
+    a.cursor=a.data.size()-4;
+    uint32_t check=0;
+    a(check);
+    if(check!=a.checksum(a.data.size()-4)) return false;
+    a.cursor=0;
+    Checkpoint copy;
+    if(!encode(a,copy) || a.cursor!=a.data.size()-4) return false;
+    *this=std::move(copy);
+    return true;
+}
+} // namespace tl

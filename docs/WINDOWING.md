@@ -29,7 +29,12 @@ Extra interactive flags: `--frames N` (stop after N frames), `--fixed-dt <sec>`,
 | `W A S D`, `Space`, `Ctrl`/`C` | fly forward/left/back/right, up/down |
 | `Shift` | boost (walk: run) |
 | Mouse wheel, `+` / `-` | FOV (writes `render.fov`) |
-| `F` | toggle walk mode (terrain-following eye height, never below sea level) |
+| `F` | switch between walking and flying in Sandbox |
+| `Space` on foot | jump on land. Swimming engages automatically in deep water |
+| `E`, `G`, `T`, `U`, `X` | harvest, lift/drop, throw, stow/retrieve, eat |
+| `Q`, `B`, `M`, `H`, `V` | dig, deposit, strike rock, chop, repair |
+| `N`, `K`, `J` | plant, light or refuel a fire, build a shelter |
+| `F5`, `F6` | save a checkpoint, export parameters |
 | `1`–`4` | switch camera/light preset (also updates sun + FOV params) |
 | `R` | zero camera velocity |
 | `~` (backtick) | open/close console overlay (releases mouse capture) |
@@ -38,7 +43,7 @@ Extra interactive flags: `--frames N` (stop after N frames), `--fixed-dt <sec>`,
 | `Esc` | release mouse capture, or quit if already released |
 | Window close (`X`) | clean shutdown |
 
-A minimal 5×7 bitmap HUD top-left shows fps / resolution / preset / camera mode, camera
+Survival shows contextual prompts only. In Sandbox a minimal 5×7 bitmap HUD top-left shows fps / resolution / preset / camera mode, camera
 position/yaw/pitch/fov, transient status (e.g. `saved ...`), and a crosshair while captured.
 While the console is open, the bottom panel shows the wrapped scrollback/prompt and caret.
 

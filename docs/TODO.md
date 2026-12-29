@@ -56,10 +56,25 @@
   rock detail/terrain lighting recovered; foam lacy optics; world-space clouds + post fly-through/whiteout.
 - Recent commits: 49eae02 (W3 merge), 9523f49, 2ad5366, 5652584, d2572a6, 4e7bb5f.
 
-## NOW — Critical gaps before content
+## Playable physics and world update
+
+See [implementation, tests and remaining work](PHYSICS_REBUILD.md) and the [controls](../README.md#controls).
+The older milestone notes below are historical. The universe section is a research backlog.
+
+- [x] Fixed-tick rigid contacts, buoyancy, two-way swash impulses, player collision and movement.
+- [x] [Tool damage and rock fragments](ROCK_FRACTURE.md), excavation, woody plant cutting,
+  planting, stowed inventory, shelter, fire, exposure, spoilage and tool repair.
+- [x] [Coastal sectors](PLANET_STREAM.md), player and region checkpoints, validated parameter packs.
+- [x] [Snow, melt, runoff and salt reservoirs](HYDROLOGY.md), [surf emitters and cloud lighting](SURF_SOUND.md).
+- [x] [Shore crab ecology](ECOLOGY.md) and an independent [orbital mission](MISSION.md).
+- [x] [Scene budgets and instancing](RENDER_BUDGET.md), [underwater lighting](COAST_OPTICS.md)
+  and [storm, checkerboard and shoreline tests](SEAM_TESTS.md).
+
+## Remaining engineering work
 - **Audio.** Ray tests now use the renderer's rock mesh and materials, including reflected
-  paths. A reduced 32×20 shore readback informs local sounds. The next step is to expose
-  separate turbulence and bubble counts so fewer sources need aggregate proxies.
+  paths. A reduced 32×20 shore readback informs local sounds. Emitter-local bubble counts, depth
+  and turbulent kinetic energy are available. Finer plume tracking and a continuous
+  boundary between offshore and near-shore acoustic sources remain open.
 - **Clouds and weather.** Live weather drives rain, snow and plant responses. Heavy rain
   under dense cloud can trigger optional lightning and delayed thunder.
   - Currently: precomputed tileable 3D noise + weather map + Beer-Powder/self-shadow march + HG phase +
@@ -69,29 +84,23 @@
   - Added: cloud shadows on terrain/ocean/rocks (`shaders/cloud_shadow.slang`) sampling the same
     cloud slab/weather map along the sun ray, projecting cloud cores onto the scene and modulating
     direct sun/specular/Fresnel light.
-  - Remaining work includes runoff, snow accumulation, salt transport, full
-    thermodynamic weather state, proper multiple scattering / radiative transfer, cloud microphysics
-    droplet spectra in renderer; remove neutral-colour artistic hacks once radiometry is right.
-- **Proper procedural planet/Earth terrain generation (big missing system):**
-  - Current world is a seed-generated beach with a fixed extent (world.cpp analytic beach/dunes/headlands/boulders),
-    not a planet. Need function-driven bounds + streamed regions: plate tectonics/continental masks,
-    elevation orogeny/erosion/hydrology (rivers/coastlines), climate/biome/soil maps, procedural
-    planet curvature/scale, seamless ocean-atmosphere coupling, detail-signal streaming/LOD (grain → beach →
-    region → continent → planet), bit-exact state persistence and fast math-based saves.
-- **DONE this pass � extreme-state robustness tests:** `tests/extreme_state.py` exercises hurricane
+  - The local catchment stores snow and dissolved salts. Extend this to coupled groundwater
+    and ocean salinity, droplet spectra, full weather thermodynamics and radiative transfer.
+- **Planetary terrain**. The streamed coast derives its elevation, drainage and soils from
+  the seeded planet. Extend the local chart to free planetary traversal, global river networks,
+  nested simulation resolution and continuous atmospheric and water state across sectors.
+- **DONE this pass — extreme-state robustness tests:** `tests/extreme_state.py` exercises hurricane
   wind 1000 / sea 5 m / max foam entrainment / extreme aerial camera; 4/4 pass with finite sim stats,
   clean exit, no validation/NaN lines.
-- **DONE this pass � verification cleanup (partial):** selftest minimize/restore retry hardened;
+- **DONE this pass — verification cleanup (partial):** selftest minimize/restore retry hardened;
   `--selftest` 31 PASS / 0 FAIL; `tests/run_swash_tests.py` T0 static checks modernized for the new
   coastal engine/GPU shader + log parser + sparse-foam thresholds, T0 26/26 and T2 98/98 PASS.
   See [shoreline measurements](SHORELINE.md) for the current T3–T12 checks and render baselines.
   Sustained 60 FPS at 4K remains open.
   - Single universal canonical state across renderer/solver/collision/audio/save; eliminate remaining legacy paths.
-  - General kernels: rigid/soft bodies, granular digging/excavation, contact with mandatory force comparison,
-    material fracture/breakage (rock aggregate → clasts/cavities/gas), wood/vegetation structural mechanics,
-    coupled fluids/wetness/evaporation/seepage, heat/thermo/chemistry hooks.
-  - Robust extreme-state limits (wind 1000 / sea level 5 m checkerboard spikes, giant polygon/seam, foam
-    aftermath) and tests.
+  - Generalize rigid contacts to deformable bodies, continuous erosion, moving clasts,
+    gas flow through cavities, and coupled heat, reaction and seepage fields.
+  - Expand the seam suite across drivers, viewing angles, long integrations and changing tides.
 - **Verification.** Test on more devices, including native Windows and thermally stable 4K targets.
 - **Remaining visual polish:** cloud crispness/above-deck structure, rock geometry/material look closer to
   old, water dark-blue/clear banding/seam continuity, underwater/refraction/caustics, wind whitecap density.
@@ -99,10 +108,10 @@
 ## LATER — Game/content tier (user will direct tiers after physics core; reference benchmark gap)
 - Harvest and gusts can detach plant parts. Walkers can carry/drop an object and consume
   part of its stored food. Energy, hydration, wetness and fatigue feed back into movement.
-- Open items include hand and tool mechanics, structural fracture, digging with material
-  excavation, persistent inventory, nutrition and toxicity, and ecosystem succession.
+- Open items include articulated hand mechanics, branch-by-branch structural fracture,
+  nutrition and toxicity beyond salt and spoilage, and ecosystem succession.
 
-## DONE � Procedural cellular foliage / vegetation system
+## DONE — Procedural cellular foliage / vegetation system
 - Engine module `src/physics/engine/foliage.{h,cpp}` (STL-only, no renderer deps):
   - plants built from explicit cells: meristem, xylem, phloem, bark, palisade, spongy epidermis,
     root, root-hair; meristem division events drive architectural growth (nodes/leaves/roots) paid
@@ -157,7 +166,7 @@
   visual secondary growth rings.
 
 ## SOON AFTER — Visual/world fidelity
-- Tree/vegetation system (procedural growth, wind response, materials, ecology) — later per user.
+- Extend the existing cellular plants and intertidal ecology to additional species and biomes.
 - Improve shoreline, roots, rock close-ups, volumetric clouds, sun/flare, terrain detail, underwater.
 - RT on/off toggle; texture/shadow sizes up to 32K with warnings; quality tiers.
 

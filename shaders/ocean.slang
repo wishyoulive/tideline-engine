@@ -77,33 +77,30 @@ float swashBedAt(float2 p, out float2 slope, out float waterDepth) {
 // attenuated when the mesh cell or screen pixel can no longer resolve its wavelength, and short
 // waves fade faster with camera distance. This removes far-field geometric aliasing / log-ring
 // silhouette jitter while keeping the shared analytic oceanWaveHeight() API for fragment shading.
-float oceanVertexHeight(float2 p, float t, float swell, float depth, float distCam) {
-    float shoal = clamp(sqrt(2.1 / (max(depth, 0.03) + 0.50)), 0.55, 2.0);
+float oceanVertexHeight(float2 p, float t, float depth, float distCam) {
+    // Use the same displaced components, phases and breaking limit as the
+    // camera probe, swash inlet and oceanWaveField(). Include only waves
+    // resolved by the geometry in the outer logarithmic grid.
+    float cell = max(1.0, max(1.0 + 0.070 * (abs(p.x) - 140.0), 0.70 + 0.075 * (-72.0 - p.y)));
+    float pix = distCam * (2.0 * u.camRight.w * u.p0.w);
+    float chop = 0.55 * clamp(u.wave.hdr[2].w, 0.0, 2.0);
     float fade = smoothstep(0.0, 0.55, depth) * smoothstep(-0.02, 0.22, depth);
-    float scale = swell * shoal * fade;
-    float dxOut = max(abs(p.x) - 140.0, 0.0);
-    float dzOut = max(-72.0 - p.y, 0.0);
-    float cellEst = max(1.0, max(0.070 * dxOut, 0.075 * dzOut) + 0.70);
-    float pixVS = distCam * (2.0 * u.camRight.w / max(u.p0.y, 1.0));
-    float h = 0.0;
-    for (int j = 0; j < 6; j++) {
-        float L = (j == 0) ? 27.0 : (j == 1) ? 17.5 : (j == 2) ? 11.0 : (j == 3) ? 7.3 : (j == 4) ? 4.8 : 3.1;
-        float dx = (j == 0) ? 0.1800 : (j == 1) ? -0.3600 : (j == 2) ? 0.5000 : (j == 3) ? -0.6200 : (j == 4) ? 0.7200 : -0.8200;
-        float dy = (j == 0) ? 0.9837 : (j == 1) ? 0.9330 : (j == 2) ? 0.8660 : (j == 3) ? 0.7846 : (j == 4) ? 0.6940 : 0.5724;
-        float phi = (j == 0) ? 0.0 : (j == 1) ? 1.4 : (j == 2) ? 3.0 : (j == 3) ? 4.6 : (j == 4) ? 2.2 : 5.1;
-        float Aj = (j == 0) ? 0.235 : (j == 1) ? 0.135 : (j == 2) ? 0.085 : (j == 3) ? 0.050 : (j == 4) ? 0.032 : 0.020;
-        float k = TAU / L;
-        float w = sqrt(gravAccel() * k);
-        float ph = w * t - k * (dx * p.x + dy * (p.y - WAVE_Z0)) + phi;
-        float s = sin(ph), c = cos(ph);
-        float attMesh = exp(-pow(cellEst / (L * 0.38), 2.0));
-        float attPix = exp(-pow(pixVS / (L * 0.46), 1.8));
-        float attDist = exp(-max(distCam - 260.0, 0.0) * (0.00026 + 0.055 / L));
-        float amp = Aj * scale * attMesh * attPix * attDist;
-        if (j < 2) h += amp * s * (1.0 + 0.32 * c);
-        else h += amp * s;
+    float sum = 0.0, h = 0.0;
+    int n = min(10, int(u.wave.hdr[0].x + 0.5));
+    for (int j = 0; j < n; j++) {
+        float4 A = u.wave.compA[j], B = u.wave.compB[j];
+        if (A.w <= 1e-4 || B.w >= 3.5) continue;
+        float ks;
+        float k = waveDispersionShoal(A.z, depth, ks);
+        float a = A.w * ks * fade;
+        sum += a;
+        float attMesh = 1.0 - smoothstep(0.19, 0.50, cell * k / TAU);
+        float attPix  = 1.0 - smoothstep(0.12, 0.46, pix * k / TAU);
+        float attDist = 1.0 - smoothstep(500.0, 2600.0, distCam);
+        float ph = B.x * t - k * dot(A.xy, p - float2(0.0, WAVE_Z0)) + B.y;
+        h += a * sin(ph) * (1.0 + chop * cos(ph)) * attMesh * attPix * attDist;
     }
-    return h;
+    return h * min(1.0, 0.78 * max(depth, 0.05) / max(sum, 1e-4));
 }
 
 [shader("vertex")]
@@ -137,7 +134,7 @@ VSOut ocean_vs_main(VSIn i) {
         weight = simRect * wetW;
     }
     if (weight < 1.0 && depth > 0.0)
-        wp.y += oceanVertexHeight(p, u.p1.x, u.p2.x, depth, distCam);
+        wp.y += oceanVertexHeight(p, u.p1.x, depth, distCam);
     wp.y = lerp(wp.y, simSurf, weight);
     o.wp = wp;
     o.pos = worldToClip(wp);
@@ -161,9 +158,13 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float dist = length(toCam);
     float3 V = toCam / max(dist, 1e-4);
     float2 uvS = i.pos.xy * u.p0.zw;
-    // At grazing incidence the along-crest footprint stays narrow. Use the
-    // geometric mean for isotropic detail rather than erasing entire rows.
-    float pixFoot = dist * (2.0 * u.camRight.w / max(u.p0.y, 1.0)) * rsqrt(max(abs(V.y), 0.04));
+    // The horizontal footprint of a pixel lengthens rapidly at grazing
+    // incidence. Keep cross-crest detail, but attenuate short slope bands as
+    // the long axis expands. Use the analytic footprint to avoid discontinuous
+    // derivatives on mesh silhouettes and at the solver boundary.
+    float pixelWidth = dist * (2.0 * u.camRight.w * u.p0.w);
+    float pixelLength = pixelWidth / max(abs(V.y), 0.012);
+    float pixFoot = lerp(sqrt(pixelWidth * pixelLength), pixelLength, 0.24);
 
     // ---------------- simulation state inside the swash domain
     float inDom;
@@ -196,7 +197,6 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         oceanWaveField(p, t, wdepth, max(pixFoot, 0.0), grad, crest, foamBreak);
 
     // ---- capillary / chop detail normal, anti-aliased by pixel footprint on the water plane
-    float detailFade = 1.0 / (1.0 + dist * 0.024);
     float noiseFade = 1.0 / (1.0 + dist * 0.026);
     float2 wind = u.p12.xy;
     float2 across = float2(wind.y, -wind.x);
@@ -207,33 +207,36 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float2 dg = float2(0.0, 0.0);
     {
         float L; float A; float k; float w; float2 d; float ph; float aa;
+        // Factor the common pixel footprint out of the twelve power
+        // functions. The remaining wavelength terms are compile-time constants.
+        float footprintPower = -1.2 * pow(pixFoot, 1.6);
         // Skip components whose pixel footprint anti-aliasing has faded them out (far ocean).
         L = 2.35; if (pixFoot < L * 4.5) { A = 0.042; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.55, 1.0));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 0.4; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 0.4; dg += A * aa * k * d * cos(ph); }
         L = 1.37; if (pixFoot < L * 4.5) { A = 0.026; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.7, 1.0));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 2.1; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 2.1; dg += A * aa * k * d * cos(ph); }
         L = 0.82; if (pixFoot < L * 4.5) { A = 0.0150; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.25, 1.0));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 1.3; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 1.3; dg += A * aa * k * d * cos(ph); }
         L = 0.47; if (pixFoot < L * 4.5) { A = 0.0072; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.35, 1.0));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 4.0; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 4.0; dg += A * aa * k * d * cos(ph); }
         L = 0.27; if (pixFoot < L * 4.5) { A = 0.0034; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.8, 0.6));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 0.9; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 0.9; dg += A * aa * k * d * cos(ph); }
         L = 0.16; if (pixFoot < L * 4.5) { A = 0.0019; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.62, 0.78));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 2.7; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 2.7; dg += A * aa * k * d * cos(ph); }
         L = 0.095; if (pixFoot < L * 4.5) { A = 0.0011; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.34, -0.94));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 5.2; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 5.2; dg += A * aa * k * d * cos(ph); }
         L = 0.055; if (pixFoot < L * 4.5) { A = 0.00065; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.92, 0.39));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 1.4; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 1.4; dg += A * aa * k * d * cos(ph); }
         // Oblique / cross-shore wind-sea components (different headings & speeds): real sea
         // surfaces have a 2D directional spread, breaking coherent shore-parallel stripe crests.
         L = 5.8; if (pixFoot < L * 4.5) { A = 0.058; k = TAU / L; w = sqrt(gravAccel() * k) * 1.06; d = normalize(float2(0.88, 0.28));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 2.9; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 2.9; dg += A * aa * k * d * cos(ph); }
         L = 3.4; if (pixFoot < L * 4.5) { A = 0.036; k = TAU / L; w = sqrt(gravAccel() * k) * 0.95; d = normalize(float2(-0.92, 0.36));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 0.7; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 0.7; dg += A * aa * k * d * cos(ph); }
         L = 1.25; if (pixFoot < L * 4.5) { A = 0.012; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.22, -0.97));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 3.6; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 3.6; dg += A * aa * k * d * cos(ph); }
         L = 0.68; if (pixFoot < L * 4.5) { A = 0.0052; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.96, -0.27));
-            aa = exp(-pow(pixFoot / L, 1.6) * 1.2); ph = k * dot(d, waveP) - w * t + 5.0; dg += A * aa * k * d * cos(ph); }
+            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 5.0; dg += A * aa * k * d * cos(ph); }
     }
     {
         // Multi-scale non-periodic wind chop (cross directions + slow advection): breaks up the
@@ -269,7 +272,6 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float chop = u.p2.y * sqrt(saturate(u.p1.w / 8.0)) * smoothstep(0.015, 0.36, depthEff);
     dg = (dg.x * across + dg.y * wind) * chop * (1.0 + 0.18 * shallowMix) + lerp(grad, hg, simW);
     float3 N = normalize(float3(-dg.x, 1.0, -dg.y));
-    float3 Nflat = float3(0.0, 1.0, 0.0);
 
     // ---- foam: population optics blended across the 18 m sim-domain band, or legacy lattice
     float popOn = u.p7.w;
@@ -340,6 +342,55 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         return foamDebugView(dbg, foamBlend.Ft, foamBlend.Fr, foamBlend.Gb, foamBlend.age, foamBlend.dx, foamBlend.dz, foamBlend.a_s, foamBlend.a_b, depthEff, V.y);
     }
 
+    // The submerged camera sees the underside of the interface. Skip the
+    // above-water bed, planar reflection and glint calculation in this pass.
+    if (camUnder) {
+        float3 I = -V;
+        float cosI = saturate(dot(I, N));
+        float F = fresnelDielectric(cosI, 1.333, 1.0);
+        float3 R = reflect(I, N);
+        float3 underCol = waterBodyRadiance(R, sunRadFull, skyAmb);
+
+        // Approximate a single internal reflection on the local seabed plane.
+        // Grazing rays return the same column limit as the underwater sky.
+        float rDist = max(depthEff, 0.0) / max(-R.y, 0.002);
+        if (R.y < 0.0 && rDist < 36.0 && F > 0.05) {
+            float2 bedP = p + R.xz * rDist;
+            float3 beam = waterSunDir(L);
+            // A reflected ray fans out twice as fast as the surface normal.
+            // Include the unresolved wave slope in the projected footprint.
+            float radius = pixFoot + rDist * (pixelWidth / max(dist, 0.1)
+                                                     + 2.0 * max(u.wave.hdr[1].w, 0.04));
+            float gain = causticGain(bedP, t, depthEff, radius);
+            float3 direct = sunRad * (saturate(L.y) * sh * gain / PI) * exp(-WATER_SIGMA * (depthEff / beam.y));
+            float3 diffuse = skyAmb * 0.92 * exp(-WATER_KD * depthEff);
+            float3 sand = lerp(float3(0.38,0.34,0.27), sandBaseColor(bedP, 1.0), noiseAA(radius, 0.65));
+            float3 bottom = sand * (direct + diffuse);
+            float3 w = exp(-WATER_SIGMA * rDist) * smoothstep(0.05, 0.35, F)
+                     * (1.0-smoothstep(24.0, 36.0, rDist)) * smoothstep(0.0, 0.10, -R.y);
+            underCol = lerp(underCol, bottom, w);
+        }
+        if (F < 1.0) {
+            // Air-side radiance enters only inside Snell's window. The direct
+            // beam is shadowed by clouds and geometry at its entry point.
+            float3 T = refract(I, -N, 1.333);
+            float3 skyT = sampleSky(skyTex, sampSky, T);
+            float angle = length(T - L);
+            float halfWidth = min(0.012, 1.333 * u.camRight.w * u.p0.w / max(dot(T,N), 0.1));
+            float disc = 1.0 - smoothstep(0.00465047 - halfWidth, 0.00465047 + halfWidth, angle);
+            float halo = 0.18 * exp(-angle * angle * 450.0) + 0.025 * exp(-angle * angle * 55.0);
+            float cloud = saturate(u.p18.z) * smoothstep(0.32, 0.95, u.p3.w);
+            float visibility = sh * exp(-cloud * (1.8 + 1.3 * saturate(L.y)));
+            skyT += sunRad * ((disc * 1.8 + halo) * visibility);
+            underCol = lerp(skyT, underCol, F);
+        }
+        if (foam > 0.001) {
+            float3 foamLight = (sunRadFull * (sh * saturate(L.y) / PI) + skyAmb) * 0.8;
+            underCol = lerp(underCol, foamLight, saturate(foam * 0.65));
+        }
+        return float4(applyUnderwaterFog(underCol, cam, wp, sunRadFull, skyAmb), 1.0);
+    }
+
     // Substrate radiance seen through the water column + wave-focused caustics (Lambert 1/pi)
     float3 sandAlb = sandBaseColor(p, 1.0);
     // granular subaqueous bed: resolved mineral speckle / coarse grains seen through the column
@@ -374,71 +425,6 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
                                        foamBlend, foamBubbles, 0.0, pixFoot);
     // simulated shallow-water sediment plume tint (resuspended sand from the solver)
     col = lerp(col, col * float3(0.95, 0.88, 0.76), sedTint * 0.25 * (1.0 - exp(-depthEff * 0.8)));
-
-    // ---- camera underwater: exact dielectric Fresnel (Snell window + total internal
-    // reflection) with the same water-column in-scatter radiance as terrain/rock fog and the
-    // underwater sky background, fades to that radiance with distance -> seamless horizon.
-    if (camUnder) {
-        // Millimetre-scale capillary ripples riding the free surface break up the smooth
-        // underside (Snell/TIR) contour into shimmering glass (two moving noise gradients).
-        float2 cap1, cap2;
-        noiseGrad2(p * float2(5.3, 6.7) + float2(0.42, -0.31) * t, 641u, cap1);
-        noiseGrad2(p * float2(13.0, 11.5) + float2(-0.55, 0.47) * t, 642u, cap2);
-        float2 capG = (cap1 * 0.60 + cap2 * 0.40) * (0.045 + 0.035 * saturate(simW));
-        float3 Nuw = normalize(N + float3(-capG.x, 0.0, -capG.y));
-        float3 I = normalize(wp - cam);
-        float cosI = saturate(dot(I, Nuw));
-        float Fu = fresnelDielectric(cosI, 1.333, 1.0);
-        float3 skyAmbU = skyAmbientUp(skyTex, sampSky);
-        float3 uwFog = waterBodyRadiance(I, sunRadFull, skyAmbU);
-        float3 underCol;
-        if (Fu < 0.995) {
-            float eta = 1.333;
-            float sinT2 = eta * eta * (1.0 - cosI * cosI);
-            float cosT = sqrt(max(1.0 - sinT2, 0.0));
-            float3 T = normalize(eta * I + (cosT - eta * cosI) * Nuw);
-            float3 skyRaw = sampleSky(skyTex, sampSky, T) * 1.05;
-            // At sunset the horizon sky is blue-free (pure yellow-orange); seen through the
-            // Snell window it became saturated yellow/lime patches under ACES saturation.
-            // Blend toward a pale blue-tinted luminance (water-scattered veil) so the window
-            // keeps warm sunset light without clipping to pure yellow.
-            float lumSky = dot(skyRaw, float3(0.2126, 0.7152, 0.0722));
-            float3 skyT = lerp(skyRaw, float3(lumSky * 0.45, lumSky * 0.85, lumSky * 1.35), 0.55);
-            float cosSun = saturate(dot(T, L));
-            // Physical solar disc (~0.27 deg radius) + tight water-scattered aureole; the old
-            // 6x / pow160 terms made saturated yellow-green patches under ACES at sunset.
-            float angS = acos(cosSun);
-            float disc = 1.0 - smoothstep(0.0036, 0.0050, angS);
-            float halo = pow(cosSun, 600.0) * 0.10 + pow(cosSun, 80.0) * 0.02;
-            float3 sunUw = sunRadFull * (disc * 1.8 + halo);
-            // Desaturate the refracted solar glint toward white + a touch of water-column blue:
-            // sunset sunRad is nearly blue-free, which ACES turned into pure yellow blobs.
-            float lumS = dot(sunUw, float3(0.2126, 0.7152, 0.0722));
-            sunUw = lerp(sunUw, float3(lumS * 0.55, lumS * 0.88, lumS * 1.25), 0.70)
-                  + uwFog * float3(0.70, 0.90, 1.0) * (disc * 0.5 + halo);
-            skyT += sunUw;
-            underCol = skyT * (1.0 - Fu) + uwFog * Fu;
-        } else {
-            // total internal reflection: mirror of the underwater column / wave-focused light
-            float3 R = reflect(I, Nuw);
-            float3 uwR = waterBodyRadiance(R, sunRadFull, skyAmbU);
-            underCol = uwR * 1.10;
-            float cc = dot(uwCausticLight(wp.xz + float2(N.x, N.z) * 0.6, t), float3(0.33, 0.34, 0.33));
-            underCol *= 0.82 + 0.40 * cc;
-            // Wave-focused glow uses the blue-teal water-column radiance (not raw sunset sun
-            // tint, which produced saturated yellow-green rim blobs under ACES).
-            underCol += uwR * float3(0.60, 0.88, 1.0) * pow(saturate(dot(R, float3(-L.x, abs(L.y), -L.z))), 8.0) * 0.55;
-        }
-        if (foam > 0.001) {
-            float3 foamU = float3(0.78, 0.84, 0.86) * (sunRadFull * 0.30 + skyAmbU * 1.6);
-            underCol = lerp(underCol, foamU, saturate(foam * 0.65));
-        }
-        float dCam = length(wp - cam);
-        float3 trU = exp(-WATER_SIGMA * dCam);
-        underCol = underCol * trU + uwFog * (1.0 - trU);
-        underCol += uwFog * float3(0.60, 0.88, 1.0) * pow(saturate(dot(I, N)), 28.0) * 0.35;
-        return float4(underCol, 1.0);
-    }
 
     float3 vdir = normalize(wp - cam);
     float3 hazeCol = hazeColor(skyTex, sampSky, vdir);

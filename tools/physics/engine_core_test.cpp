@@ -70,6 +70,31 @@ int main(){
     double sum1=0; for(double v:f->values) sum1+=v;
     ck(std::fabs(sum1-sum0)<1e-6 && f->sample(8,8)<2000.0, "field_diffusion_conservative", "total conserved, spreads");
 
+    // A horizontal interface through the centre displaces half a sphere.
+    PhysicsConfig cfgWater;
+    cfgWater.enableBrownian = false;
+    cfgWater.fluidDensityKgM3 = 0;
+    PhysicsEngine wet(cfgWater);
+    int stone = wet.addMaterial("stone",{{iSi,1-wO},{iO,wO}},2000,0);
+    wet.addGravitySource("Earth",0,-6.371e6,0,Constants::earthMass);
+    wet.addFluidGrid(8,8,-4,-4,1);
+    auto* lake = wet.fluidGrid();
+    for(double& h : lake->h) h=1;
+    auto id = wet.spawnSphere(stone,0,1,0,0.1);
+    wet.stepOnce(1e-4);
+    auto buoyancyRatio = [&](){
+        const auto& f=wet.accumulators()[0];
+        return -f.buoyancy[1]/f.gravity[1];
+    };
+    ck(std::abs(buoyancyRatio()-0.25)<1e-7,"partial_immersion","half volume at half density");
+    for(double& h : lake->h) h=0;
+    wet.setBodyPosition(id,0,0,0);
+    wet.stepOnce(1e-4);
+    ck(buoyancyRatio()==0,"dry_grid","no buoyancy under dry ground");
+    wet.resetClock();
+    wet.step(-1);
+    ck(wet.stats().tick==0 && wet.stats().simTime==0 && wet.interpolationAlpha()==0,
+       "clock_reset","no stale statistics or motion");
     // 100 grains real-time step benchmark
     PhysicsEngine e5(cfg);
     int s5=e5.addMaterial("sand",{{iSi,1-wO},{iO,wO}},2650,0.35);

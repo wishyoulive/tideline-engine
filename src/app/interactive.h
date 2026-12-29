@@ -8,6 +8,7 @@
 namespace tl {
 
 struct World;
+struct Checkpoint;
 
 struct AppOptions {
     int width = 1600, height = 900, preset = 1, warmup = 100;
@@ -19,6 +20,9 @@ struct AppOptions {
     bool captureOnClick = true;
     std::string selftestDir;        // non-empty -> scripted selftest, writes files there
     std::string shotDir = "shots";  // F12 output directory
+    Checkpoint* session = nullptr;
+    bool loaded = false;
+    std::string savePath;
     bool camOverride = false;
     V3 camPos{};
     float camYaw = 0.0f, camPitch = 0.0f;

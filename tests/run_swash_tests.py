@@ -539,7 +539,8 @@ def test_static():
         consts[name] = float(m.group(1)) if m else None
         SUITE.check(tid, "grid constant %s == %s" % (name, want), consts[name] == float(want), "got %s" % consts[name])
     sup = open(os.path.join(src, "sim", "coast_gpu_support.h"), encoding="utf-8", errors="replace").read()
-    SUITE.check(tid, "SwashUB static_assert 192 bytes (float4 u[12])", "static_assert(sizeof(SwashUB) == 192" in sup, "")
+    SUITE.check(tid, "SwashUB 352 bytes including eight body reactions",
+                "static_assert(sizeof(SwashUB) == 352" in sup and "float4 u[22];" in kernel, "")
     SUITE.check(tid, "CPU fallback grid contract 384x240 @ 0.6667", "COAST_CPU_NX   = 384" in swh and "COAST_CPU_NZ   = 240" in swh, "")
     common = open(os.path.join(shaders, "common.slang"), encoding="utf-8", errors="replace").read()
     for name, want in [("SWASH_X0", -128.0), ("SWASH_Z0", -72.0), ("SWASH_CELL", 0.25), ("SWASH_NX", 1024), ("SWASH_NZ", 640)]:
@@ -1371,9 +1372,9 @@ def test_world_quality():
     SUITE.check(tid, "terrain mesh non-uniform refined to <=0.6 m across the shore/swash band",
                 "buildAxis(-300.0f, 300.0f, -136.0f, 136.0f, 0.50f" in rsrc and
                 "buildAxis(-140.0f, 300.0f, -28.0f, 48.0f, 0.55f" in rsrc, "")
-    SUITE.check(tid, "ocean mesh dense across full swash shoreline (x +-140, z -72..20) and band-limited to 20 km",
+    SUITE.check(tid, "ocean fine band (x +-140, z -72..20) covers the shore with 300 m inland flood coverage",
                 "buildAxis(-20000.0f, 20000.0f, -140.0f, 140.0f, 1.00f" in rsrc and
-                "buildAxis(-20000.0f, 20.0f, -72.0f, 20.0f, 0.70f" in rsrc, "")
+                "buildAxis(-20000.0f, 300.0f, -72.0f, 20.0f, 0.70f" in rsrc, "")
     SUITE.check(tid, "ocean vertex drape uses continuous bilinear swash bed (no nearest Load)",
                 "swashBedAt" in ocean and "g.x < -0.5" in ocean and
                 "lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y)" in ocean, "")
@@ -1537,7 +1538,7 @@ def test_shore_seam():
     ocean = open(os.path.join(ROOT, "shaders", "ocean.slang"), encoding="utf-8", errors="replace").read()
     terr = open(os.path.join(ROOT, "shaders", "terrain.slang"), encoding="utf-8", errors="replace").read()
     common = open(os.path.join(ROOT, "shaders", "common.slang"), encoding="utf-8", errors="replace").read()
-    SUITE.check(tid, "shoreline band refinement <=0.6 m on both terrain and ocean meshes",
+    SUITE.check(tid, "shoreline band refinement <=0.55 m on terrain, <=1.0 m on ocean",
                 "-136.0f, 136.0f, 0.50f" in rsrc and "-28.0f, 48.0f, 0.55f" in rsrc and
                 "-140.0f, 140.0f, 1.00f" in rsrc and "-72.0f, 20.0f, 0.70f" in rsrc, "")
     SUITE.check(tid, "ocean drape continuous (bilinear) + soft alpha handoff + shared haze/fog",

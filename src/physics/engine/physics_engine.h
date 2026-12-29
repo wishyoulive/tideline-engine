@@ -156,7 +156,7 @@ public:
     // ---- stepping ----
     void step(double frameDt);        // real-time accumulator -> fixed substeps (clamped)
     void stepOnce(double dt);         // deterministic single explicit substep (tests/tools)
-    void resetClock() { simTime_ = 0.0; tick_ = 0; accumulator = 0.0; }
+    void resetClock() { simTime_ = 0.0; tick_ = 0; accumulator = 0.0; stats_ = {}; }
 
     // ---- read-only consumers ----
     std::vector<BodySnapshot> snapshot() const;
@@ -188,7 +188,7 @@ private:
     void computeForces(double dt);
     void integrate(double dt);
     void accumulateExternalGravity(ForceAccum& acc, const Entity& e, double f[3]) const;
-    void applyMediumForces(ForceAccum& acc, const Entity& e, double dt);
+    void applyMediumForces(ForceAccum& acc, const Entity& e, double dt, const double gravityForce[3]);
     double randUniform();
     double randGauss();
 };

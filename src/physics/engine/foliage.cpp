@@ -783,6 +783,7 @@ void computeTransforms(Plant& p){
         Q local = qmul(bend, rest);
         if(n.parent < 0){
             Q yq = qaxis(0,1,0,p.yaw);
+            if(p.fallAngle>0) yq = qmul(qaxis(std::cos(p.fallYaw),0,-std::sin(p.fallYaw),p.fallAngle),yq);
             V3d ao = qrot(yq, V3d{n.attach[0], n.attach[1], n.attach[2]});
             n.worldPos[0] = p.x + ao.x;
             n.worldPos[1] = p.y + ao.y;
@@ -1238,64 +1239,15 @@ void stepPlant(Plant& p, double dt, const FoliageWeather& env, double growthScal
 }
 
 void FoliageSystem::stepDetached(double dt, const FoliageWeather& env){
-    if(dt <= 0.0) return;
-    dt = clampd(dt, 0.0, 0.25);
-    const double rho = 1.225;
-    V3d wbase{std::sin(env.windDirRad), 0.0, std::cos(env.windDirRad)};
-    for(auto& part : detached){
-        part.ageS += dt;
-        if(part.held || part.resting) continue;
-        double gust = 1.0 + 0.20 * std::sin(env.time * 1.7 + part.plant * 0.7);
-        V3d wind = wbase * (env.windSpeed * gust);
-        V3d vel{part.vel[0], part.vel[1], part.vel[2]};
-        V3d rel = wind - vel;
-        double rs = len(rel);
-        // Exact quadratic drag relaxation for constant wind during this step.
-        // A light seed in a gale cannot overshoot the wind and diverge.
-        double k = 0.5 * rho * 1.1 * std::max(part.dragArea, 1e-4) * rs * dt / std::max(part.massKg, 1e-3);
-        vel = vel + rel * (k/(1+k));
-        vel.y -= 9.81 * dt;
-        part.pos[0] += vel.x * dt;
-        part.pos[1] += vel.y * dt;
-        part.pos[2] += vel.z * dt;
-        // integrate orientation quaternion from angular velocity
-        V3d av{part.angVel[0], part.angVel[1], part.angVel[2]};
-        av = av * std::exp(-0.35 * dt);
-        part.angVel[0] = av.x; part.angVel[1] = av.y; part.angVel[2] = av.z;
-        Q q = qFromNode(part.quat);
-        Q wq{av.x, av.y, av.z, 0.0};
-        Q dq = qmul(wq, q);
-        q = qnorm({q.x + 0.5 * dq.x * dt, q.y + 0.5 * dq.y * dt, q.z + 0.5 * dq.z * dt, q.w + 0.5 * dq.w * dt});
-        qToNode(q, part.quat);
-        double ground = part.groundY;
-        if(env.groundAt){
-            double gy = env.groundAt(env.groundUser, part.pos[0], part.pos[2]);
-            if(std::isfinite(gy)) ground = gy;
-        }
-        bool water = false;
-        double surf = ground;
-        if(env.seaLevel > ground + 0.02){ surf = env.seaLevel; water = true; }
-        if(part.pos[1] - part.radius < surf){
-            part.pos[1] = surf + part.radius * (water ? 0.35 : 1.0);
-            if(water){
-                if(vel.y < 0.0) vel.y = 0.0;
-                vel.x *= std::exp(-2.2 * dt); vel.z *= std::exp(-2.2 * dt);
-                av = av * std::exp(-1.8 * dt);
-                part.angVel[0] = av.x; part.angVel[1] = av.y; part.angVel[2] = av.z;
-                if(rs < 0.2) part.resting = true;
-            } else {
-                if(vel.y < 0.0) vel.y = -vel.y * 0.26;
-                vel.x *= 0.55; vel.z *= 0.55;
-                av = av * 0.58;
-                part.angVel[0] = av.x; part.angVel[1] = av.y; part.angVel[2] = av.z;
-                if(std::fabs(vel.y) < 0.22 && (std::fabs(vel.x) + std::fabs(vel.z)) < 0.20){
-                    part.resting = true;
-                    vel = V3d{0,0,0};
-                    part.angVel[0] = part.angVel[1] = part.angVel[2] = 0.0;
-                }
-            }
-        }
-        part.vel[0] = vel.x; part.vel[1] = vel.y; part.vel[2] = vel.z;
+    std::vector<RoundBody*> objects;
+    objects.reserve(detached.size());
+    for (auto& p : detached) objects.push_back(&p);
+    rd::Vec3 wind{std::sin(env.windDirRad),0,std::cos(env.windDirRad)};
+    motion.advance(dt,objects,env,wind*env.windSpeed);
+    for (auto& part : detached) if (part.servingKg()>0 && dt>0) {
+        const double temp = std::clamp(env.airTempC,-10.0,50.0);
+        const double decay = std::exp2((temp-20)/10)*(1+env.humidity+part.inWater);
+        part.spoilage = std::min(1.0,part.spoilage+decay*dt/(36*3600));
     }
 }
 
@@ -1307,6 +1259,8 @@ static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
     DetachedPart part;
     part.plant = (uint32_t)bestPlant; part.node = (uint32_t)lf.node; part.leaf = (uint32_t)bestLeaf;
     part.shape = (uint8_t)lf.shape;
+    part.length = lf.length;
+    part.width = lf.width;
     double L = lf.length, W = lf.width;
     double cyLocal = 0.0, r = 0.09;
     if(lf.shape == LeafShape::CoconutCluster){
@@ -1397,7 +1351,7 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
 }
 
 void FoliageSystem::clear(){
-    plants.clear(); detached.clear(); snapshot = FoliageSnapshot{};
+    plants.clear(); crabs.clear(); detached.clear(); motion = {}; snapshot = FoliageSnapshot{};
     structureVersion = 1;
 }
 
@@ -1413,9 +1367,16 @@ void FoliageSystem::initialize(const std::vector<PlantPlacement>& placements, co
 }
 
 void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScale, const std::vector<FoliageLocalEnv>* locals){
+    stepPlants(dt,env,growthScale,locals);
+    stepDetached(dt,env);
+    updateSnapshot();
+}
+
+void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double growthScale, const std::vector<FoliageLocalEnv>* locals){
     bool structureChanged = false;
     for(size_t pi = 0; pi < plants.size(); ++pi){
         Plant& p = plants[pi];
+        if(p.animal || p.construction || p.looseOrgan || p.fallAngle>0) continue;
         uint32_t beforeNodes = (uint32_t)p.nodes.size();
         uint32_t beforeLeaves = (uint32_t)p.leaves.size();
         const FoliageLocalEnv* le = (locals && pi < locals->size()) ? &(*locals)[pi] : nullptr;
@@ -1438,9 +1399,8 @@ void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScal
         }
         if(p.nodes.size() != beforeNodes || p.leaves.size() != beforeLeaves) structureChanged = true;
     }
+    if(!crabs.empty()) stepWildlife(dt,env);
     if(structureChanged) structureVersion++;
-    stepDetached(dt, env);
-    updateSnapshot();
 }
 
 void FoliageSystem::updateSnapshot(){
@@ -1474,12 +1434,17 @@ void FoliageSystem::updateSnapshot(){
         // species tint & seed variation
         gp.b[3] = (float)(p.species == Species::CoconutPalm ? 1.0 : (p.species == Species::CoastalPine ? 2.0 :
                          (p.species == Species::DuneGrass ? 3.0 : 4.0)));
+        if (p.construction) gp.b[0] = -p.ember;
+        if (p.animal) {
+            gp.a[3]=float(snapshot.plantNodeBase[pi]);
+            gp.b[3]=-1.0f;
+        }
         snapshot.plants.push_back(gp);
         for(uint32_t ni = 0; ni < (uint32_t)p.nodes.size(); ++ni){
             const auto& n = p.nodes[ni];
             FoliageGpuNode gn{};
             gn.pos[0] = (float)n.worldPos[0]; gn.pos[1] = (float)n.worldPos[1]; gn.pos[2] = (float)n.worldPos[2];
-            gn.scale = 1.0f;
+            gn.scale = p.animal && p.dead ? 0.0f : 1.0f;
             if(n.kind == NodeKind::Leaf && n.leafIndex < p.leaves.size()){
                 const Leaf& lf = p.leaves[n.leafIndex];
                 if(lf.abscised || !lf.alive) gn.scale = 0.0f;
@@ -1505,6 +1470,9 @@ void FoliageSystem::updateDetachedTransforms(){
         node.scale = part.originalMassKg > part.massKg ? (float)std::cbrt(part.massKg/part.originalMassKg) : 1.0f;
         Q q = qFromNode(part.quat);
         V3d off = qrot(q, V3d{part.centerLocal[0],part.centerLocal[1],part.centerLocal[2]}) * node.scale;
+        // Negative scale tells the vertex shader to skip plant bending and
+        // heightfield clamping. The rigid solver owns the whole transform.
+        node.scale = part.stowed ? 0 : -node.scale;
         node.pos[0] = float(part.pos[0]-off.x);
         node.pos[1] = float(part.pos[1]-off.y);
         node.pos[2] = float(part.pos[2]-off.z);

@@ -319,13 +319,15 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     bool camUnder = (passMode < 0.5) && (u.p6.w > 0.5);
     float wDepth = max(surfHere - wp.y, 0.0);
     float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wDepth));
-    float3 caustic = uwCausticLight(p, t);
-    if (camUnder) {
-        if (wp.y < surfHere - 0.005) sunRad *= caustic * depthT * 1.15;
-        float3 wamb = waterBodyRadiance(float3(0.0, 1.0, 0.0), sunRadFull, skyAmbientUp(skyTex, sampSky));
-        // preserve mineral albedo: spectral absorption lives in depthT; return path handled by
-        // underwater fog. No flat cyan albedo multiplier.
-        amb = skyAmbientUp(skyTex, sampSky) * 0.35 + wamb * 0.68;
+    float caustic = 1.0;
+    float pixBed = 0.5 * (length(ddx(p)) + length(ddy(p)));
+    if (camUnder && wDepth > 0.005) {
+        float3 beam = waterSunDir(L);
+        caustic = causticGain(p, t, wDepth, pixBed);
+        depthT = exp(-WATER_SIGMA * (wDepth / beam.y));
+        sunRad *= depthT * (caustic * saturate(L.y) / beam.y);
+        amb = skyAmb * exp(-WATER_KD * wDepth) * 0.92;
+        L = beam;
     }
 
     if (dbg > 21.5 && dbg < 22.5) return float4(ao, cavityAO, porosity, 1.0);                 // 22 rock AO/cavity
@@ -336,7 +338,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     }
 
     float ndl = saturate(dot(N, L));
-    float sh = shadowFactor(wp + N * 0.025, ndl, shadowTex) * cloudShadowTrans(wp, L);
+    float sh = shadowFactor(wp + N * 0.025, ndl, shadowTex) * cloudShadowTrans(wp, u.sunDir.xyz);
     // Evaporating spray leaves a pale, rough halite bloom. Wetness carries
     // the shore's drying history. Rewetting redissolves the equilibrium solid.
     float sunFlux = saturate(dot(sunRadFull, float3(0.2126, 0.7152, 0.0722)) / 6.0);
@@ -359,8 +361,8 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     rough = clamp(rough * (0.90 + 0.22 * (1.0 - aaMicro)) - 0.15 * saturate(cement), 0.10, 0.95);
     rough = lerp(rough, 0.90, crust);
     float spec = ggxSpec(N, L, V, rough);
-    col += sunRad * spec * ndl * sh * (0.25 + 0.55 * wet + 0.10 * fresh);
-    if (wet > 0.02) {
+    col += sunRad * spec * ndl * sh * (camUnder ? 0.008 : (0.25 + 0.55 * wet + 0.10 * fresh));
+    if (!camUnder && wet > 0.02) {
         float cosT = saturate(dot(N, V));
         float F = FresnelSchlick(cosT, 0.025);
         float3 skyRefl = sampleSky(skyTex, sampSky, reflect(-V, N));

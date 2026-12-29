@@ -1,5 +1,5 @@
 // Sky background: fullscreen sample of the baked HDR skylight LUT, true 3D volumetric cloud
-// layer (tileable 64^3 shape/detail volume, Beer-Powder lighting, self-shadow light march,
+// layer (tileable 64^3 shape/detail volume, Beer-Powder lighting, three scattering orders,
 // height-based flat base / domed tops, erosion, cirrus, horizon fade), physical sun disc with
 // limb darkening and layered aureole. The same cloud layer is marched in the planar reflection
 // pass (mirrored ray) so reflections contain coherent clouds.
@@ -125,7 +125,12 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 sunRad, float3 skyZen
     float phaseG = clamp(u.p16.y, 0.0, 0.95);
     float cosS = dot(dir, sd);
     float ph = 0.62 * (0.32 + 0.80 * phaseHG(cosS, phaseG)) + 0.38 * (0.30 + 0.70 * phaseHG(cosS, 0.25));
-    ph *= 1.35; // bounded forward phase; avoids fireball silver lining blowout
+    ph *= 1.35;
+    // Legendre moments of an HG lobe are g^l. A second and third angular
+    // convolution broaden it to HG(g^2) and HG(g^3). Evaluate once per ray.
+    float g2 = phaseG*phaseG;
+    float ph2 = 0.62*phaseHG(cosS,g2) + 0.38*phaseHG(cosS,0.25*0.25);
+    float ph3 = 0.62*phaseHG(cosS,g2*phaseG) + 0.38*phaseHG(cosS,0.25*0.25*0.25);
 
     float3 skyAmb = skyZen + sunRad * float3(0.030, 0.050, 0.090) * 0.30;
     float3 sunCol = sunRad * 0.86;
@@ -155,12 +160,16 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 sunRad, float3 skyZen
                 lightTau += ld * lstep * sigma * 0.95;
             }
             float transL = exp(-lightTau);
-            // Beer-Powder: hollowness darkening on thin sunlit edges + multiple-scatter lift.
+            // Beer-Powder direct lighting plus two diffuse orders. Approximate
+            // their shorter escape paths by halving optical depth each order.
+            // Adjacent transmittance differences partition the scattered
+            // weight, so clear rays get no extra indirect solar radiance.
             float powder = 1.0 - exp(-dens * 3.2);
-            float3 sunScatter = sunCol * transL * (0.48 + 0.52 * powder) * ph;
-            float ms = 0.06 + 0.12 * exp(-lightTau * 0.35);
-            float3 ambScatter = skyAmb * (0.48 + 0.52 * hNorm) * 1.20 + sunCol * ms * float3(0.52, 0.68, 0.95);
-            float3 sampleCol = sunScatter + ambScatter;
+            float t2 = sqrt(transL), t3 = sqrt(t2);
+            float direct = transL * (0.48 + 0.52 * powder) * ph;
+            float indirect = (t2-transL)*ph2 + (t3-t2)*ph3;
+            float3 ambScatter = skyAmb * (0.48 + 0.52 * hNorm) * 1.20;
+            float3 sampleCol = sunCol*(direct + indirect) + ambScatter;
             float a = 1.0 - exp(-dens * sigma * stepLen * 1.25);
             accum += T * a * sampleCol;
             T *= (1.0 - a);

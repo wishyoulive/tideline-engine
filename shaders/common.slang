@@ -633,13 +633,30 @@ float waterSurfaceElevation(float2 xz, float t, float sea, float swell,
 // readability gain so the water column stays legible without inflating the surface scatter).
 // dir = propagation/view direction through the water column (up = +Y). skyAmb is average sky
 // radiance (E_sky / pi).
-static const float UW_READ_GAIN = 12.0;
+// Snell's law for the downwelling solar beam at a locally flat interface.
+// Returns the direction *towards* the apparent sun in the water.
+float3 waterSunDir(float3 L) {
+    float2 horizontal = L.xz / 1.333;
+    return float3(horizontal.x, sqrt(saturate(1.0 - dot(horizontal,horizontal))), horizontal.y);
+}
+
+static const float UW_READ_GAIN = 8.0;
 float3 waterBodyRadiance(float3 dir, float3 sunRad, float3 skyAmb) {
-    float3 E_sky = max(skyAmb, float3(0.0, 0.0, 0.0)) * PI;
-    float3 Ed = sunRad * max(u.sunDir.y, 0.0) + E_sky * 0.92;
+    float3 E_sky = max(skyAmb, float3(0.0)) * PI;
     float up = saturate(dir.y * 0.5 + 0.5);
-    float3 L = Ed * WATER_RRS * (0.45 + 1.15 * up * up);
-    return max(L * UW_READ_GAIN, float3(0.0, 0.0, 0.0));
+    // Reserve a share of the solar scatter for the forward lobe. Normalized
+    // Henyey-Greenstein relative to isotropic, g matches waterMediumOptics().
+    float3 beam = waterSunDir(u.sunDir.xyz);
+    const float g = 0.75;
+    float d = max(1.0 + g*g - 2.0*g * dot(dir, beam), (1.0-g)*(1.0-g));
+    float phase = (1.0-g*g) * rsqrt(d) / d;
+    float cloud = saturate(u.p18.z) * smoothstep(0.32, 0.95, u.p3.w);
+    float3 Ed = sunRad * saturate(u.sunDir.y) * exp(-cloud * (1.8 + 1.3 * saturate(u.sunDir.y)));
+    float3 L = (Ed * lerp(1.0,phase,0.10) + E_sky * 0.92) * WATER_RRS;
+    // Depth of the eye controls ambient illumination of the whole volume.
+    // Every background and surface must approach this same directional limit.
+    float eyeDepth = max(0.0, u.p1.z - u.camPosTime.y);
+    return L * (UW_READ_GAIN * (0.45 + 1.15 * up * up)) * exp(-WATER_KD * eyeDepth);
 }
 float3 skyAmbientUp(Texture2D<float4> skyTex, SamplerState smp) {
     return skyIrradiance(skyTex, smp, u.sunDir.xyz) / PI;
@@ -663,13 +680,26 @@ float3 applyUnderwaterFog(float3 col, float3 cam, float3 wp, float3 sunRad, floa
     return col * tr + waterBodyRadiance(dir, sunRad, skyAmb) * (1.0 - tr);
 }
 
-// UV-ish lookup of the water column: caustic network projected from the wavy surface.
-float3 uwCausticLight(float2 p, float t) {
-    float c1 = worley2(p * float2(0.85, 1.05) + float2(0.12 * t, -0.08 * t), 731u);
-    float c2 = worley2(p * float2(1.45, 1.80) + float2(-0.09 * t, 0.14 * t), 732u);
-    float c3 = worley2(p * float2(2.60, 2.35) + float2(0.06 * t, 0.11 * t), 733u);
-    float c = pow(saturate(1.0 - (c1 * 0.55 + c2 * 0.45 + c3 * 0.20) * 0.80), 3.0) * 2.6;
-    return float3(0.62, 0.95, 0.88) * (0.55 + 0.95 * c);
+// Approximate focusing by a refracting surface. Two crossed short waves
+// modulate the ray bundle's area through the principal curvatures. A finite
+// source width, limited gain near folds and footprint filtering keep it stable.
+// Project along the in-water sun vector, so the pattern slides with depth.
+float causticGain(float2 p, float t, float depth, float footprint) {
+    float3 beam = waterSunDir(u.sunDir.xyz);
+    float path = depth / beam.y;
+    float2 q = p + path * beam.xz;
+    float2 wind = u.p12.xy;
+    float2 uv = float2(dot(q,wind), dot(q,float2(-wind.y,wind.x)));
+    float2 k = float2(6.6, 9.2);
+    float2 phase = float2(uv.x + 0.27*uv.y, uv.y - 0.27*uv.x)*k - t*sqrt(gravAccel()*k);
+    phase += 1.7 * sin(uv.yx * float2(2.6, 3.9) + t * float2(5.05, -6.19));
+    float activity = saturate(sqrt(max(u.p1.w, 0.0) * 0.125) * u.p2.y * 1.8);
+    float2 focus = min(path * float2(0.31, 0.40), float2(1.45)) * sin(phase) * activity;
+    float area = abs((1.0 - focus.x) * (1.0 - focus.y));
+    float softness = 0.12 + 0.055 * path;
+    float gain = rsqrt(area*area + softness*softness);
+    float visibility = noiseAA(footprint, 3.0) * (1.0 - smoothstep(6.0, 14.0, path));
+    return lerp(1.0, clamp(gain, 0.28, 3.2), visibility * activity * 0.72);
 }
 
 #include "foam.slang"

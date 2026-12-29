@@ -1,0 +1,82 @@
+#pragma once
+#include "physics/engine/rigid_dem.h"
+#include <span>
+#include <vector>
+
+namespace tl::phys {
+
+// World coordinates in metres, Y up. A dry cell has depth == 0 regardless of tide.
+struct Surface {
+    double bed = 0, depth = 0, wetness = 0;
+    rd::Vec3 current{};
+    rd::Vec3 normal{0,1,0};
+    int material = 0;
+    bool hard = false;
+    double elevation() const { return bed + depth; }
+};
+struct Obstacle {
+    rd::Vec3 normal{};  // points from the closest feature towards the sphere
+    double penetration = 0;
+    int material = 0;
+};
+struct SceneQuery {
+    void* user = nullptr;
+    Surface (*surface)(void*, double x, double z) = nullptr;
+    bool (*overlap)(void*, rd::Vec3 center, double radius, Obstacle&) = nullptr;
+    double (*groundAt)(void*, double x, double z) = nullptr;
+    void* groundUser = nullptr;
+    double seaLevel = 0;
+    double gravity = 9.81;
+    // Optional moving kinematic collider, defined at the end of the frame.
+    rd::Vec3 walkerFeet{}, walkerVelocity{};
+    double walkerHeight = 0;
+    Surface sample(double x, double z, double ground = 0) const;
+};
+
+struct RoundBody {
+    double pos[3]{}, vel[3]{}, quat[4]{0,0,0,1}, angVel[3]{};
+    double massKg = 0.05, radius = 0.08, dragArea = 0.01;
+    double ageS = 0, groundY = 0;
+    bool resting = false, held = false, stowed = false;
+    double stillTime = 0;
+    double entryImpulse = 0;
+    bool inWater = false;
+    rd::Vec3 waterReaction{}; // integrated impulse delivered to water this frame [N s]
+};
+struct Impact {
+    rd::Vec3 point{};
+    double speed = 0, effectiveMass = 0, radius = 0;
+    int material = 0;
+    bool water = false;
+    double energy() const { return 0.5 * effectiveMass * speed * speed; }
+};
+
+// Fixed-rate contact island for loose objects. The owner's body state is read
+// and written on every advance, including grip, teleport and mass changes.
+class SceneMotion {
+public:
+    static constexpr double interval = 1.0 / 120;
+    void advance(double elapsed, std::span<RoundBody*> objects, const SceneQuery& scene,
+                 rd::Vec3 wind);
+    Impact strongest;
+    uint64_t ticks = 0, dropped = 0;
+private:
+    double remainder = 0;
+    rd::RigidWorld world;
+    std::vector<rd::ContactManifold> contacts;
+    std::vector<Surface> surfaces;
+    void substep(std::span<RoundBody*> objects, const SceneQuery& scene, rd::Vec3 wind);
+    void record(Impact event);
+};
+
+struct Walker {
+    rd::Vec3 feet{}, velocity{};
+    bool initialized = false, grounded = false, swimming = false, onRock = false;
+    double landingSpeed = 0;
+    void advance(double dt, const SceneQuery& scene, rd::Vec3 desired, bool jump, double height);
+private:
+    double remainder = 0, jumpBuffer = 0;
+    void tick(double dt, const SceneQuery& scene, rd::Vec3 desired, double height);
+};
+
+} // namespace tl::phys

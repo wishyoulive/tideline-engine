@@ -12,3 +12,6 @@ tools/audio/out/
 
 __pycache__/
 *.py[cod]
+
+*.sav
+tideline.pack

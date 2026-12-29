@@ -1,3 +1,5 @@
+#include "sim/checkpoint.h"
+#include "physics/engine/timestep.h"
 #include "render/renderer.h"
 #include <cstdlib>
 #include "core/params.h"
@@ -154,35 +156,56 @@ VkRenderPass makeLdrSwapRP(Gpu& g, VkFormat colorFmt){
 }
 } // namespace
 
+TargetPlan Renderer::targetPlan(int width, int height, int shadow) const {
+    auto& p = Params::I();
+    uint64_t user = uint64_t(std::clamp(p.get("render.textureMiB", 0), 0., 8192.) * textureMiB);
+    uint64_t budget = user ? std::min(user, autoBudget) : autoBudget;
+    if(!shadow) shadow = int(std::clamp(p.get("shadow.size", 2048), 512., 32768.));
+    // Even disabled passes have valid descriptors and a minimal clear target.
+    double reflection = p.get("refl.enabled", 1) > 0 ? std::clamp(p.get("refl.scale", 0.5), 0.25, 0.5) : 0;
+    double bloom = p.get("post.bloom", 0.65) > 0 ? std::clamp(p.get("post.bloomScale", 0.5), 0.25, 0.5) : 0;
+    auto plan = planTargets(width, height, std::min(adaptive.limit, p.get("render.scale", 1)),
+                            reflection, bloom, shadow, budget);
+    if(!hdr.image || W != width || H != height || VW != plan.vw || VH != plan.vh ||
+       RW != plan.rw || RH != plan.rh || BW != plan.bw || BH != plan.bh || requestedShadow != plan.shadow){
+        fprintf(stderr, "[vk] Texture estimate %llu MiB, budget %llu MiB (%s), scene %dx%d reflection %dx%d bloom %dx%d shadow %d%s\n",
+            (unsigned long long)(plan.total(width, height) >> 20), (unsigned long long)(budget >> 20),
+            gpu->hasMemoryBudget ? "VK_EXT_memory_budget" : "VMA estimate",
+            plan.vw, plan.vh, plan.rw, plan.rh, plan.bw, plan.bh, plan.shadow,
+            plan.total(width, height) > budget ? " (minimum targets exceed budget)" : "");
+    }
+    return plan;
+}
+
+bool Renderer::targetsReady() const {
+    return shadowImg.view && hdr.view && ldrImg.view && depthImg.view && reflImg.view &&
+           reflDepth.view && bloomA.view && bloomB.view && uiTex.view && uiStaging.mapped;
+}
+
 // ---------------------------------------------------------------- init / shutdown
 bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& shot, bool headlessMode){
     fprintf(stderr,"[dbg] renderer.init start\n"); fflush(stderr);
     gpu=&g; world=&w; W=width; H=height; shotPath=shot; headless=headlessMode;
-    auto& P = Params::I();
-    {
-        double sc = P.get("render.scale", 1.0);
-        if(sc < 0.25) sc = 0.25; if(sc > 1.0) sc = 1.0;
-        VW = std::max(32, (int)std::lround((double)W * sc));
-        VH = std::max(32, (int)std::lround((double)H * sc));
-    }
-    RW = std::max(2, VW/2); RH = std::max(2, VH/2);
-    BW = std::max(1, VW/2); BH = std::max(1, VH/2);
-    requestedShadow = (int)clampf((float)P.get("shadow.size", 2048.0), 512.0f, 32768.0f);
     const auto& limits = g.props.limits;
     if(width <= 0 || height <= 0 || width > (int)std::min(limits.maxFramebufferWidth, limits.maxImageDimension2D) ||
        height > (int)std::min(limits.maxFramebufferHeight, limits.maxImageDimension2D)){
         fprintf(stderr, "[vk] Unsupported output size %dx%d\n", width, height);
         return false;
     }
+    autoBudget = g.localTextureBudget();
+    adaptive = {};
+    const auto plan = targetPlan(W, H);
+    VW = plan.vw; VH = plan.vh; RW = plan.rw; RH = plan.rh; BW = plan.bw; BH = plan.bh;
+    requestedShadow = plan.shadow;
     particleCount = DUST_COUNT + SAND_COUNT + SPRAY_COUNT;
 
     fprintf(stderr,"[dbg] createImages...\n"); fflush(stderr);
     createImages(W, H);
-    if(!shadowImg.view || !hdr.view || !ldrImg.view || !depthImg.view || !reflImg.view || !reflDepth.view){
+    if(!targetsReady()){
         fprintf(stderr, "[vk] Render target allocation failed. Try a smaller resolution.\n");
         return false;
     }
-    if(!swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !matTex.image){
+    if(!swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !catchmentStaging.mapped || !matTex.image){
         fprintf(stderr,"[vk] FATAL: coast texture allocation failed\n"); return false;
     }
     for(int i=0;i<5;i++) if(!coastStage[i].handle){ fprintf(stderr,"[vk] FATAL: coast staging allocation failed (%d)\n", i); return false; }
@@ -210,6 +233,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(18, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(19, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         // w3 foam population bindings
         .add(25, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(26, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
@@ -269,12 +293,16 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
+        .add(7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
     tileLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
+        .add(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
 
     scenePipeLayout = g.createPipeLayout({sceneLayout});
     simPipeLayout = g.createPipeLayout({simLayout});
@@ -357,12 +385,12 @@ void Renderer::destroyWindowImages(){
     g.destroyBuffer(uiStaging);
 }
 
-void Renderer::destroySizeDependentImages(){
+void Renderer::destroySizeDependentImages(bool keepWindow){
     if(!gpu) return;
     auto& g = *gpu;
-    destroyWindowImages();
+    if(!keepWindow){ destroyWindowImages(); g.destroyImage(ldrImg); }
     auto di=[&](Img& i){ g.destroyImage(i); };
-    di(hdr); di(depthImg); di(reflImg); di(reflDepth); di(bloomA); di(bloomB); di(ldrImg);
+    di(hdr); di(depthImg); di(reflImg); di(reflDepth); di(bloomA); di(bloomB);
 }
 
 void Renderer::destroyImages(){
@@ -373,9 +401,12 @@ void Renderer::destroyImages(){
     di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex); di(cloudShapeTex);
     di(matTex);
     for(int k=0;k<2;k++){ di(swashTex[k]); di(bedTex[k]); di(shoreTex[k]); di(foamTex[k]); di(foamAuxTex[k]); }
+    di(catchmentTex);
+    g.destroyBuffer(catchmentStaging);
     for(int k=0;k<5;k++) g.destroyBuffer(coastStage[k]);
     g.destroyBuffer(footprintStaging);
     g.destroyBuffer(swReadBuf);
+    g.destroyBuffer(probeBuffer);
     for(int k=0;k<3;k++){ g.destroyBuffer(swTileReadBuf[k]); g.destroyBuffer(swTileShoreBuf[k]); }
     di(swashTilesImg);
     di(swashTilesShoreImg);
@@ -405,6 +436,7 @@ void Renderer::createWindowImages(){
     auto& g = *gpu;
     uiTex = g.createImage((uint32_t)W, (uint32_t)H, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     uiStaging = g.createBuffer((VkDeviceSize)W*(VkDeviceSize)H*4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    if(!uiTex.view || !uiStaging.mapped) return;
     g.immediateSubmit([&](VkCommandBuffer cmd){
         g.transition(cmd, uiTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
         VkClearColorValue clear{};
@@ -422,6 +454,7 @@ void Renderer::createSizeDependentImages(){
     reflDepth = g.createImage(RW, RH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     bloomA = g.createImage(BW, BH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
     bloomB = g.createImage(BW, BH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+    if(ldrImg.view) return; // only scene resolution changed
     ldrImg = g.createImage(W, H, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     createWindowImages();
 }
@@ -430,7 +463,7 @@ void Renderer::createSizeFramebuffers(){
     auto& g = *gpu;
     fbRefl = makeFB(g, reflRP, {reflImg.view, reflDepth.view}, RW, RH);
     fbMain = makeFB(g, mainRP, {hdr.view, depthImg.view}, VW, VH);
-    fbLdr = makeFB(g, ldrRP, {ldrImg.view}, W, H);
+    if(!fbLdr) fbLdr = makeFB(g, ldrRP, {ldrImg.view}, W, H);
 }
 
 // A D32 image uses at least four bytes per texel. Reserve space for the
@@ -483,31 +516,15 @@ void Renderer::createImages(int width, int height){
         foamTex[k]    = g.createImage(SWASH_NX, SWASH_NZ, VK_FORMAT_R32G32B32A32_SFLOAT, swashUsage);
         foamAuxTex[k] = g.createImage(SWASH_NX, SWASH_NZ, VK_FORMAT_R32G32B32A32_SFLOAT, swashUsage);
     }
+    using Grid = phys::Hydrology;
+    static_assert(SHORE_NX==Grid::nx*8 && SHORE_NZ==Grid::nz*8);
+    catchmentTex = g.createImage(Grid::nx,Grid::nz,VK_FORMAT_R32G32B32A32_SFLOAT,
+                                VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    catchmentStaging = g.createBuffer(Grid::count*sizeof(Grid::Snapshot),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                      VMA_MEMORY_USAGE_CPU_TO_GPU,true);
     matTex = g.createImage(SHORE_NX, SHORE_NZ, VK_FORMAT_R8G8B8A8_UNORM,
                            VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    {
-        WorldData wd{};
-        for(int i=0;i<32 && i<(int)world->materials.size();i++) wd.mat[i] = world->materials[(size_t)i];
-        for(int i=0;i<64 && i<(int)world->rocks.size();i++) wd.rock[i] = world->rocks[(size_t)i];
-        worldDataBuf = g.createBuffer(sizeof(WorldData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-        g.uploadToBuffer(worldDataBuf, &wd, sizeof(WorldData));
-        size_t matBytes = (size_t)SHORE_NX * SHORE_NZ * 4;
-        Buf matStg = g.createBuffer(matBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-        if(matStg.mapped){
-            if(world->matTex.size() >= matBytes) memcpy(matStg.mapped, world->matTex.data(), matBytes);
-            else memset(matStg.mapped, 0, matBytes);
-        }
-        g.immediateSubmit([&](VkCommandBuffer cmd){
-            g.transition(cmd, matTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
-            VkBufferImageCopy c{}; c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            c.imageExtent = {(uint32_t)SHORE_NX, (uint32_t)SHORE_NZ, 1};
-            vkCmdCopyBufferToImage(cmd, matStg.handle, matTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-            g.transition(cmd, matTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-            for(int k=0;k<2;k++)
-                g.transition(cmd, shoreTex[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, VK_ACCESS_SHADER_READ_BIT);
-        });
-        g.destroyBuffer(matStg);
-    }
+    uploadWorldData();
     swashElevTex = g.createImage(SWASH_NX, SWASH_NZ, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     // Tileable procedural cloud noise volume (512^2 RGBA8): R=low fbm, G=mid fbm, B=inverted
     // Worley billows, A=fine detail. Generated once on CPU; sampled per-pixel (texture taps, not
@@ -577,12 +594,14 @@ void Renderer::createImages(int width, int height){
     footprintImg = g.createImage(FOOTPRINT_RES, FOOTPRINT_RES, VK_FORMAT_R8G8B8A8_UNORM,
                                  VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     swReadBuf = g.createBuffer((VkDeviceSize)SWASH_NX * SWASH_NZ * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    swashTilesImg = g.createImage(32, 20, VK_FORMAT_R32G32B32A32_SFLOAT,
+    probeBuffer = g.createBuffer(sizeof(F4)*2*patchCells*maxPatches,VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                 VMA_MEMORY_USAGE_GPU_TO_CPU,true);
+    swashTilesImg = g.createImage(64, 20, VK_FORMAT_R32G32B32A32_SFLOAT,
                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     swashTilesShoreImg = g.createImage(32, 20, VK_FORMAT_R32G32B32A32_SFLOAT,
                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     for(int k=0;k<3;k++){
-        swTileReadBuf[k] = g.createBuffer((VkDeviceSize)32 * 20 * 16,
+        swTileReadBuf[k] = g.createBuffer((VkDeviceSize)64 * 20 * 16,
                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
         swTileShoreBuf[k] = g.createBuffer((VkDeviceSize)32 * 20 * 16,
                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
@@ -642,11 +661,110 @@ void Renderer::createRenderPasses(){
     createSizeFramebuffers();
 }
 
+void Renderer::uploadWorldData(){
+    auto& g = *gpu;
+    WorldData wd{};
+    for(int i=0;i<32 && i<(int)world->materials.size();i++) wd.mat[i] = world->materials[(size_t)i];
+    for(int i=0;i<64 && i<(int)world->rocks.size();i++) wd.rock[i] = world->rocks[(size_t)i];
+    if(!worldDataBuf.handle) worldDataBuf = g.createBuffer(sizeof(WorldData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+    g.uploadToBuffer(worldDataBuf, &wd, sizeof(WorldData));
+    size_t matBytes = (size_t)SHORE_NX * SHORE_NZ * 4;
+    Buf matStg = g.createBuffer(matBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    if(matStg.mapped){
+        if(world->matTex.size() >= matBytes) memcpy(matStg.mapped, world->matTex.data(), matBytes);
+        else memset(matStg.mapped, 0, matBytes);
+    }
+    vmaFlushAllocation(g.allocator,matStg.alloc,0,matBytes);
+    g.immediateSubmit([&](VkCommandBuffer cmd){
+        g.transition(cmd, matTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy c{}; c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.imageExtent = {(uint32_t)SHORE_NX, (uint32_t)SHORE_NZ, 1};
+        vkCmdCopyBufferToImage(cmd, matStg.handle, matTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        g.transition(cmd, matTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        for(int k=0;k<2;k++) if(shoreTex[k].layout==VK_IMAGE_LAYOUT_UNDEFINED)
+            g.transition(cmd, shoreTex[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, VK_ACCESS_SHADER_READ_BIT);
+    });
+    g.destroyBuffer(matStg);
+}
+
+bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
+    if(!gpu || !world || !world->isPlanet || std::abs(cam.pos.x)<=96.0f) return false;
+    const int shift = cam.pos.x>0 ? 1 : -1;
+    const int64_t destination=world->planetSector+shift;
+    const auto inPack=[](const auto& b){return b.held || b.stowed;};
+    if(session){
+        if(session->sectors.size()>=256 && !session->sectors.count(destination)) return false;
+        captureSession(*session,cam,session->time);
+    } else if(std::any_of(foliage.detached.begin(),foliage.detached.end(),inPack)) return false;
+    auto& g = *gpu;
+    if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS || !world->loadSector(destination)) return false;
+    if(session){
+        // A plant remains harvested in its home sector even when the player
+        // drops the item somewhere else. Transfer the actual body just once.
+        std::vector<phys::fol::DetachedPart> pack;
+        for(auto& b:session->items) if(inPack(b)){
+            if(!b.transported) session->removed.push_back({b.plant,b.leaf,b.shape});
+            b.transported=true;
+            b.pos[0]-=shift*World::sectorWidth;
+            pack.push_back(b);
+        }
+        std::erase_if(session->items,inPack);
+        session->swapRegion(session->sectors[session->sector]);
+        session->sector=world->planetSector;
+        auto it=session->sectors.find(world->planetSector);
+        if(it!=session->sectors.end()){
+            session->swapRegion(it->second);
+            session->sectors.erase(it);
+        }
+        session->items.insert(session->items.end(),pack.begin(),pack.end());
+    }
+    cam.pos.x -= shift*World::sectorWidth;
+    uploadWorldData();
+    // Terrain and ocean share their existing grid buffers. Only rock geometry
+    // and its collision BVH change with the resident procedural records.
+    g.destroyBuffer(rockVB);
+    g.destroyBuffer(rockIB);
+    generateMeshes(true);
+    foliageAccum = 0;
+    foliageRanges.clear();
+    foliagePlantRange.clear();
+    foliageIndexCount = 0;
+    // Habitat selection must never see water or footprints from another sector.
+    coast.reset();
+    probes.clear();
+    pendingProbes.clear();
+    footprintStamps=0;
+    initFoliage();
+    if(session && !session->work.elevation.empty()) restoreTerrain(*session);
+    else uploadHeightmap();
+    g.destroyBuffer(particlesBuf);
+    initParticles();
+    std::fill(footprintCpu.begin(),footprintCpu.end(),0);
+    footprintDirty = {0,0,FOOTPRINT_RES-1,FOOTPRINT_RES-1};
+    footprintStamps = 0;
+    g.immediateSubmit([&](VkCommandBuffer cmd){cmdUploadFootprints(cmd);});
+    reactions.clear();
+    swAudio = {};
+    initSwash("beach",Params::I().getf("ocean.tide",0));
+    if(session) restoreSession(*session);
+    writeDescriptors();
+    shadowDirty = true;
+    return true;
+}
+
+void Renderer::restoreTerrain(const Checkpoint& session){
+    // Generate base plants before applying slope edits. Otherwise rejection
+    // sampling can shift plant indices and attach harvest records to new trees.
+    if(session.work.elevation.empty()) return;
+    for(auto [index,h]:session.work.elevation) world->heights.at(index)=h;
+    uploadHeightmap();
+}
+
 void Renderer::uploadHeightmap(){
     auto& g = *gpu;
     size_t bytes = (size_t)World::HM * World::HM * sizeof(float);
     Buf stg = g.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    memcpy(stg.mapped, world->heights.data(), bytes);
+    g.writeBuffer(stg,world->heights.data(),bytes);
     g.immediateSubmit([&](VkCommandBuffer cmd){
         g.transition(cmd, heightTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
         VkBufferImageCopy c{}; c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}; c.imageExtent={(uint32_t)World::HM,(uint32_t)World::HM,1};
@@ -753,7 +871,7 @@ void Renderer::uploadCloudVolumes(){
 }
 
 // ---------------------------------------------------------------- procedural geometry
-void Renderer::generateMeshes(){
+void Renderer::generateMeshes(bool rocksOnly){
     auto& g = *gpu;
     auto uploadMesh = [&](Buf& vb, Buf& ib, const std::vector<float>& vdata, const std::vector<uint32_t>& idata){
         size_t vbBytes = vdata.size()*sizeof(float), ibBytes = idata.size()*sizeof(uint32_t);
@@ -815,7 +933,7 @@ void Renderer::generateMeshes(){
     };
     // ---- terrain grid (x in [-300,300], z in [-140,300]), refined to 0.5x0.55 m across the
     // whole swash/shoreline band so the piecewise-linear shoreline is no longer 1.36 m faceted.
-    {
+    if(!rocksOnly){
         std::vector<float> xs = buildAxis(-300.0f, 300.0f, -136.0f, 136.0f, 0.50f, 1.16f, 8.0f);
         std::vector<float> zs = buildAxis(-140.0f, 300.0f, -28.0f, 48.0f, 0.55f, 1.17f, 8.0f);
         int NX = (int)xs.size(), NZ = (int)zs.size();
@@ -825,11 +943,11 @@ void Renderer::generateMeshes(){
         terrainIndexCount=(uint32_t)idx.size();
         uploadMesh(terrainVB, terrainIB, v, idx);
     }
-    // ---- ocean nonuniform grid: 0.8x0.55 m cells across the full swash rect shoreline
-    // (x +-140, z -72..20), geometric growth to 1500 m then coarse horizon rings to 20 km.
-    {
+    // ---- ocean nonuniform grid: 1x0.70 m cells across the swash shoreline
+    // (x +-140, z -72..20), coarsening to 20 km offshore and 300 m inland for storm tides.
+    if(!rocksOnly){
         std::vector<float> xs = buildAxis(-20000.0f, 20000.0f, -140.0f, 140.0f, 1.00f, 1.07f, 1500.0f);
-        std::vector<float> zs = buildAxis(-20000.0f, 20.0f, -72.0f, 20.0f, 0.70f, 1.075f, 1500.0f);
+        std::vector<float> zs = buildAxis(-20000.0f, 300.0f, -72.0f, 20.0f, 0.70f, 1.075f, 1500.0f);
         int NX=(int)xs.size(), NZ=(int)zs.size();
         std::vector<float> v; v.reserve(NX*NZ*2);
         for(int j=0;j<NZ;j++) for(int i=0;i<NX;i++){ v.push_back(xs[i]); v.push_back(zs[j]); }
@@ -842,7 +960,7 @@ void Renderer::generateMeshes(){
     {
         std::vector<float> v; std::vector<uint32_t> idx;
         generateRockMeshData(*world, v, idx);
-        if(!headless) rockAudioMesh.build(v, idx, world->rocks, world->materials);
+        rockAudioMesh.build(v, idx, world->rocks, world->materials);
         // Consecutive rock triangles share a local bounding box. Small groups
         // also cover partial visibility of large outcrops.
         rockBatches.clear();
@@ -894,6 +1012,18 @@ void Renderer::initFoliage(){
     int nPalm  = (int)std::lround(12.0 * density);
     int nPine  = (int)std::lround(16.0 * density);
     uint64_t rng = 0x9E3779B97F4A7C15ull ^ world->variation();
+    if(world->isPlanet){
+        const auto& c = world->site;
+        foliageWeather.airTempC = c.annualTempC;
+        foliageWeather.soilMoisture = std::clamp(c.annualRainM/(c.annualRainM+0.6),0.06,0.98);
+        double growth = std::clamp(c.annualRainM+0.12,0.10,1.4) *
+                        std::clamp((c.annualTempC+10.0)/19.0,0.0,1.0);
+        nGrass = int(std::lround(nGrass*growth));
+        nShrub = int(std::lround(nShrub*growth));
+        nPalm = int(std::lround(nPalm*growth*std::clamp((c.annualTempC-15)/8,0.0,1.0)));
+        nPine = int(std::lround(nPine*growth*std::clamp((25-c.annualTempC)/10,0.0,1.0)));
+        rng ^= uint64_t(world->planetSector)*0xD37A11E5EED12345ull;
+    }
     auto rnd = [&]() -> double {
         rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
         return (double)((rng * 2685821657736338717ull) >> 32 & 0xFFFFFFu) / 16777216.0;
@@ -1010,6 +1140,7 @@ void Renderer::initFoliage(){
     tryPlace(phys::fol::Species::CoconutPalm, nPalm, 3.2f, 27.0f, 0.22f, 4.2f, 0.28f, 4.8f, 3701u);
     tryPlace(phys::fol::Species::CoastalPine, nPine, 8.0f, 95.0f, 0.8f, 24.0f, 0.78f, 3.6f, 5101u);
     foliage.initialize(placements, foliageWeather);
+    if(P.get("ecology.enabled",1.0)>0.5) foliage.seedWildlife(world->seed,sceneQuery());
     foliageReady = true;
     foliageMeshVersion = 0;
     // allocate dynamic node/plant SSBOs (CPU_TO_GPU mapped)
@@ -1049,6 +1180,7 @@ void Renderer::rebuildFoliageMesh(){
     // Group whole plants once by root position, avoiding a map lookup per triangle.
     struct RangeBuild {
         std::vector<uint32_t> tris, coarse, plantIds;
+        std::vector<float> tubes[2];
         float minx = 1e9f, maxx = -1e9f, minz = 1e9f, maxz = -1e9f;
     };
     std::map<std::pair<int,int>, RangeBuild> buckets;
@@ -1085,24 +1217,9 @@ void Renderer::rebuildFoliageMesh(){
             uint32_t gn = nodeBase + (uint32_t)ni;
             if(n.kind == phys::fol::NodeKind::Root) continue;
             if(n.kind == phys::fol::NodeKind::Stem || n.kind == phys::fol::NodeKind::Branch){
-                int segs = (n.kind == phys::fol::NodeKind::Stem) ? 7 : 5;
-                double r0 = n.radiusBase, r1 = n.radiusTip;
-                double len = n.length;
-                uint32_t ringBase[2];
-                for(int r = 0; r < 2; ++r){
-                    double t = (double)r;
-                    double rad = r0 + (r1 - r0) * t;
-                    ringBase[r] = (uint32_t)(v.size() / 12);
-                    for(int sidx = 0; sidx <= segs; ++sidx){
-                        double ang = PI2 * (double)sidx / (double)segs;
-                        double cx = std::cos(ang), sz = std::sin(ang);
-                        addVert(cx * rad, t * len, sz * rad, cx, 0.0, sz, (float)sidx / (float)segs, (float)(t * len * 1.1),
-                                (int)gn, (int)pi, 0.0f, (float)(0.62 + 0.38 * t));
-                    }
-                }
-                for(int sidx = 0; sidx < segs; ++sidx){
-                    addQuadIdx(ringBase[0] + sidx, ringBase[0] + sidx + 1, ringBase[1] + sidx, ringBase[1] + sidx + 1);
-                }
+                auto& stream = cell.tubes[n.kind == phys::fol::NodeKind::Stem ? 0 : 1];
+                stream.insert(stream.end(), {float(n.radiusBase), float(n.radiusTip), float(n.length),
+                                             float(gn), float(pi)});
             } else if(n.kind == phys::fol::NodeKind::Leaf && n.leafIndex < p.leaves.size()){
                 const auto& lf = p.leaves[(size_t)n.leafIndex];
                 double L = lf.length, W = lf.width;
@@ -1417,8 +1534,43 @@ void Renderer::rebuildFoliageMesh(){
         dr.coarseCount = (uint32_t)cell.coarse.size();
         idx.insert(idx.end(), cell.coarse.begin(), cell.coarse.end());
     }
-    foliageVertexCount = (uint32_t)(v.size() / 12);
-    if(foliageVertexCount == 0){ foliageMeshVersion = foliage.structureVersion; return; }
+    // The same two ring meshes cover every tree, fallen limb and constructed
+    // part. A 20-byte instance record points to the original animated node.
+    for(int kind = 0; kind < 2; ++kind){
+        int sides = kind == 0 ? 7 : 5;
+        uint32_t base = uint32_t(v.size() / 12);
+        for(int ring = 0; ring < 2; ++ring){
+            for(int side = 0; side <= sides; ++side){
+                double angle = PI2 * side / sides;
+                double x = std::cos(angle), z = std::sin(angle);
+                addVert(x, ring, z, x, 0, z, float(side)/sides, ring * 1.1f,
+                        0, 0, -1.0f, 0.62f + 0.38f * ring);
+            }
+        }
+        tubeIndexFirst[kind] = uint32_t(idx.size());
+        for(int side = 0; side < sides; ++side){
+            uint32_t a = base + side, b = a + sides + 1;
+            addQuadIdx(a, a+1, b, b+1);
+        }
+        tubeIndexCount[kind] = uint32_t(idx.size()) - tubeIndexFirst[kind];
+    }
+    foliageVertexCount = uint32_t(v.size() / 12);
+    foliageInstanceOffset = v.size() * sizeof(float);
+    v.insert(v.end(), 5, 0.0f); // instance zero for ordinary leaf geometry
+    uint32_t nextInstance = 1;
+    for(int kind = 0; kind < 2; ++kind){
+        range = 0;
+        for(const auto& [key, cell] : buckets){
+            auto& dr = foliageRanges[range++];
+            const auto& stream = cell.tubes[kind];
+            dr.tubeFirst[kind] = nextInstance;
+            dr.tubeCount[kind] = uint32_t(stream.size() / 5);
+            nextInstance += dr.tubeCount[kind];
+            foliageIndexCount += dr.tubeCount[kind] * tubeIndexCount[kind];
+            v.insert(v.end(), stream.begin(), stream.end());
+        }
+    }
+    fprintf(stderr, "[foliage] %u stem and branch instances, %u bytes each\n", nextInstance - 1, 20u);
     size_t vbBytes = v.size() * sizeof(float), ibBytes = idx.size() * sizeof(uint32_t);
     foliageVB = g.createBuffer(vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
     foliageIB = g.createBuffer(ibBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
@@ -1451,10 +1603,9 @@ void Renderer::uploadFoliageBuffers(){
 int Renderer::harvestNear(float x, float z, float vx, float vz){
     if(!gpu || !world || !foliageReady) return -1;
     int shape = foliage.harvestNearest((double)x, (double)z, (double)vx, (double)vz);
-    if(shape >= 0){
-        uploadFoliageBuffers();
-        shadowDirty = true;
-    }
+    // Only the CPU snapshot is safe to update from input handling. The
+    // previous draw can still be reading the mapped foliage buffers.
+    if(shape >= 0) shadowDirty = true;
     return shape;
 }
 
@@ -1463,13 +1614,11 @@ static Precipitation scenePrecipitation(const phys::fol::FoliageWeather& weather
 }
 
 void Renderer::stepFoliage(double time, float dt){
+    reactions.clear();
+    foliage.motion.strongest = {};
     if(!gpu || !world || !foliageReady) return;
     auto& P = Params::I();
-    // terrain height callback for detached harvested organs (ground collision/resting)
-    foliageWeather.groundAt = +[](void* user, double x, double z) -> double {
-        return (double)((World*)user)->heightAt((float)x, (float)z);
-    };
-    foliageWeather.groundUser = world;
+    static_cast<phys::SceneQuery&>(foliageWeather) = sceneQuery();
     if(P.get("foliage.enabled", 1.0) <= 0.5) return;
     // Live parameters always reflected; external weather supplies temperature/humidity/rain/soil.
     foliageWeather.windSpeed = P.getf("wind.speed", 4.5f) * P.getf("foliage.windResponse", 1.0f);
@@ -1487,16 +1636,9 @@ void Renderer::stepFoliage(double time, float dt){
     }
     foliageWeather.time = time;
     double growth = std::max(0.0, (double)P.getf("foliage.growth", 1.0f));
-    // Full cellular physiology + wind spring step at ~20 Hz (fixed dt accumulation); per-pixel
-    // shader flutter and continuous weather interpolation keep motion smooth at 60 fps while
-    // cutting CPU cost ~3-4x.
-    foliageAccum += (double)std::max(0.0f, dt);
-    bool doStep = foliageFirstStep || foliageAccum >= 0.05;
-    if(doStep){
-        double fdt = foliageFirstStep ? std::max(0.05, foliageAccum) : std::min(foliageAccum, 0.20);
-        if(fdt > 0.25) fdt = 0.25;
-        foliageAccum = 0.0;
-        foliageFirstStep = false;
+    // Cellular growth and rigid contacts run on independent fixed clocks.
+    const int plantsDue = phys::consumeTicks(foliageAccum,dt,0.05,5);
+    if(plantsDue){
         const std::vector<phys::fol::FoliageLocalEnv>* localsPtr = nullptr;
         if(swTileShoreValid && swTileShoreData.size() == 32u * 20u * 4u && !foliage.plants.empty()){
             foliageLocals.assign(foliage.plants.size(), phys::fol::FoliageLocalEnv{});
@@ -1518,22 +1660,52 @@ void Renderer::stepFoliage(double time, float dt){
             }
             localsPtr = &foliageLocals;
         }
+        // The plant model sees the same retained water and dissolved pore
+        // salts after a storm, including when no GPU tile readback is available.
+        if(catchment.activeWeather() && !foliage.plants.empty()){
+            using Grid = phys::Hydrology;
+            if(!localsPtr) foliageLocals.assign(foliage.plants.size(),phys::fol::FoliageLocalEnv{});
+            for(size_t i=0;i<foliage.plants.size();++i){
+                const auto& pl=foliage.plants[i];
+                int x=int(std::floor((pl.x-SHORE_X0)/Grid::dx));
+                int z=int(std::floor((pl.z-SHORE_Z0)/Grid::dx));
+                if(x<0 || z<0 || x>=Grid::nx || z>=Grid::nz) continue;
+                const auto& c=catchment.cells[z*Grid::nx+x];
+                if(c.soil<=0) continue;
+                auto& local=foliageLocals[i];
+                double base=local.soilMoisture<0 ? foliageWeather.soilMoisture : local.soilMoisture;
+                local.soilMoisture=std::min(1.0,base+(1-base)*c.soil/Grid::soilCapacity);
+                local.saltMul=std::min(2.2,local.saltMul+c.brine/(35*Grid::soilCapacity));
+            }
+            localsPtr=&foliageLocals;
+        }
         auto localWeather = foliageWeather;
         const auto precip = scenePrecipitation(foliageWeather);
         localWeather.rainRate = precip.liquid() * Precipitation::maxFlux;
         localWeather.airTempC = precip.airTempC;
-        foliage.step(fdt, localWeather, growth, localsPtr);
-        if(foliage.structureVersion != foliageMeshVersion){
-            rebuildFoliageMesh();
-            shadowDirty = true;
+        for(int tick=0;tick<plantsDue;++tick){
+            localWeather.time = time - foliageAccum - (plantsDue-tick-1)*0.05;
+            foliage.stepPlants(0.05,localWeather,growth,localsPtr);
         }
+        foliage.updateSnapshot();
+    }
+    // Construction and planting can change node indices between growth ticks.
+    if(foliage.structureVersion != foliageMeshVersion){
+        rebuildFoliageMesh();
+        shadowDirty = true;
+    }
+    foliage.stepDetached(dt,foliageWeather);
+    for (const auto& part : foliage.detached) {
+        const auto& j = part.waterReaction;
+        if (j.x*j.x+j.z*j.z>1e-14 || part.entryImpulse>0)
+            reactions.push_back({part.pos[0],part.pos[2],j.x,j.z,part.entryImpulse});
     }
     if(!foliage.detached.empty()){
-        if(!doStep) foliage.updateDetachedTransforms();
+        foliage.updateDetachedTransforms();
         // A carried or dropped organ can travel beyond its parent cell's bounds.
         for(auto& range : foliageRanges) range.radius = range.plantRadius;
         for(const auto& part : foliage.detached){
-            if(part.plant >= foliagePlantRange.size()) continue;
+            if(part.stowed || part.plant >= foliagePlantRange.size()) continue;
             auto& range = foliageRanges[foliagePlantRange[part.plant]];
             float distance = std::hypot(float(part.pos[0])-range.cx, float(part.pos[2])-range.cz);
             range.radius = std::max(range.radius, distance + 1.0f);
@@ -1614,6 +1786,7 @@ void Renderer::writeDescriptors(){
         writeSsbo(g, ds, 16, worldDataBuf, sizeof(WorldData));
         writeImg(g, ds, 17, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 18, sampNoise);
+        writeImg(g, ds, 19, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 30, sampShadow);
         writeImg(g, ds, 25, foamTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 26, foamAuxTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1696,6 +1869,7 @@ void Renderer::writeShoreDescriptors(){
         writeImg(g, ds, 5, footprintImg.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 6, shoreTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 7, shoreTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+        writeImg(g, ds, 8, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 }
 
@@ -1774,16 +1948,19 @@ void Renderer::createPipelines(){
     pipeOcean = g.makeGraphics(mainRP, scenePipeLayout, sOceanVS, "ocean_vs_main", sOceanFS, "ocean_fs_main", b2, a2,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
     pipeParticles = g.makeGraphics(mainRP, scenePipeLayout, sPartVS, "particles_vs_main", sPartFS, "particles_fs_main", b0, a0,
-                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, true, false, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
+                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 1, true, false, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
     pipePost = g.makeGraphics(ldrRP, postPipeLayout, sPostVS, "post_vs_main", sPostFS, "post_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
     {
-        std::vector<VkVertexInputBindingDescription> bFol = {{0, 48, VK_VERTEX_INPUT_RATE_VERTEX}};
+        std::vector<VkVertexInputBindingDescription> bFol = {
+            {0, 48, VK_VERTEX_INPUT_RATE_VERTEX}, {1, 20, VK_VERTEX_INPUT_RATE_INSTANCE}};
         std::vector<VkVertexInputAttributeDescription> aFol = {
             {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
             {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
             {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},
-            {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32}};
+            {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32},
+            {4, 1, VK_FORMAT_R32G32B32_SFLOAT, 0},
+            {5, 1, VK_FORMAT_R32G32_SFLOAT, 12}};
         pipeFoliage = g.makeGraphics(mainRP, scenePipeLayout, sFolVS, "foliage_vs_main", sFolFS, "foliage_fs_main", bFol, aFol,
                                      VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
         pipeFoliageDepth = g.makeGraphics(shadowRP, scenePipeLayout, sFolVS, "foliage_vs_main", sFolDepthFS, "foliage_depth_fs_main", bFol, aFol,
@@ -2431,15 +2608,47 @@ void Renderer::cmdPostSwap(VkCommandBuffer cmd, uint32_t imageIndex){
     vkCmdEndRenderPass(cmd);
 }
 
-// GPU 32x20 tile reduction readback: 10 KB copy at ~20 Hz (triple-buffered) drives the
-// acoustic summary without stalling on the 2.6 MB full swash state.
+SurfWater Renderer::surfWaterAt(float x, float z) const {
+    constexpr int nx = SHORE_NX/32, nz = SHORE_NZ/32;
+    constexpr float tileSide = 32*SHORE_CELL;
+    float u = (x-SHORE_X0)/tileSide, v = (z-SHORE_Z0)/tileSide;
+    if (!(u>=0 && v>=0 && u<nx && v<nz)) return {};
+    SurfWaterSum sum;
+    if (coastBackend==0 && coast && coast->sim.grid) {
+        // The CPU fallback has no readback. Sample the same 8 m footprint
+        // around the caller on demand at the propagation refresh cadence.
+        const auto& sim = coast->sim;
+        const auto& grid = *sim.grid;
+        const int cx = int((x-sim.x0)/sim.cell), cz = int((z-sim.z0)/sim.cell);
+        const int r = int(std::round(0.5*tileSide/sim.cell));
+        for (int j=std::max(0,cz-r);j<std::min(sim.ny,cz+r);++j)
+        for (int i=std::max(0,cx-r);i<std::min(sim.nx,cx+r);++i) {
+            const size_t k = size_t(j)*sim.nx+i;
+            ++sum.cells;
+            if (grid.h[k]<=0.01) continue;
+            ++sum.wet;
+            sum.surface += grid.Ns[k]; sum.submerged += grid.Nb[k];
+            sum.gas += grid.Gb[k]; sum.tke += sim.tke[k]; sum.depth += grid.h[k];
+        }
+    } else if (coastBackend==1 && swTileWater.size()==nx*nz) {
+        u = std::max(0.0f,u-0.5f); v = std::max(0.0f,v-0.5f);
+        int i = int(u), j = int(v);
+        for (int a=0;a<=1;++a) for (int b=0;b<=1;++b) {
+            const auto& tile = swTileWater[std::min(j+b,nz-1)*nx+std::min(i+a,nx-1)];
+            sum.add(tile,(a ? u-i : 1-(u-i))*(b ? v-j : 1-(v-j)));
+        }
+    }
+    return sum.mean();
+}
+
+// Three 10 KiB planes at 20 Hz, consumed after the existing frame fence.
 void Renderer::recordCoastTiles(VkCommandBuffer cmd, double time, float dt) {
     (void)time;
     if(!gpu || coastBackend != 1 || !pipeCoastTiles || !dsetTiles || !swashTilesImg.image) return;
     if(!swTileReadBuf[0].mapped) return;
     swTileAccum += (double)dt;
     if(swTileAccum < 0.05) return;
-    swTileAccum = 0.0;
+    swTileAccum = std::fmod(swTileAccum,0.05);
     auto& g = *gpu;
     g.transition(cmd, swashTex[swashCur], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -2447,6 +2656,10 @@ void Renderer::recordCoastTiles(VkCommandBuffer cmd, double time, float dt) {
     g.transition(cmd, shoreTex[swashCur], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                  VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_READ_BIT);
+    for(auto* image : {&foamTex[swashCur],&foamAuxTex[swashCur],&bedTex[swashCur]})
+        g.transition(cmd,*image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                     VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_SHADER_READ_BIT);
     g.transition(cmd, swashTilesImg, VK_IMAGE_LAYOUT_GENERAL,
                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                  0, VK_ACCESS_SHADER_WRITE_BIT);
@@ -2457,9 +2670,12 @@ void Renderer::recordCoastTiles(VkCommandBuffer cmd, double time, float dt) {
     writeImg(g, dsetTiles, 1, swashTilesImg.view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
     writeImg(g, dsetTiles, 2, shoreTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     writeImg(g, dsetTiles, 3, swashTilesShoreImg.view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    writeImg(g, dsetTiles, 4, foamTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetTiles, 5, foamAuxTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetTiles, 6, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeCoastTiles);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tilePipeLayout, 0, 1, &dsetTiles, 0, nullptr);
-    vkCmdDispatch(cmd, 4, 3, 1);
+    vkCmdDispatch(cmd, 32, 20, 1);
     g.transition(cmd, swashTilesImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                  VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -2470,8 +2686,9 @@ void Renderer::recordCoastTiles(VkCommandBuffer cmd, double time, float dt) {
     swTileWrite = (swTileWrite + 1) % 3;
     VkBufferImageCopy c{};
     c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    c.imageExtent = {32, 20, 1};
+    c.imageExtent = {64, 20, 1};
     vkCmdCopyImageToBuffer(cmd, swashTilesImg.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swTileReadBuf[slot].handle, 1, &c);
+    c.imageExtent = {32, 20, 1};
     vkCmdCopyImageToBuffer(cmd, swashTilesShoreImg.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swTileShoreBuf[slot].handle, 1, &c);
     swTilePending = slot;
 }
@@ -2481,12 +2698,15 @@ void Renderer::consumeCoastTiles() {
     int slot = swTilePending;
     swTilePending = -1;
     if(!swTileReadBuf[slot].mapped) return;
+    vmaInvalidateAllocation(gpu->allocator,swTileReadBuf[slot].alloc,0,VK_WHOLE_SIZE);
     const float* T = (const float*)swTileReadBuf[slot].mapped;
+    auto flow = [T](int t) { return T + ((t/32)*64 + (t%32))*4; };
     double sumSpd = 0.0, sumF = 0.0, wet = 0.0;
     float maxSpd = 0.0f;
     bool bad = false;
     for(int t = 0; t < 32 * 20; t++){
-        float sx = T[t*4+0], sf = T[t*4+1], ms = T[t*4+2], wc = T[t*4+3];
+        auto tile = flow(t);
+        float sx = tile[0], sf = tile[1], ms = tile[2], wc = tile[3];
         if(!(sx == sx) || !(sf == sf) || !(ms == ms) || !(wc == wc)) { bad = true; continue; }
         if(wc < 0.0f) { bad = true; continue; }
         if(wc <= 0.0f) continue;
@@ -2500,11 +2720,15 @@ void Renderer::consumeCoastTiles() {
         return;
     }
     if(swTileShoreBuf[slot].mapped){
+        vmaInvalidateAllocation(gpu->allocator,swTileShoreBuf[slot].alloc,0,VK_WHOLE_SIZE);
         const float* H = (const float*)swTileShoreBuf[slot].mapped;
+        swTileWater.resize(32*20);
         swTileShoreData.assign(32 * 20 * 4, 0.0f);
         bool shBad = false;
         for(int t = 0; t < 32 * 20; t++){
-            float sw = H[t*4+0], sd = H[t*4+1], sf = H[t*4+2], wc = H[t*4+3];
+            float sw = H[t*4+0], sd = H[t*4+1], sf = H[t*4+2], wc = flow(t)[3];
+            auto b = flow(t)+32*4;
+            swTileWater[t] = {1024,wc,b[0],b[1],b[2],b[3],H[t*4+3]};
             if(!(sw == sw) || !(sd == sd) || !(sf == sf) || !(wc == wc) || wc < 0.0f){ shBad = true; continue; }
             swTileShoreData[t*4+0] = sw / 1024.0f;   // mean shore wetness 0..1
             swTileShoreData[t*4+1] = sd / 1024.0f;   // mean bed dz [m]
@@ -2643,13 +2867,19 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         if(!foliageReady || foliageIndexCount == 0 || !pipe) return;
         vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &ds, 0, nullptr);
-        VkDeviceSize foff = 0;
-        vkCmdBindVertexBuffers(c, 0, 1, &foliageVB.handle, &foff);
+        VkDeviceSize offsets[2] = {0, foliageInstanceOffset};
+        VkBuffer buffers[2] = {foliageVB.handle, foliageVB.handle};
+        vkCmdBindVertexBuffers(c, 0, 2, buffers, offsets);
         vkCmdBindIndexBuffer(c, foliageIB.handle, 0, VK_INDEX_TYPE_UINT32);
-        if(foliageRanges.empty()){ vkCmdDrawIndexed(c, foliageIndexCount, 1, 0, 0, 0); return; }
+
         // Switch once a 5 cm feature at the nearest edge projects below one pixel.
         const float lodDist = 0.05f * VH / (2.0f * folTan);
-        uint32_t first = 0, count = 0;
+        uint32_t first = 0, count = 0, instanceFirst[2]{}, instanceCount[2]{};
+        auto drawTubes = [&](int k){
+            if(instanceCount[k])
+                vkCmdDrawIndexed(c, tubeIndexCount[k], instanceCount[k], tubeIndexFirst[k], 0, instanceFirst[k]);
+            instanceCount[k] = 0;
+        };
         for(const auto& dr : foliageRanges){
             float dx = dr.cx - cam.pos.x, dz = dr.cz - cam.pos.z;
             float dist = std::sqrt(dx*dx + dz*dz);
@@ -2662,6 +2892,12 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                 if(dotf < -marg) continue;
                 if(!shadowPass && dotf < folCosHalf - marg) continue;
             }
+            for(int k = 0; k < 2; ++k){
+                if(!dr.tubeCount[k]) continue;
+                if(instanceFirst[k] + instanceCount[k] != dr.tubeFirst[k]) drawTubes(k);
+                if(!instanceCount[k]) instanceFirst[k] = dr.tubeFirst[k];
+                instanceCount[k] += dr.tubeCount[k];
+            }
             bool coarse = !shadowPass && dist > lodDist + dr.radius;
             uint32_t next = coarse ? dr.coarseFirst : dr.first;
             if(count && first + count != next){
@@ -2672,6 +2908,8 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             count += coarse ? dr.coarseCount : dr.count;
         }
         if(count) vkCmdDrawIndexed(c, count, 1, first, 0, 0);
+        drawTubes(0);
+        drawTubes(1);
     };
     // ---- shadow map pass (cached; static sun + static rocks => only update on light change)
     if(shadowDirty) {
@@ -2763,7 +3001,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeParticles);
             // Additional vertices are analytic precipitation, with no simulation
             // buffer traffic. Leave submerged and diagnostic views unobstructed.
-            vkCmdDraw(cmd, (particleCount + precipitationCount) * 6, 1, 0, 0);
+            vkCmdDraw(cmd, 4, particleCount + precipitationCount, 0, 0);
         }
         vkCmdEndRenderPass(cmd);
         hdr.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -2777,6 +3015,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     if(!gpu) return false;
     auto& g = *gpu;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    consumeProbes();
     stepFoliage(time, dt);
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
@@ -2790,12 +3029,14 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
         if(nsub > 0){
             recordSwashCompute(cmd, time, dt, nsub);
             writeSceneSwashDescriptors();
+            if(headlessAudio) recordCoastTiles(cmd,time,dt);
         }
     }
     tsWrite(cmd, 1);
     cmdScene(cmd, cam, time, dt, advanceParticles);
     computeBloomAndPost(cmd, false);
     g.submitCmd(cmd, true);
+    if(headlessAudio) consumeCoastTiles();
     if(tsValid) tsReadback();
     return true;
 }
@@ -3018,7 +3259,18 @@ void Renderer::startCpuFallback(const char* reason){
 }
 
 void Renderer::initSwash(const std::string& mode, float seaLevel){
+    probes.clear(); pendingProbes.clear();
+    swTileWater.clear(); swTileShoreValid = false; swTilePending = -1;
+    swAudio = {}; swTileAccum = 0;
     if(!gpu || !world) return;
+    catchment.reset();
+    using Grid = phys::Hydrology;
+    for(int j=0;j<Grid::nz;++j) for(int i=0;i<Grid::nx;++i) {
+        float x=SWASH_X0+(i+0.5f)*float(Grid::dx), z=SWASH_Z0+(j+0.5f)*float(Grid::dx);
+        catchment.terrain[j*Grid::nx+i]=std::max(world->heightAt(x,z),world->rockTopAt(x,z));
+    }
+    catchmentDirty=true;
+    gpu->immediateSubmit([&](VkCommandBuffer cmd){ uploadCatchment(cmd); });
     refreshWaveField();
     writeWaveUbo();
     SwashInitMode m = SwashInitMode::Beach;
@@ -3138,8 +3390,41 @@ int Renderer::swashSubstepsFor(float dt){
     return nsub;
 }
 
+void Renderer::advanceCatchment(double dt) {
+    const auto p=scenePrecipitation(foliageWeather);
+    auto& params=Params::I();
+    phys::Hydrology::Forcing f;
+    f.rain=p.liquid()*Precipitation::maxFlux;
+    f.snow=p.snowFraction*p.intensity*Precipitation::maxFlux;
+    f.tempC=p.airTempC;
+    f.salinity=params.get("ocean.salinity",35);
+    f.tide=params.get("ocean.tide",0);
+    f.evaporation*=std::clamp((1-foliageWeather.humidity)*2.5,0.0,2.5);
+    catchmentDirty |= catchment.advance(dt,f);
+}
+
+void Renderer::uploadCatchment(VkCommandBuffer cmd) {
+    if(!catchmentDirty) return;
+    using Grid=phys::Hydrology;
+    auto& g=*gpu;
+    g.writeBuffer(catchmentStaging,catchment.image.data(),Grid::count*sizeof(Grid::Snapshot));
+    g.transition(cmd,catchmentTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                 VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy c{};
+    c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+    c.imageExtent={Grid::nx,Grid::nz,1};
+    vkCmdCopyBufferToImage(cmd,catchmentStaging.handle,catchmentTex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&c);
+    g.transition(cmd,catchmentTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                 VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+    catchmentDirty=false;
+}
+
 void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt, int nsub){
     if(!gpu || !world || nsub <= 0) return;
+    advanceCatchment(dt);
+    uploadCatchment(cmd);
     // The swash and shore kernels both read this frame's deformation.
     cmdUploadFootprints(cmd);
     nsub = std::min(nsub, SWASH_SUB_MAX);
@@ -3157,6 +3442,23 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
         bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
         ub.u[10][0] = playerFeet.x; ub.u[10][1] = playerFeet.z; ub.u[10][2] = 0.36f; ub.u[10][3] = wading ? 1.0f : 0.0f;
         ub.u[11][0] = playerVel.x; ub.u[11][1] = playerVel.z; ub.u[11][2] = playerFootImpulse; ub.u[11][3] = 0.0f;
+        if(s==0 && !reactions.empty()){
+            // Keep the largest impulses under a bounded GPU uniform budget.
+            const size_t count = std::min<size_t>(8,reactions.size());
+            if(count<reactions.size())
+                std::partial_sort(reactions.begin(),reactions.begin()+count,reactions.end(),
+                    [](auto a, auto b){ return a.jx*a.jx+a.jz*a.jz+a.radial*a.radial > b.jx*b.jx+b.jz*b.jz+b.radial*b.radial; });
+            ub.u[11][3] = float(count);
+            for(size_t i=0;i<count;++i){
+                auto& r = reactions[i];
+                float* u = ub.u[12+i];
+                swashWorldToCell(float(r.x),float(r.z),u[0],u[1]);
+                u[2] = float(r.jx/(1025*swashCellArea()));
+                u[3] = float(r.jz/(1025*swashCellArea()));
+                ub.u[20+i/4][i%4] = float(0.25*r.radial/(1025*swashCellArea()));
+            }
+            reactions.clear();
+        }
         g.writeBuffer(uboSwash, &ub, sizeof(ub), (size_t)s * (size_t)swashUboStride);
         if(canonical){
             ShoreUB sh{};
@@ -3168,6 +3470,7 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
             sh.u[5][0]=sp.windSpeed; sh.u[5][1]=sp.windAngle; sh.u[5][2]=sp.windDrag; sh.u[5][3]=1.0f;
             sh.u[6][0]=sp.sedimentErode; sh.u[6][1]=sp.sedimentDeposit; sh.u[6][2]=sp.shoreShieldsCrit; sh.u[6][3]=sp.settling;
             sh.u[7][0]=sp.dryTau; sh.u[7][1]=(float)film.retention; sh.u[7][2]=(float)film.gain;
+            sh.u[7][3]=(s==nsub-1 && catchment.hasRunoff()) ? 1.0f : 0.0f;
             g.writeBuffer(uboShore, &sh, sizeof(sh), (size_t)s * (size_t)swashUboStride);
         }
         int nxt = 1 - cur;
@@ -3206,12 +3509,17 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
     if(P.get("swash.enabled", 1.0) < 0.5) return;
     if(coastBackend == 1){
         recordGpuCoastCompute(cmd, time, dt, nsub);
+        recordProbes(cmd);
         return;
     }
     if(!coast) return;
     const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
     const double rainFlux = scenePrecipitation(foliageWeather).liquid() * Precipitation::maxFlux;
+    advanceCatchment(dt);
+    coast->sim.params.reactions.swap(reactions);
     coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse, rainFlux);
+    coast->receiveRunoff(catchment);
+    uploadCatchment(cmd);
     fillCoastStaging();
     recordCoastUpload(cmd);
     ++simFrame;
@@ -3254,7 +3562,10 @@ void Renderer::stepSwash(double time, float dt){
     if(!coast) return;
     const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
     const double rainFlux = scenePrecipitation(foliageWeather).liquid() * Precipitation::maxFlux;
+    advanceCatchment(dt);
+    coast->sim.params.reactions.swap(reactions);
     coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse, rainFlux);
+    coast->receiveRunoff(catchment);
     ++simFrame;
 }
 
@@ -3370,31 +3681,38 @@ bool Renderer::dumpSim(const std::string& prefix){
     return saved;
 }
 
-void Renderer::resizeTargets(int width, int height){
-    if(!gpu) return;
+bool Renderer::resizeTargets(int width, int height){
+    if(!gpu) return false;
     width = std::max(width, 32); height = std::max(height, 32);
+    auto plan = targetPlan(width, height);
+    bool keepWindow = W == width && H == height;
+    if(keepWindow && VW == plan.vw && VH == plan.vh && RW == plan.rw && RH == plan.rh &&
+       BW == plan.bw && BH == plan.bh && targetsReady()) return true;
+
     auto& g = *gpu;
     g.waitIdle();
-    for(auto fb : {fbRefl, fbMain, fbLdr}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
-    fbRefl = fbMain = fbLdr = VK_NULL_HANDLE;
-    destroySizeDependentImages();
-    W = width; H = height;
-    {
-        double sc = Params::I().get("render.scale", 1.0);
-        if(sc < 0.25) sc = 0.25; if(sc > 1.0) sc = 1.0;
-        VW = std::max(32, (int)std::lround((double)W * sc));
-        VH = std::max(32, (int)std::lround((double)H * sc));
+    for(auto fb : {fbRefl, fbMain}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
+    fbRefl = fbMain = VK_NULL_HANDLE;
+    if(!keepWindow && fbLdr){
+        vkDestroyFramebuffer(g.device, fbLdr, nullptr);
+        fbLdr = VK_NULL_HANDLE;
     }
-    RW = std::max(2, VW/2); RH = std::max(2, VH/2); BW = std::max(1, VW/2); BH = std::max(1, VH/2);
+    destroySizeDependentImages(keepWindow);
+    W = width; H = height;
+    VW = plan.vw; VH = plan.vh; RW = plan.rw; RH = plan.rh; BW = plan.bw; BH = plan.bh;
     createSizeDependentImages();
+    if(!targetsReady()){
+        fprintf(stderr, "[vk] Resize to %dx%d failed to allocate render targets\n", W, H);
+        return false;
+    }
     createSizeFramebuffers();
     writeDescriptors();
-    if(uiImage){ uiImage->dirty = true; uiImage->dirtyRows = 0; }
-    fprintf(stderr, "[tideline] resizeTargets -> %dx%d scene %dx%d (refl %dx%d, bloom %dx%d)\n", W, H, VW, VH, RW, RH, BW, BH);
+    if(!keepWindow && uiImage){ uiImage->dirty = true; uiImage->dirtyRows = 0; }
+    return true;
 }
 void Renderer::setShadowSize(int size){
     if(!gpu) return;
-    size = (int)clampf((float)size, 512.0f, 32768.0f);
+    size = targetPlan(W, H, size).shadow;
     if(size == requestedShadow) return;
     requestedShadow = size;
     if(size == SH) return;
@@ -3597,7 +3915,7 @@ bool Renderer::initSwapchain(VkSurfaceKHR surface, int width, int height){
     }
     if(!createSwapObjects((int)swapExtent.width, (int)swapExtent.height)){ shutdownSwapchain(); return false; }
 
-    resizeTargets((int)swapExtent.width, (int)swapExtent.height);
+    if(!resizeTargets((int)swapExtent.width, (int)swapExtent.height)){ shutdownSwapchain(); return false; }
     swapOutOfDate = false;
     everPresented = false;
     swapchainReady = true;
@@ -3616,7 +3934,7 @@ bool Renderer::resizeSwapchain(int width, int height){
     if(!createSwapExchange(width, height)){ swapchainReady = false; return false; }
     if(!createSwapRenderResources()){ swapchainReady = false; return false; }
     if(!createSwapObjects((int)swapExtent.width, (int)swapExtent.height)){ swapchainReady = false; return false; }
-    resizeTargets((int)swapExtent.width, (int)swapExtent.height);
+    if(!resizeTargets((int)swapExtent.width, (int)swapExtent.height)){ shutdownSwapchain(); return false; }
     swapOutOfDate = false;
     return true;
 }
@@ -3642,18 +3960,29 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     auto& g = *gpu;
     swapOutOfDate = false;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
-    {
-        int wantShadow = (int)Params::I().get("shadow.size", (double)SH);
-        if(wantShadow != requestedShadow) setShadowSize(wantShadow);
-        double sc = Params::I().get("render.scale", 1.0);
-        if(sc < 0.25) sc = 0.25; if(sc > 1.0) sc = 1.0;
-        int wantVW = std::max(32, (int)std::lround((double)W * sc));
-        int wantVH = std::max(32, (int)std::lround((double)H * sc));
-        if(wantVW != VW || wantVH != VH) resizeTargets(W, H);
-    }
     if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
-    if(tsPending){ tsReadback(); tsPending = false; }
+    if(tsPending){
+        tsReadback();
+        tsPending = false;
+        adaptive.sample(Params::I().get("render.targetFps", 0), lastGpuMs, double(VW) / W);
+    }
+    // Poll infrequently, with a dead band to suppress allocator noise and
+    // avoid resizing every frame on devices with shared system memory.
+    if(g.hasMemoryBudget && ++budgetFrame % 120 == 0){
+        vmaSetCurrentFrameIndex(g.allocator, budgetFrame);
+        TargetPlan current{VW, VH, RW, RH, BW, BH, SH};
+        uint64_t budget = g.localTextureBudget(current.total(W, H));
+        if(budget + 16 * textureMiB < autoBudget || budget > autoBudget + 32 * textureMiB)
+            autoBudget = budget;
+    }
+    auto targets = targetPlan(W, H);
+    if(targets.shadow != requestedShadow) setShadowSize(targets.shadow);
+    if(targets.vw != VW || targets.vh != VH || targets.rw != RW || targets.rh != RH ||
+       targets.bw != BW || targets.bh != BH){
+        if(!resizeTargets(W, H)) return false;
+    }
     consumeCoastTiles();
+    consumeProbes();
     stepFoliage(time, dt);
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);

@@ -38,6 +38,10 @@ const Item kGraphics[] = {
     {"refl.enabled", "Planar reflections (0/1)"},
     {"shadow.strength", "Shadow strength"},
     {"shadow.size", "Shadow map size (px)"},
+    {"render.textureMiB", "Texture budget (0 auto)"},
+    {"render.targetFps", "Adaptive FPS (0 off)"},
+    {"refl.scale", "Reflection scale"},
+    {"post.bloomScale", "Bloom scale"},
     {"sky.clouds", "Cloud cover"},
     {"sky.cloud.steps", "Cloud ray steps (0=auto)"},
     {"sky.cloud.shadowSteps", "Cloud shadow steps (0=auto)"},
@@ -267,6 +271,11 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
                 float frac = clampf((float)(mx - L.trackX) / (float)std::max(1, L.trackW), 0.0f, 1.0f);
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
                 if(p->path == "render.quality" || p->path == "swash.substeps") nv = std::round(nv);
+                if(p->path == "render.textureMiB"){
+                    int index = (int)std::round(frac * 6.0f);
+                    nv = index ? (128 << index) : 0;
+                }
+                if(p->path == "render.targetFps") nv = std::round(nv);
                 if(p->path == "shadow.size") nv = 512 << (int)std::round(frac * 6.0f);
                 if(std::fabs(nv - p->value) > 1e-9){
                     P.set(p->path, nv, true);
@@ -377,6 +386,7 @@ void settingsDraw(UiImage& ui, SettingsGui& g){
         } else if(hasSlider(p)){
             int tty = y + L.rowH / 2 - 3;
             float frac = (float)((p->value - p->softMin) / std::max(1e-9, p->softMax - p->softMin));
+            if(p->path == "render.textureMiB") frac = (float)std::log2(std::max(128.0, p->value) / 128.0) / 6.0f;
             if(p->path == "shadow.size") frac = (float)std::log2(std::max(512.0, p->value) / 512.0) / 6.0f;
             frac = clampf(frac, 0.0f, 1.0f);
             cv.rect(L.trackX, tty, L.trackW, 6, 36, 43, 51, 245);

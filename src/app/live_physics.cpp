@@ -7,7 +7,7 @@
 #include "physics/engine/acoustics.h"
 #include "physics/engine/thermo_db.h"
 #include "physics/engine/hydro3d.h"
-#include "physics/engine/rigid_dem.h"
+#include "physics/engine/timestep.h"
 #include "physics/engine/fem.h"
 #include "physics/engine/maxwell3d.h"
 #include "physics/engine/planet.h"
@@ -47,7 +47,8 @@ struct LivePhysicsRuntime::Impl {
     thermo_db::ThermoDatabase thermo;
     AcousticSolver acoustics;
     Hydro3D hydro;
-    phys::rd::RigidWorld rigid;
+    uint64_t ticks = 0;
+    double remainder = 0, impactJ = 0;
     fem::FEMBody femBody;
     MaxwellSolver maxwell;
     PlanetTerrain planet;
@@ -106,18 +107,6 @@ struct LivePhysicsRuntime::Impl {
         am.densityKgM3 = airRho;
         acoustics.setUniformMedium(am);
 
-        // Rigid bodies: basalt debris balls resting / moving on a static ground box.
-        phys::rd::RigidBody ground = phys::rd::makeStaticBody(phys::rd::Shape::boxDims(phys::rd::Vec3{40.0, 0.5, 40.0}), phys::rd::RIGID_BASALT);
-        ground.pos = phys::rd::Vec3{0.0, -0.25, 0.0};
-        rigid.addBody(ground);
-        for (int i = 0; i < 4; ++i) {
-            phys::rd::RigidBody b = phys::rd::makeDynamicBody(phys::rd::Shape::sphere(0.25 + 0.04 * i), phys::rd::RIGID_BASALT, 8.0 + 2.0 * i);
-            b.pos = phys::rd::Vec3{0.6 * i - 0.9, 1.2 + 0.7 * i, 0.25 * (i - 1)};
-            b.linVel = phys::rd::Vec3{0.2 * (i - 1), 0.0, 0.1 * i};
-            rigid.addBody(b);
-        }
-        rigid.solver.dt = 1.0 / 240.0;
-
         // FEM: cantilevered steel cube mesh, live explicit structural dynamics.
         femBody.setMesh(fem::makeBoxMesh(1.0, 0.5, 0.5, 2, 2, 2));
         fem::Material steelMat;
@@ -153,14 +142,22 @@ bool LivePhysicsRuntime::init() {
     r = std::max(0.0, r); g = std::max(0.0, g); b = std::max(0.0, b);
     const double mx = std::max({r, g, b, 1e-9});
     sunR = static_cast<float>(r / mx); sunG = static_cast<float>(g / mx); sunB = static_cast<float>(b / mx);
-    status = "weather3d+spectral_rt+acoustics+thermo_db+hydro3d+rigid_dem+fem+maxwell3d+planet+quantum_dynamics live";
+    status = "weather3d+spectral_rt+acoustics+thermo_db+hydro3d+scene contacts+fem+maxwell3d+planet+quantum_dynamics live";
     return true;
 }
 
-void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos) {
-    if (!impl_) return;
-    Impl& I = *impl_;
-    dt = clampd(dt, 0.0, 0.1);
+void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos, double impactJ, double surf) {
+    if (!impl_ || !(dt>0) || !std::isfinite(dt)) return;
+    auto& I = *impl_;
+    I.impactJ += impactJ;
+    constexpr double h = 1.0/60;
+    const int n = consumeTicks(I.remainder,dt,h,15);
+    for(int j=0;j<n;++j) tick(h,simTime+dt-I.remainder-(n-1-j)*h,camPos,surf);
+}
+
+void LivePhysicsRuntime::tick(double dt, double simTime, const V3& camPos, double surf) {
+    auto& I = *impl_;
+    ++I.ticks;
     I.clock += dt;
 
     // ---- planet: live climate/terrain sampling mapped from camera position ----
@@ -188,8 +185,8 @@ void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos) {
         double wScale = Params::I().get("weather.timeScale", 60.0);
         if(wScale < 0.0) wScale = 0.0;
         // Wall-clock cadence: step the heavy 3D model ~2 Hz, advancing it by timeScale * cadence.
-        I.weatherAccum += dt;
-        bool doStep = (!I.weatherHasBase) || (wScale > 0.0 && I.weatherAccum >= 0.5);
+        if (wScale>0) I.weatherAccum += dt;
+        bool doStep = (!I.weatherHasBase) || (wScale > 0.0 && I.weatherAccum >= 0.5-1e-10);
         if(doStep){
             double stepAdvance = I.weatherAccum * wScale;
             if(!I.weatherHasBase && wScale <= 0.0) stepAdvance = std::max(dt, 0.02);
@@ -271,8 +268,7 @@ void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos) {
 
     // ---- hydro3d: live 3D incompressible flow field (drives local gust bias) ----
     {
-        static int hydroCounter = 0;
-        if (++hydroCounter % 4 == 0 && dt > 0.0) {
+        if (I.ticks % 4 == 0 && dt > 0.0) {
             I.hydro.U(1, 1, 1) = static_cast<double>(windSpeed);
             I.hydro.stepOnce(std::min(0.02, dt));
         }
@@ -291,10 +287,8 @@ void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos) {
 
     // ---- acoustics: live FDTD field excited by surf/rigid impacts ----
     {
-        I.rigid.step(); // 1/240 s
-        const double rigidKE = I.rigid.totalKineticEnergy();
-        const double rigidEnergyScale = std::isfinite(rigidKE) ? clampd(rigidKE * 0.01, 0.0, 1.0) : 0.0;
-        const double q = 0.05 + 0.12 * rigidEnergyScale + 0.02 * std::sin(2.0 * 3.14159265358979323846 * 1.7 * I.clock);
+        const double q = 0.08 * clampd(surf,0,1.5) + 0.15 * clamp01(std::sqrt(I.impactJ/8.0));
+        I.impactJ = 0;
         I.acoustics.addMonopoleSource(AcousticVec3(6.0, 6.0, 6.0), q);
         I.acoustics.step(2);
         const AcousticDiagnostics ad = I.acoustics.diagnostics();
@@ -304,16 +298,14 @@ void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos) {
 
     // ---- fem: live explicit elastic stress state ----
     {
-        static int femCounter = 0;
-        if (++femCounter % 8 == 0) {
+        if (I.ticks % 8 == 0) {
             I.femBody.stepExplicit(2.0e-6);
         }
     }
 
     // ---- maxwell3d: live EM cavity with time-varying dipole source ----
     {
-        static int maxCounter = 0;
-        if (++maxCounter % 2 == 0) {
+        if (I.ticks % 2 == 0) {
             I.maxwell.clearSources();
             const double pulse = std::sin(2.0 * 3.14159265358979323846 * 2.0e9 * I.clock) * 1.0e-3;
             I.maxwell.addJz(4, 4, 4, pulse);
@@ -323,8 +315,7 @@ void LivePhysicsRuntime::step(double dt, double simTime, const V3& camPos) {
 
     // ---- quantum_dynamics: live unitary TDSE evolution ----
     {
-        static int qCounter = 0;
-        if (++qCounter % 4 == 0) I.tdse.stepCrankNicolson(0.005);
+        if (I.ticks % 4 == 0) I.tdse.stepCrankNicolson(0.005);
     }
 }
 

@@ -35,6 +35,8 @@ struct Gpu {
     VkCommandPool cmdPool = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memProps{};
+    bool hasMemoryBudget = false;
+    VkDeviceSize localTextureBudget(VkDeviceSize resident = 0) const;
     bool hasSwapchainExt = false;
     bool initialized = false;
     // Windowed presentation (created when nativeWindow != nullptr)

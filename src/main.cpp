@@ -1,4 +1,7 @@
 #include "core/params.h"
+#include "core/pack.h"
+#include "sim/checkpoint.h"
+#include "sim/mission.h"
 #include "core/resolutions.h"
 #include "gpu/vk.h"
 #include "render/renderer.h"
@@ -57,6 +60,10 @@ static void defineParams(){
     P.define("sky.cloud.windZ", 1.8, "m/s", "Cloud drift velocity Z", -100.0, 100.0);
     P.define("render.quality", 1.0, "1", "Render quality tier: 0 low, 1 medium, 2 high (cloud steps/flare taps)", 0.0, 2.0);
     P.define("render.sharpness", 0.35, "1", "Local contrast recovery when upscaling the scene (0 = off)", 0.0, 1.0);
+    P.define("render.textureMiB", 0.0, "MiB", "Soft texture budget, 0 uses the GPU heap budget", 0.0, 8192.0);
+    P.define("render.targetFps", 0.0, "fps", "Interactive GPU frame target, 0 disables adaptive resolution", 0.0, 144.0);
+    P.define("refl.scale", 0.5, "1", "Reflection width and height relative to scene", 0.25, 0.5);
+    P.define("post.bloomScale", 0.5, "1", "Bloom width and height relative to scene", 0.25, 0.5);
     P.define("render.scale", 1.0, "1", "3D scene render resolution scale (0.25..1.0); post/UI stay at full output resolution", 0.25, 1.0);
     P.define("perf.log", 1.0, "1", "Log per-pass GPU timestamp diagnostics (1 = on)", 0.0, 1.0);
     P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);
@@ -165,6 +172,8 @@ static void defineParams(){
     P.define("audio.master", 0.8, "1", "Master audio volume (soft-limited headroom)", 0.0, 1.0);
 
     // ---- Interactive camera / window / sim loop (read every frame; console-editable) ----
+    defineMissionParams();
+    P.define("ecology.enabled",1.0,"1","Shore wildlife",0,1);
     P.define("camera.walkMode", 0.0, "1", "0 = free-fly camera, 1 = walk on terrain (F toggles)", 0.0, 1.0);
     P.define("camera.walkSpeed", 3.2, "m/s", "Walk speed", 0.1, 50.0);
     P.define("camera.runSpeed", 7.0, "m/s", "Walk/run speed (Shift)", 0.1, 100.0);
@@ -194,6 +203,12 @@ static void printHelp(){
     printf("  (no --shot or --bench) open the interactive window (live sim, WASD + mouse look, ~ console)\n");
     printf("  --selftest [dir]       scripted real-window selftest (default dir shots/selftest)\n");
 #endif
+    printf("  --mission FILE.csv     simulate a seeded flight with --mission-seconds N\n");
+    printf("  --planet LAT LON       explore a coastline on a seeded planet\n");
+    printf("  --mode sandbox|survival   free editing or physical resources and walk only\n");
+    printf("  --load FILE --save FILE   load a checkpoint or save on clean exit\n");
+    printf("  --pack FILE            import a data-only parameter pack\n");
+    printf("  --export-pack FILE     write current parameters after --exec\n");
     printf("  --preset <1..4>        camera/light preset\n");
     printf("  --seed N               generate a repeatable shoreline (uint32, default 1337)\n");
     printf("  --resolution PRESET    540p, 720p, 1080p, 1440p or 2160p (16:9)\n");
@@ -216,7 +231,8 @@ static void printHelp(){
     printf("  --help\n");
 #ifndef TL_HEADLESS
     printf("Controls: click/Tab capture mouse, WASD + Space/Ctrl fly, Shift boost, wheel/+- FOV, F walk, 1-4 presets,\n");
-    printf("          E harvest, G pick up/drop, X eat while walking, ~ console, F12 PNG screenshot, R reset velocity, Esc release/quit\n");
+    printf("          Q dig, B fill, M strike rock, H fell, N plant, K fire, J shelter, V repair, F6 export pack\n");
+    printf("          E harvest, G lift/drop, T throw, X eat, U stow/retrieve, F5 save, ~ console, F12 PNG screenshot, R reset velocity, Esc release/quit\n");
 #endif
 }
 
@@ -225,6 +241,11 @@ int main(int argc, char** argv){
     int presetIdx = 1, width = 3840, height = 2160, warmup = 100;
     std::string execCmds, dumpRefl, dumpSimPrefix, simInit = "beach";
     uint32_t sceneSeed = 1337;
+    Checkpoint session;
+    std::string loadPath,savePath,packPath,exportPath,missionPath;
+    double missionSeconds=6000;
+    bool planetRequested=false;
+    double latitude=0,longitude=0;
     int benchFrames = 0;
     bool listParams = false, validate = false;
     std::string gpuFilter;
@@ -239,7 +260,34 @@ int main(int argc, char** argv){
     V3 camPos{}; float camYaw = 0.0f, camPitch = 0.0f;
     for(int i=1;i<argc;i++){
         std::string a = argv[i];
-        if(a=="--seed"){
+        if(a=="--mission" && i+1<argc) missionPath=argv[++i];
+        else if(a=="--mission-seconds" && i+1<argc){
+            char* end=nullptr;
+            missionSeconds=std::strtod(argv[++i],&end);
+            if(*end || !(missionSeconds>=1 && missionSeconds<=86400)) return 1;
+        } else if(a=="--planet"){
+            if(i+2>=argc) return 1;
+            auto number=[](const char* arg,double& value){
+                char* end=nullptr;
+                value=std::strtod(arg,&end);
+                return end!=arg && !*end && std::isfinite(value);
+            };
+            if(!number(argv[++i],latitude) || !number(argv[++i],longitude) ||
+               std::abs(latitude)>90 || std::abs(longitude)>180){
+                fprintf(stderr,"Invalid --planet latitude or longitude.\n");
+                return 1;
+            }
+            planetRequested=true;
+        } else if(a=="--load" || a=="--save" || a=="--pack" || a=="--export-pack"){
+            if(i+1>=argc || !*argv[i+1]) return 1;
+            std::string& path=a=="--load" ? loadPath : a=="--save" ? savePath : a=="--pack" ? packPath : exportPath;
+            path=argv[++i];
+        } else if(a=="--mode"){
+            if(i+1>=argc) return 1;
+            std::string mode=argv[++i];
+            if(mode!="sandbox" && mode!="survival") return 1;
+            session.survival=mode=="survival";
+        } else if(a=="--seed"){
             const char* arg = i+1 < argc ? argv[++i] : "";
             const char* end = arg + strlen(arg);
             auto result = std::from_chars(arg, end, sceneSeed);
@@ -305,13 +353,29 @@ int main(int argc, char** argv){
         else if(a=="--help" || a=="-h"){ printHelp(); return 0; }
     }
     defineParams();
+    if(!loadPath.empty()){
+        if(!session.load(loadPath)){ fprintf(stderr,"Invalid checkpoint %s\n",loadPath.c_str()); return 1; }
+        sceneSeed=session.seed;
+        planetRequested=session.planet;
+        latitude=session.latitude;
+        longitude=session.longitude;
+    }
+    if(!missionPath.empty()){
+        auto& p=Params::I();
+        if(!packPath.empty() && !loadPack(packPath,p)) return 1;
+        std::vector<std::string> commands;
+        splitCommands(execCmds,commands);
+        for(auto& command:commands) p.exec(command);
+        if(!exportPath.empty() && !exportPack(exportPath,p)) return 1;
+        return runMission(sceneSeed,missionPath,missionSeconds);
+    }
     if(listParams){
         auto v = Params::I().list();
         for(auto p : v) printf("%s = %g %s\n", p->path.c_str(), p->value, p->unit.c_str());
         return 0;
     }
 #ifdef TL_HEADLESS
-    if(shot.empty() && !benchFrames){
+    if(shot.empty() && !benchFrames && exportPath.empty()){
         fprintf(stderr, "This headless build requires --shot <path.png> or --bench N. Use --help for options.\n");
         return 1;
     }
@@ -322,7 +386,10 @@ int main(int argc, char** argv){
     }
     fprintf(stderr,"[dbg] world gen...\n");
     World world;
-    world.generate(sceneSeed);
+    if(planetRequested) {
+        if(!world.generatePlanet(sceneSeed,latitude,longitude,session.sector)) return 2;
+        Params::I().set("core.gravity",world.site.gravity);
+    } else world.generate(sceneSeed);
     fprintf(stderr, "[world] seed=%u rocks=%zu\n", sceneSeed, world.rocks.size());
     fprintf(stderr,"[dbg] world done\n");
     if(presetIdx < 1 || presetIdx > (int)world.presets.size()) presetIdx = 1;
@@ -330,6 +397,23 @@ int main(int argc, char** argv){
     auto& P = Params::I();
     P.set("sun.elevation", pre.sunElDeg, false);
     P.set("sun.azimuth", pre.sunAzDeg, false);
+    if(!packPath.empty() && !loadPack(packPath,P)){
+        fprintf(stderr,"Invalid parameter pack %s\n",packPath.c_str()); return 1;
+    }
+    if(!loadPath.empty()){
+        P.set("foliage.density",session.density);
+        P.set("ecology.enabled",session.wildlife);
+        P.set("camera.walkMode",session.walking);
+        camOverride=true; camPos=session.eye; camYaw=session.yaw; camPitch=session.pitch;
+    }
+    if(session.survival) P.set("camera.walkMode",1.0);
+    if(!exportPath.empty() && shot.empty() && !benchFrames){
+        std::vector<std::string> commands;
+        splitCommands(execCmds,commands);
+        for(auto& command:commands) P.exec(command);
+        if(!exportPack(exportPath,P)){ fprintf(stderr,"Cannot write parameter pack.\n"); return 1; }
+        return 0;
+    }
     CameraState cam;
     cam.pos = V3{ pre.x, world.heightAt(pre.x, pre.z) + pre.eyeHeight, pre.z };
     cam.yawDeg = pre.yawDeg; cam.pitchDeg = pre.pitchDeg; cam.fovDeg = pre.fovDeg;
@@ -344,6 +428,9 @@ int main(int argc, char** argv){
         opt.noVsync = noVsync; opt.validate = validate; opt.captureOnClick = !noCapture;
         opt.selftestDir = selftestRequested ? selftestDir : std::string();
         opt.camOverride = camOverride; opt.camPos = camPos; opt.camYaw = camYaw; opt.camPitch = camPitch;
+        opt.session=&session;
+        opt.savePath=savePath;
+        opt.loaded=!loadPath.empty();
         return runInteractive(world, presetIdx, opt);
     }
 #endif
@@ -355,6 +442,7 @@ int main(int argc, char** argv){
             fprintf(stderr, "> %s\n%s\n", c.c_str(), out.c_str());
         }
     }
+    if(!exportPath.empty() && !exportPack(exportPath,P)) return 1;
     Gpu gpu;
     if(!gpu.init(false, nullptr, gpuFilter.c_str(), validate)) return 2;
     Renderer renderer;
@@ -365,8 +453,10 @@ int main(int argc, char** argv){
     P.onSet([&](const std::string& path, double){
         if(path.rfind("sun.",0)==0 || path.rfind("sky.",0)==0) renderer.skyDirty = true;
     });
+    if(!loadPath.empty()) renderer.restoreTerrain(session);
     // swash initial condition (after --exec so params like ocean.tide influence it)
     renderer.initSwash(simInit, P.getf("ocean.tide", 0.0));
+    if(!loadPath.empty()) renderer.restoreSession(session);
     // warmup before capture: particles AND swash advance at the same 1/30 s cadence (deterministic)
     double tBase = pre.time;
     for(int i=0;i<warmup;i++){
@@ -374,7 +464,7 @@ int main(int argc, char** argv){
         renderer.simParticles(tw, 1.0f/30.0f);
         renderer.stepSwash(tw, 1.0f/30.0f);
     }
-    double tFinal = tBase - 3.0 + warmup*(1.0/30.0) + 0.016;
+    double tFinal = !loadPath.empty() ? session.time : tBase - 3.0 + warmup*(1.0/30.0) + 0.016;
     // Prime pipelines, the atmosphere LUT and the shadow cache before measuring.
     // Headless renderFrame waits for queue completion. Exclude PNG readback and encoding.
     using Clock = std::chrono::steady_clock;
@@ -407,6 +497,10 @@ int main(int argc, char** argv){
     bool saved = shot.empty() || renderer.saveLdrPng(shot);
     if(!dumpRefl.empty() && !renderer.saveReflDebugPng(dumpRefl)) saved = false;
     if(!dumpSimPrefix.empty() && !renderer.dumpSim(dumpSimPrefix)) saved = false;
+    if(!savePath.empty()){
+        renderer.captureSession(session,cam,tFinal+benchFrames/60.0);
+        saved = session.save(savePath) && saved;
+    }
     renderer.shutdown();
     gpu.shutdown();
     return saved ? 0 : 4;
