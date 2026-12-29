@@ -98,6 +98,8 @@ struct CoastalParams {
     double foamStrandScale = 0.02;
     double foamKStrandMul = 0.5;
     double foamCWind = 0.25;
+    double foamAdvMax = 32.0;
+    double foamAgeMax = 600.0;
     double foamInitFt = 0.0;
     double foamInitFr = 0.0;
     double foamInitGb = 0.0;

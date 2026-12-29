@@ -78,6 +78,8 @@ void CoastWorldSim::readParams() {
     p.foamStrandScale = P.getf("swash.foam.strandScale", 0.02f);
     p.foamKStrandMul = P.getf("swash.foam.kStrandMul", 1.2f);
     p.foamCWind = P.getf("swash.foam.C_wind", 0.25f);
+    p.foamAdvMax = P.getf("swash.foam.advMax", 32.0f);
+    p.foamAgeMax = P.getf("swash.foam.ageMax", 600.0f);
     p.foamInitFt = P.getf("swash.foam.initFt", 0.0f);
     p.foamInitFr = P.getf("swash.foam.initFr", 0.0f);
     p.foamInitGb = P.getf("swash.foam.initGb", 0.0f);

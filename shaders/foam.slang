@@ -1,11 +1,11 @@
-// w3-foam-population — layered sea foam optics (included from common.slang, after shared math/noise).
+// Layered sea foam optics (included from common.slang, after shared math/noise).
 // Implements:
 //   - manual bilinear population state sampling (no sampler; matches swashSample conventions)
 //   - Kubelka-Munk two-stream slab reflectance/transmittance for thick whitecap Ft + raft Fr
-//   - advected 3D material coordinates (dx,dz) for non-repeating lacy coverage and detail
+//   - advected material coordinates (dx,dz) for a filtered raft and bubble film
 //   - submerged bubble-column extinction/scattering (applyBubbleColumn, exact fallback Gb=0)
 //   - stranded dry foam crust (cracks from 3D noise frozen on bed, age-yellowed)
-//   - far-field analytic wind/wave whitecaps (TODO w1: feed JONSWAP WaveUB / W(U10) slots)
+//   - offshore whitecaps transported by the shared directional spectrum
 //   - debug views 25-27 helper
 
 struct FoamSample {
@@ -44,41 +44,38 @@ void foamDerive(inout FoamSample f) {
     f.a_b = clamp(ab, 1e-5, 2e-3);
 }
 
-// Manual bilinear fetch of a swash RGBA32F foam texture (no sampler; RGBA32F filtering is
-// not guaranteed). Matches swashSample() cell-centre / inside-domain contract exactly.
-float4 foamRawSample(Texture2D<float4> tex, float2 xz, out float inside) {
-    inside = swashInside(xz);
-    if (inside < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
-    float2 f = (xz - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL - 0.5;
-    float2 fl = floor(f);
-    float2 t = saturate(f - fl);
-    int2 i = int2(fl);
-    int2 mx = int2(SWASH_NX - 1, SWASH_NZ - 1);
-    int2 a = clamp(i, int2(0, 0), mx);
-    int2 b = clamp(i + int2(1, 0), int2(0, 0), mx);
-    int2 c = clamp(i + int2(0, 1), int2(0, 0), mx);
-    int2 d = clamp(i + int2(1, 1), int2(0, 0), mx);
-    float4 v00 = tex.Load(int3(a.x, a.y, 0));
-    float4 v10 = tex.Load(int3(b.x, b.y, 0));
-    float4 v01 = tex.Load(int3(c.x, c.y, 0));
-    float4 v11 = tex.Load(int3(d.x, d.y, 0));
-    return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
-}
-
+// The solver stores gas thickness and bubble count per area. Age and
+// material displacement belong to the gas. Weight those by surface gas,
+// so a dry neighbour cannot stretch the pattern or reset old foam's age.
+// RGBA32F filtering is optional on Vulkan, so gather the taps explicitly.
 FoamSample sampleFoamPopulation(Texture2D<float4> foamTex, Texture2D<float4> foamAuxTex,
                                 float2 xz, out float inside) {
-    float in0;
-    float4 q = foamRawSample(foamTex, xz, in0);
-    float in1;
-    float4 a = foamRawSample(foamAuxTex, xz, in1);
-    inside = min(in0, in1);
+    inside = swashInside(xz);
     FoamSample f = zeroFoamSample();
     if (inside < 0.5) return f;
+    float2 g = (xz - float2(SWASH_X0,SWASH_Z0)) / SWASH_CELL - 0.5;
+    int2 i = int2(floor(g));
+    float2 t = frac(g);
+    int2 mx = int2(SWASH_NX-1,SWASH_NZ-1);
+    int2 a = clamp(i,int2(0,0),mx);
+    int2 b = clamp(i+int2(1,1),int2(0,0),mx);
+    float4 weights = float4(1-t.x,t.x,1-t.x,t.x) * float4(1-t.y,1-t.y,t.y,t.y);
+    float4 q0 = foamTex.Load(int3(a,0));
+    float4 q1 = foamTex.Load(int3(b.x,a.y,0));
+    float4 q2 = foamTex.Load(int3(a.x,b.y,0));
+    float4 q3 = foamTex.Load(int3(b,0));
+    float4 q = max(q0*weights.x + q1*weights.y + q2*weights.z + q3*weights.w,0.0);
+    float4 aux0 = foamAuxTex.Load(int3(a,0));
+    float4 aux1 = foamAuxTex.Load(int3(b.x,a.y,0));
+    float4 aux2 = foamAuxTex.Load(int3(a.x,b.y,0));
+    float4 aux3 = foamAuxTex.Load(int3(b,0));
+    float4 mass = weights * float4(q0.x+q0.y,q1.x+q1.y,q2.x+q2.y,q3.x+q3.y);
+    float4 w = q.x + q.y > 1e-10 ? mass / (q.x+q.y) : weights;
+    float3 label = aux0.xyw*w.x + aux1.xyw*w.y + aux2.xyw*w.z + aux3.xyw*w.w;
+    f.Ft = q.x; f.Fr = q.y; f.Gb = q.z; f.Nb = q.w;
+    f.dx = label.x; f.dz = label.y; f.age = max(label.z,0.0);
+    f.Ns = max(dot(weights,float4(aux0.z,aux1.z,aux2.z,aux3.z)),0.0);
     f.inside = 1.0;
-    f.Ft = max(q.x, 0.0); f.Fr = max(q.y, 0.0);
-    f.Gb = max(q.z, 0.0); f.Nb = max(q.w, 0.0);
-    f.dx = a.x; f.dz = a.y;
-    f.Ns = max(a.z, 0.0); f.age = max(a.w, 0.0);
     foamDerive(f);
     return f;
 }
@@ -88,15 +85,23 @@ FoamSample blendFoamSamples(FoamSample a, FoamSample b, float t) {
     FoamSample o;
     o.Ft = lerp(a.Ft, b.Ft, w); o.Fr = lerp(a.Fr, b.Fr, w);
     o.Gb = lerp(a.Gb, b.Gb, w); o.Nb = lerp(a.Nb, b.Nb, w);
-    o.dx = lerp(a.dx, b.dx, w); o.dz = lerp(a.dz, b.dz, w);
-    o.Ns = lerp(a.Ns, b.Ns, w); o.age = lerp(a.age, b.age, w);
+    // These are intensive properties. The contribution from a dry tap to
+    // material displacement or age is zero, regardless of its blend weight.
+    float gasA = (a.Ft + a.Fr) * (1.0 - w);
+    float gasB = (b.Ft + b.Fr) * w;
+    float share = gasB / max(gasA + gasB, 1e-12);
+    o.dx = lerp(a.dx, b.dx, share); o.dz = lerp(a.dz, b.dz, share);
+    o.Ns = lerp(a.Ns, b.Ns, w); o.age = lerp(a.age, b.age, share);
     o.inside = max(a.inside, b.inside);
     foamDerive(o);
     return o;
 }
 
+// Project a volume inventory into patches of thick foam and thin rafts.
+// The overlap of independent patches tends to one at large optical depth.
 float foamCoverageOf(FoamSample f) {
-    return saturate(max(f.Ft, 0.0) / 0.004 + max(f.Fr, 0.0) / 0.0012);
+    float fill = max(f.Ft, 0.0) / 0.0028 + max(f.Fr, 0.0) / 0.00048;
+    return 1.0 - exp(-fill);
 }
 
 // ---------------------------------------------------------------- 3D detail noise (procedural)
@@ -139,171 +144,173 @@ void foamKubelkaMunk(float d, float a_m, float phi, float age, float gammaW, flo
     float3 Rinf = (1.0 - b) / (1.0 + b);
     float3 tau = sig_tot * max(d, 0.0);
     float3 e1 = exp(-b * tau);
-    float3 e2 = exp(-2.0 * b * tau);
+    float3 e2 = e1 * e1;
     float3 denom = max(1.0 - Rinf * Rinf * e2, 1e-6);
     R = saturate(Rinf * (1.0 - e2) / denom);
     T = saturate((1.0 - Rinf * Rinf) * e1 / denom);
 }
 
-// Layered foam compositing over an already-shaded water surface color `col`.
-// Returns outCover = optical coverage proxy [0..1] for debug/audio use.
-float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 wp, float3 N, float3 V,
-                           float3 L, float sh, float3 sunRad, float3 skyAmb,
-                           float pixFoot, float sedTint, out float outCover) {
-    float Ft = max(fs.Ft, 0.0);
-    float Fr = max(fs.Fr, 0.0);
-    outCover = 0.0;
-    if (Ft + Fr <= 1e-7) return col;
+// Value and derivative in a single pass. Use a pair of rotated lattices
+// to avoid horizontal/vertical ridges. The material coordinate already
+// follows the resolved flow and needs no clock-dependent offset.
+float raftNoise(float2 q, uint seed, out float2 grad) {
+    float2 i = floor(q), x = q-i;
+    float2 t = x*x*(3.0-2.0*x);
+    float a = hash21(i,seed), b = hash21(i+float2(1,0),seed);
+    float c = hash21(i+float2(0,1),seed), d = hash21(i+1,seed);
+    grad = 6.0*x*(1.0-x)*float2(lerp(b-a,d-c,t.y),lerp(c-a,d-b,t.x));
+    return lerp(lerp(a,b,t.x),lerp(c,d,t.x),t.y);
+}
 
-    // Advected material label.
-    float3 X = float3(p.x + fs.dx, wp.y * 1.4 + 1.37, p.y + fs.dz);
-    float pixelAA = saturate(pixFoot * 1.4);
-    float farAA = saturate(pixFoot * 2.4);
+// Three radially weighted sites on an equilateral lattice avoid square
+// terraces where the high-frequency film field crosses its drainage limit.
+float foamFloc(float2 x, uint seed) {
+    float2 cell = floor(x + (x.x+x.y)*0.36602540);
+    float2 d0 = x - cell + (cell.x+cell.y)*0.21132487;
+    float2 stepDir = d0.x > d0.y ? float2(1,0) : float2(0,1);
+    float2 d1 = d0 - stepDir + 0.21132487;
+    float2 d2 = d0 - 0.57735027;
+    float3 weight = max(0.0,1.0-2.0*float3(dot(d0,d0),dot(d1,d1),dot(d2,d2)));
+    weight *= weight;
+    float3 sample = float3(hash21(cell,seed),hash21(cell+stepDir,seed),hash21(cell+1,seed));
+    return dot(weight,sample) / max(dot(weight,1.0),1e-6);
+}
 
-    // Multi-scale turbulent breakup: large rafts, torn edges, fine bubbly porosity.
-    float n_cov  = foamNoise3D(X / 0.95, 72u);
-    float n_torn = foamNoise3D(X / 0.43 + float3(1.7, 0.3, -2.1), 73u);
-    float n_fine = foamNoise3D(X / 0.16 + float3(3.1, 1.7, 5.3), 74u);
-    float n_fil  = foamNoise3D(X / 0.075 + float3(-2.3, 4.1, 1.2), 79u);
-
-    // Coverage from physical air thickness; sublinear enough for thin rafts to show partial area,
-    // but without the old global blanket from tiny residual Ft.
-    float A_t = saturate(pow(max(Ft, 0.0) / 0.0032, 0.72));
-    float A_r = saturate(pow(max(Fr, 0.0) / 0.00016, 0.85));
-    float w = 0.045 + 0.075 * pixelAA;
-
-    float covT_ = foamUniformFromBell(0.34 * n_cov + 0.40 * n_torn + 0.26 * n_fine, 0.245);
-    float covR_ = foamUniformFromBell(0.34 * n_cov + 0.36 * n_fine + 0.30 * n_torn, 0.245);
-    float c_t = smoothstep(1.0 - A_t - w, 1.0 - A_t + w, covT_) * smoothstep(0.0, 0.10, A_t);
-    float c_r = smoothstep(1.0 - A_r - w, 1.0 - A_r + w, covR_) * smoothstep(0.0, 0.10, A_r);
-
-    // Thin edges break into bubble rafts and lace; dense cores stay coherent.
-    float thinT = saturate(1.0 - A_t * 1.35);
-    float thinR = saturate(1.0 - A_r * 1.35);
-    float porous = smoothstep(0.24, 0.62, n_fine * 0.52 + n_fil * 0.48);
-    c_t *= lerp(1.0, smoothstep(0.18, 0.62, n_torn * 0.55 + n_fil * 0.45), thinT * 0.75);
-    c_r *= lerp(1.0, smoothstep(0.20, 0.66, n_fine * 0.5 + n_fil * 0.5), thinR * 0.8);
-    // Porous bubbly perforation even inside thick whitewater: breaks smooth blobs into foam cells.
-    c_t *= 0.52 + 0.48 * porous;
-    c_r *= 0.55 + 0.45 * porous;
-    float covT = saturate(c_t * A_t);
-    float covR = saturate(c_r * A_r);
-
-    // Discrete bubble field (two parallax scales) for real bubble-scale structure:
-    // tiny discs, bright specular caps, dark meniscus rims, hydrated film between them.
-    float aS = clamp(fs.a_s, 1.2e-4, 4.0e-3);
-    // Visible bubble/floc clusters (centimetre scale) plus finer micro-bubble layer.
-    float bScale = 1.0 / max(0.035, 18.0 * aS);
-    float bScaleFine = 1.0 / max(0.014, 10.0 * aS);
-    float bubbleMask = 0.0, bubbleRim = 0.0, bubbleGlint = 0.0;
-    for (int layer = 0; layer < 2; ++layer) {
-        float scaleL = (layer == 0) ? bScale : bScaleFine;
-        float2 bp = X.xz * scaleL + float2(float(layer) * 13.7, float(layer) * 7.1);
-        float2 bf = bp - floor(bp) - 0.5;
-        int2 bc = int2(floor(bp));
-        float h = hash21(float2(bc), uint(131u + layer));
-        float h2 = hash21(float2(bc) + float2(19.0, 7.0), uint(137u + layer));
-        float br = 0.16 + 0.25 * h2;
-        float2 off = float2(hash21(float2(bc) + float2(3.0, 11.0), 133u),
-                            hash21(float2(bc) + float2(23.0, 5.0), 139u)) * 0.28;
-        float d = length(bf - off);
-        float present = step(0.54 - 0.22 * (covT + covR), h);
-        float aa = 1.0 - saturate((pixFoot * scaleL * 3.5) - 0.55);
-        aa = max(aa, 0.25 * (1.0 - farAA));
-        float disc = smoothstep(br, br * 0.68, d) * present * aa;
-        float rim = smoothstep(br * 1.12, br * 0.94, d) * smoothstep(br * 0.78, br * 0.92, d) * present * aa;
-        bubbleMask += disc * (layer == 0 ? 1.0 : 0.62);
-        bubbleRim += rim * (layer == 0 ? 1.0 : 0.55);
-        bubbleGlint += pow(saturate(1.0 - d / max(br, 1e-4)), 5.0) * present * aa;
+// At close range clusters of packed bubbles share films. Evaluate the two
+// nearest nuclei, using their distance difference for the film and the
+// nearest offset for the curved liquid normal. A single hash per site
+// supplies both jitter components and the local drainage variation.
+float foamFilm(float2 x, float width, out float2 tilt, out float drainage) {
+    int2 origin = int2(floor(x));
+    float nearest = 9.0, next = 9.0;
+    float2 center = 0;
+    float drainageRate = 0;
+    [unroll] for (int j=-1; j<=1; ++j) {
+        [unroll] for (int i=-1; i<=1; ++i) {
+            int2 site = origin + int2(i,j);
+            uint h = hashU(uint(site.x)*0x9E3779B1u ^ uint(site.y)*0x85EBCA77u ^ 0xF17321Fu);
+            float2 jitter = (float2(h&255u,(h>>8)&255u)-127.5)*(0.93/255.0);
+            float2 toSite = float2(site) + 0.5 + jitter - x;
+            float d = dot(toSite,toSite);
+            if (d < nearest) {
+                next = nearest;
+                nearest = d;
+                center = toSite;
+                drainageRate = float((h>>16)&255u) * (1.0/255.0);
+            } else {
+                next = min(next,d);
+            }
+        }
     }
-    bubbleMask = saturate(bubbleMask);
-    bubbleRim = saturate(bubbleRim);
-    bubbleGlint = saturate(bubbleGlint);
+    float gap = sqrt(next)-sqrt(nearest);
+    float film = 1.0-smoothstep(0.0,0.09+width,gap);
+    drainage = smoothstep(0.15,0.56,gap)*smoothstep(0.44,0.84,drainageRate);
+    tilt = center*(0.10+0.25*film);
+    return film;
+}
 
-    // Perturbed foam micro-normal from the noise gradient + bubble relief (gives 3D whitewater).
-    float eps = 0.035;
-    float h0 = foamNoise3D(float3(X.x / 0.42, X.y + 0.3, X.z / 0.42), 75u) * 0.55
-             + foamNoise3D(float3(X.x / 0.16, X.y + 1.1, X.z / 0.16), 76u) * 0.25;
-    float hx = foamNoise3D(float3((X.x + eps) / 0.42, X.y + 0.3, X.z / 0.42), 75u) * 0.55
-             + foamNoise3D(float3((X.x + eps) / 0.16, X.y + 1.1, X.z / 0.16), 76u) * 0.25;
-    float hz = foamNoise3D(float3(X.x / 0.42, X.y + 0.3, (X.z + eps) / 0.42), 75u) * 0.55
-             + foamNoise3D(float3(X.x / 0.16, X.y + 1.1, (X.z + eps) / 0.16), 76u) * 0.25;
-    float bump = lerp(0.22, 0.06, farAA);
-    float3 Nf = normalize(N + float3(-(hx - h0) / eps * bump, 0.0, -(hz - h0) / eps * bump));
+// In a resolved patch, all local gas lies inside the covered fraction. When
+// the footprint exceeds a patch, shade its optical average. This avoids both
+// painting an opaque film over trace concentrations and losing thin foam.
+float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 N,
+                           float3 L, float sh, float3 sunRad, float3 skyAmb,
+                           float pixFoot, float sedTint) {
+    float Ft = max(fs.Ft, 0.0), Fr = max(fs.Fr, 0.0);
+    float gas = Ft + Fr;
+    if (gas <= 1e-7) return col;
+    float area = foamCoverageOf(fs);
+    float a = clamp(fs.a_s, 1e-4, 4e-3);
+    float raft = Fr / gas;
+    float2 X = p + float2(fs.dx, fs.dz);
+    float3 Nf = N;
+    float rim = 0.0;
+    float coverage = area;
+    float thicknessFactor = 1.0;
+    float patchAA = 1.0 - smoothstep(0.08, 0.56, pixFoot);
+    if (patchAA > 0.0) {
+        float2 q = float2(0.8*X.x+0.6*X.y,0.8*X.y-0.6*X.x);
+        float2 gp, gt;
+        float pocket = raftNoise(1.95*q, 72u, gp);
+        float2 r = float2(0.6*q.x-0.8*q.y,0.6*q.y+0.8*q.x);
+        float bridge = raftNoise(5.70*r + gp*0.32, 73u, gt);
+        float fineAA = noiseAA(pixFoot,16.0);
+        float fleck = 0.5;
+        float floc = 0.0;
+        if (fineAA > 0.015) {
+            fleck = foamFloc(18.9*q + 0.53*gt,74u);
+            if (pixFoot < 0.023) {
+                floc = noiseAA(pixFoot,46.0)*(foamFloc(38.3*r + 0.84*gp + 0.38*gt, 75u)-0.5);
+            }
+            thicknessFactor += 0.74*fineAA*(fleck-0.5) + floc;
+        }
+        // Material stretches into connected sheets around open pockets.
+        // A broad transition integrates the contour over the pixel.
+        float ridge = 1.0 - abs(pocket*2.0-1.0);
+        float throat = bridge - 0.50 + 0.15*fineAA*(fleck-0.5);
+        float lace = exp(-120.0*throat*throat) - 0.25;
+        float score = 0.54*ridge + 0.46*bridge + 0.39*fineAA*(fleck-0.5) + 0.31*floc;
+        score += (0.14+0.13*raft)*lace*noiseAA(pixFoot,7.0);
+        float quantile = foamUniformFromBell(score - 0.079,0.173);
+        float width = clamp(0.06 + pixFoot*2.8,0.06,0.38);
+        float patch = smoothstep(1.0-area-width,1.0-area+width,quantile);
+        patch *= smoothstep(0.0,0.055,area);
+        // Some of the gas remains in unresolved films between patches.
+        coverage = lerp(area, patch, 0.95*patchAA);
+        float pores = smoothstep(0.14,0.36,floc) * smoothstep(0.14,0.60,fleck);
+        coverage *= 1.0 - 0.32*pores;
+        thicknessFactor += 0.18*pores;
+        float2 foamSlope = float2(0.8*gp.x-0.6*gp.y,0.6*gp.x+0.8*gp.y)*0.18
+                         + float2(0.96*gt.x+0.28*gt.y,0.96*gt.y-0.28*gt.x)*0.16*noiseAA(pixFoot,4.5);
+        Nf = normalize(N + float3(foamSlope.x,0,foamSlope.y)*patchAA);
+        if (pixFoot < 0.010 && coverage > 0.018) {
+            float spacing = clamp(15.0*a,0.010,0.024);
+            float detail = 1.0-smoothstep(0.08,0.41,pixFoot/spacing);
+            if (detail > 0.01) {
+                float2 xy = (q + 0.029*gt + 0.009*gp) / spacing;
+                float2 tilt;
+                float drain;
+                float film = foamFilm(xy,pixFoot/spacing,tilt,drain);
+                float2 slope = float2(0.8*tilt.x-0.6*tilt.y,0.6*tilt.x+0.8*tilt.y);
+                Nf = normalize(Nf + float3(slope.x,0,slope.y)*detail);
+                rim = detail*(0.32-film);
+                float voids = detail*drain*(0.59+0.28*raft);
+                coverage *= 1.0-voids;
+                thicknessFactor *= 1.0+0.09*detail;
+            }
+        }
+    }
+    if (coverage < 1e-4) return col;
 
-    // Effective slab optical thickness (thick whitecaps + thinner rafts).
-    float d_t = (Ft / 0.65) * c_t * covT * (0.62 + 0.65 * n_torn);
-    float d_r = (Fr / 0.75) * c_r * covR * (0.70 + 0.55 * n_fine);
-    float d_tot = d_t + d_r;
-    if (d_tot <= 1e-9) return col;
-
-    float a_m = max(fs.a_s, 1.5e-4);
-    float3 R_t, T_t, R_r, T_r;
-    foamKubelkaMunk(d_t, clamp(a_m, 1e-4, 4e-3), 0.65, fs.age, 3.0, float3(0.0), R_t, T_t);
-    foamKubelkaMunk(d_r, max(0.55 * a_m, 1e-4), 0.75, fs.age, 3.0, float3(0.0), R_r, T_r);
-    float3 R = saturate(R_t + R_r * (1.0 - R_t));
-    float3 T = T_r * T_t;
-
-    // Whitewater shading: sunlit scattering + cool sky fill, shaded by foam micro-normal,
-    // with dark bubble menisci and bright bubble-cap glints.
-    float ndl = saturate(dot(Nf, L));
-    float sunVis = lerp(0.50, 1.0, saturate(sh));
-    float skyLum = dot(skyAmb, float3(0.2126, 0.7152, 0.0722));
-    float3 ambient = lerp(skyAmb, float3(skyLum), 0.72) * float3(0.96, 0.99, 1.04);
-    float3 foamLight = sunRad * ndl * sunVis * 1.10 + ambient * 1.05 + float3(0.030, 0.032, 0.035);
-    float3 Rlit = R * foamLight;
-    float core = smoothstep(0.45, 0.98, covT + covR) * saturate(A_t * 1.15);
-    float3 whiteLit = sunRad * (ndl * 0.85 + 0.22) * sunVis * 1.15 + ambient * 1.25 + float3(0.045, 0.047, 0.050);
-    Rlit = lerp(Rlit, whiteLit, 0.48 * core);
-
-    // Thin edges glow warm from transmitted light; dense cores are bright neutral whitewater.
-    float sss = pow(saturate(dot(-V, L) * 0.5 + 0.5), 2.0) * exp(-1.4 * d_tot / max(0.55 * a_m + 0.010, 0.01));
-    Rlit += sunRad * float3(0.10, 0.14, 0.13) * sss * 0.22 * dot(R, float3(0.3333));
-
-    // Air/water meniscus darkening and bubble-cap highlights.
-    float meniscus = saturate(bubbleRim * (0.4 + 0.6 * covT)) * (1.0 - farAA * 0.65);
-    Rlit *= (1.0 - 0.30 * meniscus);
-    float glint = ggxSpec(Nf, L, V, 0.26) * ndl * sh;
-    float3 specCol = sunRad * (glint * 0.55 + bubbleGlint * (0.08 + 0.22 * glint)) * (0.5 + 0.5 * skyLum);
-    Rlit += specCol * saturate(0.35 + covT + covR);
-
-    // Spray mist / aerated halo around broken thin foam.
-    float mist = smoothstep(0.06, 0.42, covT + covR) * (1.0 - smoothstep(0.35, 0.85, covT + covR));
-    float3 mistCol = (sunRad * saturate(dot(N, L) * 0.6 + 0.4) * sunVis + ambient * 1.6) * (0.05 + 0.08 * n_fine);
-    Rlit += mistCol * mist * 0.6;
-
-    float opacity = saturate((covT + covR) * (1.0 - exp(-d_tot / max(0.55 * a_m + 0.0005, 0.0005))) * 1.15);
-    opacity = saturate(opacity + 0.10 * bubbleMask * saturate(covT + covR));
-    // Preserve underlying water colour on thin translucent edges; dense cores opaque.
-    float3 L1 = Rlit + T * col;
-    float3 L2 = lerp(col, L1, opacity);
-    L2 = lerp(L2, L2 * float3(0.94, 0.88, 0.79), saturate(sedTint) * 0.22);
-    outCover = saturate(covT + covR);
-    return L2;
+    // Two-stream solution for the combined gas volume at a packing fraction
+    // between the thick and raft limits. Ice-blue skylight remains coloured
+    // in shadow. Solar energy follows the surface normal and visibility.
+    float phi = lerp(0.65,0.75,raft);
+    float thickness = thicknessFactor * gas / max(phi*area,1e-6);
+    float3 R,T;
+    foamKubelkaMunk(thickness,a,phi,fs.age,3.0,
+                    saturate(sedTint)*float3(0.5,1.6,2.3),R,T);
+    float ndl = saturate(dot(Nf,L));
+    float3 light = skyAmb + sunRad * (ndl*sh/PI);
+    float3 scattered = R*light*(1.0-0.08*rim);
+    return lerp(col, scattered + T*col, coverage);
 }
 
 // ---------------------------------------------------------------- submerged bubble column
-// Two-stream extinction + reflectance for a bubble population (Gb [m air], a_b [m mean radius]).
-// Exact identity when bubbles.x == 0 (returns the legacy water-column color bit-for-bit).
-//   tau_b = (1-g) * (3*Gb*Q_ext/(4*a_b)) / max(V.y,0.25), g=0.85, Q_ext=2
-//   kappa = sqrt(tau_a*(tau_a + 2*tau_b)); R_wb = tau_b/(tau_a + tau_b + kappa)
-float3 applyBubbleColumn(float3 underwater, float3 bedLit, float3 trans, float3 L_inf,
-                         float depth, float viewY, float2 bubbles) {
-    if (!(bubbles.x > 1e-12) || !(bubbles.y > 1e-6) || !(depth > 0.0)) return underwater;
-    float sigma_b = 3.0 * bubbles.x * 2.0 / (4.0 * max(bubbles.y, 5e-5)); // [1/m]
-    float tau_b = 0.010 * sigma_b / max(viewY, 0.25);
-    tau_b = clamp(tau_b, 0.0, 2.0);
-    float3 tau_a = -log(clamp(trans, float3(1e-6, 1e-6, 1e-6), float3(1.0, 1.0, 1.0)));
-    float3 kappa = sqrt(tau_a * (tau_a + 2.0 * tau_b));
-    float3 Rwb = tau_b / max(tau_a + tau_b + kappa + 1e-6, 1e-6);
-    float3 Tbed = exp(-(tau_a + tau_b));
-    // water-column in-scatter term keeps the legacy asymptotic radiance and adds bubble
-    // backscatter (blue-weighted because water absorbs red first)
-    return Tbed * bedLit + L_inf * (1.0 - Tbed) + Rwb * L_inf * 0.12;
+// Transport optical depth of the bubble population with g=0.85 and
+// Qext=2. The unscattered fraction retains the refracted bed and column.
+float3 applyBubbleColumn(float3 water, float3 trans, float3 incident,
+                         float depth, float cosWater, float2 bubbles) {
+    if (bubbles.x <= 1e-12 || bubbles.y <= 1e-6 || depth <= 0.0) return water;
+    float tau = 0.225 * bubbles.x / (max(bubbles.y,1e-5)*max(cosWater,0.25));
+    tau = min(tau,12.0);
+    float3 tauWater = -log(clamp(trans,1e-6,1.0));
+    float3 k = sqrt(tauWater*(tauWater+2.0*tau));
+    float3 back = tau / max(tauWater+tau+k,1e-6);
+    return lerp(water,incident*back/PI,1.0-exp(-tau));
 }
 
 // ---------------------------------------------------------------- stranded dry foam crust
-// bed.z in legacy inventory units -> d = strand*0.05 m crust, a=0.3 mm, gamma_w=1.5,
+// bed.z in legacy inventory units -> d = strand*0.02 m crust, a=0.3 mm, gamma_w=1.5,
 // c_dirt=1.5, cracks from 3D noise at p+(dx,dz) frozen on bed, age aux.a.
 float3 applyStrandedFoam(float3 col, float2 p, float strand, float dx, float dz, float age,
                          float3 N, float3 L, float sh, float3 sunRad, float3 skyAmb,
@@ -311,10 +318,10 @@ float3 applyStrandedFoam(float3 col, float2 p, float strand, float dx, float dz,
     if (strand < 0.0018) return col;
     float avail = 1.0 - 0.55 * saturate(sheetCover);
     float3 X = float3(p.x + dx, 0.73, p.y + dz);
-    float crackN = foamNoise3D(X / 0.45, 81u);
+    float crackN = lerp(0.5,foamNoise3D(X / 0.45, 81u),noiseAA(pixFoot,2.22));
     float crack = smoothstep(0.28, 0.60, crackN);
     float A = saturate(strand / 0.05) * avail;
-    float d = strand * 0.05 * (0.22 + 0.78 * crack) * avail;
+    float d = strand * 0.02 * (0.22 + 0.78 * crack) * avail;
     float3 R, T;
     float3 dirt = float3(0.65, 1.0, 1.5) * 1.5;
     foamKubelkaMunk(d, 3.0e-4, 0.55, max(age, 60.0), 1.5, dirt, R, T);
@@ -327,72 +334,48 @@ float3 applyStrandedFoam(float3 col, float2 p, float strand, float dx, float dz,
     return lerp(col, outC, saturate(plane * 1.6));
 }
 
-// ---------------------------------------------------------------- far-field whitecaps (analytic)
-// TODO(w1 merge): replace the 6-swell phase/steepness lookup below with w1's WaveField/JONSWAP
-// WaveUB slots (swell + wind-sea comps) and its breaking probability P_b. Until then this uses
-// the current analytic swell parameters + wind speed U10 from u.p1.w:
-//   W(U10) = 3.84e-6 * U10^3.41 (Monahan & O'Muircheartaigh) -> zero below 3 m/s
-//   Ft_oc ~ Ft_ref * P_b * exp(-age_w/tau_t) * patchMask
-//   Fr_oc ~ raftYieldOcc * Ft_oc * (1 - exp(-age_w/tau_r))
-FoamSample oceanWhitecapSample(float2 p, float t, float swell, float foamParam,
-                               float breakSignal, float windSpeed, float depthGate,
-                               out float whiteCapOut, float pixFoot) {
+// The simulated coast and analytic sea have different state descriptions.
+// The latter uses the same phase-resolved wave spectrum as the displaced
+// mesh. Only a crest losing vertical support can form a resolved whitecap.
+// The mean wind-driven area provides the subpixel limit.
+FoamSample oceanWhitecapSample(float4 moment,
+                               float depthBreak, float depthGate, float pixFoot) {
     FoamSample f = zeroFoamSample();
-    whiteCapOut = 0.0;
-    float U10 = max(windSpeed, 0.0);
-    float W = 3.84e-6 * pow(U10, 3.41) * smoothstep(3.0, 5.0, U10);
-    float brk = saturate(breakSignal);
-    if (swell <= 0.01 || depthGate <= 1e-4 || (W <= 1e-7 && brk <= 0.005)) return f;
-    float fscale = 0.6 + 0.4 * saturate(foamParam / 0.85);
-    // Far-field whitecaps: wind whitecap probability AND local steepness/breaking crest bands.
-    whiteCapOut = saturate(max(W * depthGate * fscale, brk * depthGate * 0.85));
-    float patchFrac = saturate(max(W * depthGate * fscale * 1.28, brk * depthGate * 0.55));
-    if (patchFrac <= 1e-5) return f;
-
-    // TODO(w1): dominant component from WaveField/JONSWAP comps. In the current analytic
-    // 6-swell field j=0 (L=27m, dir=(0.18,0.9837)) always has the largest k*A.
-    const float L = 27.0;
-    const float dx = 0.1800;
-    const float dy = 0.9837;
-    float k = TAU / L;
-    float omega = sqrt(gravAccel() * k);
-    float bestPhase = omega * t - k * (dx * p.x + dy * (p.y - WAVE_Z0));
-    float phaseMod = bestPhase - floor(bestPhase / TAU) * TAU;
-    float ageW = phaseMod / max(omega, 1e-4); // seconds since crest
-    float fresh = exp(-ageW / 1.6);
-    float raft = 0.10 * (1.0 - exp(-ageW / 12.0));
-    float cg = omega / (2.0 * k);
-
-    // wave-group advected coordinates for non-repeating lateral fragmentation
-    float2 d0 = float2(dx, dy);
-    float2 q = p - d0 * (cg * t);
-    float along = dot(q, d0);
-    float2 crossDir = float2(-d0.y, d0.x);
-    float across = dot(q, crossDir) * 0.5;
-    float3 Xg = float3(along, 0.37, across);
-
-    // uniform hash cells (0.8 m along-crest x 0.4 m across) thresholded at area fraction
-    // patchFrac -> mean optical coverage tracks Monahan W(U10) within a few percent and has
-    // no repeating lattice autocorrelation; detail noise breaks up edges inside patches.
-    float cell = hash31(float3(floor(along / 0.8), 0.37, floor(across / 0.4)), 772u);
-    float pw = min(0.01, min(patchFrac, 1.0 - patchFrac) * 0.25 + 1e-6);
-    float patch = smoothstep(1.0 - patchFrac - pw, 1.0 - patchFrac + pw, cell);
-    // Sub-pixel hash cells alias into stipple/dots at distance: blend toward mean coverage.
-    float aaPatch = saturate(pixFoot / 0.55);
-    patch = lerp(patch, patchFrac, aaPatch);
-    if (patch <= 1e-4) return f;
-    float detail = 0.70 + 0.45 * foamNoise3D(Xg / 3.2, 773u);
-    detail = lerp(detail, 0.925, saturate(pixFoot / 0.8));
-    float amp = 0.82 + 0.18 * brk;
-    float Ft = (0.010 + 0.006 * brk) * patch * amp * depthGate * fresh * detail;
-    float Fr = Ft * raft * (0.7 + 0.6 * detail);
-    f.Ft = saturate(Ft);
-    f.Fr = saturate(Fr);
-    f.age = ageW;
-    f.dx = 0.0; f.dz = 0.0;
-    f.Ns = (f.Ft + f.Fr) / (4.1887902048 * 0.8e-3 * 0.8e-3 * 0.8e-3);
+    float fraction = u.wave.hdr[0].w * smoothstep(2.5,5.5,u.p1.w);
+    if (u.p2.z<=0.0 || depthGate <= 1e-5 || (fraction<=1e-7 && depthBreak<=1e-5)) return f;
+    float resolve = 1.0 - smoothstep(0.5,4.5,pixFoot);
+    float patch = 0.0;
+    float age = 0.0;
+    if (resolve>0.0 && moment.z > 1e-9) {
+        float omega = max(moment.w/(2.0*moment.z),0.12);
+        // Surface pressure anomaly in units of the current spectrum's
+        // standard deviation. Broad fronts can be at different depths.
+        float invSigma = rsqrt(max(moment.z,1e-7));
+        float pressure = moment.x * invSigma;
+        float trailing = -moment.y * invSigma;
+        age = atan2(max(trailing,0.0),max(0.20,pressure)) / omega;
+        float threshold = sqrt(max(-2.0*log(max(2.0*fraction,1e-7)),0.0))-0.44;
+        float width = 0.24 + saturate(pixFoot)*0.8;
+        float tail = saturate(trailing*0.75);
+        float power = pressure + 0.36*tail;
+        patch = smoothstep(threshold-width,threshold+width,power);
+        patch = max(patch,depthBreak*smoothstep(-0.1,1.2,pressure));
+        patch *= smoothstep(0.0,0.07,moment.x+0.30*abs(moment.y));
+    }
+    // Blend to mean coverage as crests become subpixel. Gas volumes and
+    // bubble number scale together, keeping bubble size independent of LOD.
+    patch = lerp(fraction,patch,resolve)*depthGate;
+    float fresh = exp(-age*0.85);
+    f.Ft = 0.0032*patch*fresh;
+    f.Fr = 0.00056*patch*(1.0-fresh);
+    f.age = age;
+    // Drift accumulates from the local time of formation.
+    // This keeps labels bounded where the two water domains overlap.
+    float2 drift = -u.wave.hdr[2].xy * (u.p1.w * 0.027 * age);
+    f.dx = drift.x; f.dz = drift.y;
+    f.a_s = 0.00060;
+    f.Ns = (f.Ft+f.Fr)/(4.1887902048*f.a_s*f.a_s*f.a_s);
     f.inside = 1.0;
-    foamDerive(f);
     return f;
 }
 

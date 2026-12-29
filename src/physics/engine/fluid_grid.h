@@ -3,6 +3,8 @@
 // GPU backend must implement the same equations/layout). SI units, depth-integrated (h [m],
 // qx,qy [m^2/s]), bed elevation z_b [m], surface eta = z_b + h.
 #include <algorithm>
+#include <array>
+#include <span>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -49,7 +51,9 @@ struct FluidGrid2D {
     double foamSubmergedVolumeM3() const;
     double foamMeanRadiusSurface() const;
     double foamMeanRadiusSubmerged() const;
-    void stepFoam(double dt);
+    // Pass both displacement spans to carry the surface material labels.
+    void stepFoam(double dt, std::span<double> dx = {}, std::span<double> dz = {},
+                  double maxAge = 600.0);
     double simTime = 0.0;
 
     double area() const { return cell * cell; }
@@ -66,6 +70,12 @@ struct FluidGrid2D {
     double step(double dt, const double windVel[3], double frameTime);
     void addBox(double cx, double cz, double halfX, double halfZ, double depth);
     double maxWaveSpeed() const;
+
+private:
+    // One row of shared face transfers suffices for an in-place FV sweep.
+    using FoamFlux = std::array<double, 8>;
+    std::vector<FoamFlux> foamFluxRow_;
+    void advectFoam(double dt, std::span<double> dx, std::span<double> dz);
 };
 
 } // namespace tl::phys

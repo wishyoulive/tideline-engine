@@ -472,7 +472,12 @@ float waveDispersionShoal(float k0, float depth, out float ks) {
 // pixFoot > 0 applies per-component footprint anti-aliasing for fragment normals.
 // MUST MATCH shaders/swash_sim.slang loadCell() ghost boundary and Renderer::evalWaveHeightCpu().
 float oceanWaveField(float2 p, float t, float depth, float pixFoot,
-                     out float2 grad, out float crest, out float foamBreak) {
+                     out float2 grad, out float crest, out float foamBreak,
+                     float3 footprint, out float4 breaking) {
+    // First two vertical acceleration moments and their quadrature,
+    // weighted by the same bands as the surface. An unresolved band
+    // contributes no breaking location at the current footprint.
+    float4 moment = 0.0;
     int n = int(u.wave.hdr[0].x + 0.5);
     float chopA = 0.55 * clamp(u.wave.hdr[2].w, 0.0, 2.0);
     float fade = smoothstep(0.0, 0.55, max(depth, 0.0)) * smoothstep(-0.02, 0.22, depth);
@@ -490,19 +495,29 @@ float oceanWaveField(float2 p, float t, float depth, float pixFoot,
         float4 B = u.wave.compB[i];
         bool displaced = (B.w < 3.5);
         float Ldeep = B.z;
-        if (pixFoot > 0.0 && pixFoot > Ldeep * 1.2) continue;
+        if (pixFoot > 0.0 && footprint.z > Ldeep*1.2) continue;
         float ks;
         float kl = waveDispersionShoal(A.z, depthEff, ks);
         float aEff = amp * ks * fade;
         float ph = B.x * t - kl * (A.x * p.x + A.y * (p.y - WAVE_Z0)) + B.y;
-        float s = sin(ph), c = cos(ph);
         float aa = 1.0;
         if (pixFoot > 0.0) {
-            float Ll = TAU / max(kl, 1e-4);
-            aa = exp(-pow(pixFoot / max(Ll, 1e-4), 1.6) * 1.2);
+            // Gaussian approximation to the pixel box. Integrate each
+            // component along its own direction at grazing angles.
+            float projected = dot(footprint.xy,A.xy);
+            float variance = footprint.z*footprint.z + projected*projected;
+            aa = exp(-variance*kl*kl*(1.0/24.0));
             if (aa < 1e-4) continue;
         }
-        float2 gComp = -aEff * kl * float2(A.x, A.y) * (c + chopA * cos(2.0 * ph)) * aa;
+        float s = sin(ph), c = cos(ph);
+        float harmonic = chopA * aa*aa*aa;
+        float2 gComp = -aEff * kl * A.xy * (c + harmonic*(2.0*c*c-1.0)) * aa;
+        // For eta = a(sin(ph) + b/2 sin(2ph)), -eta''/g measures
+        // unloading of the crest. The last component is its phase rate.
+        float force = aa*aEff*A.z;
+        moment += float4(force*s*(1.0+4.0*harmonic*c), force*(c+2.0*harmonic*(2.0*c*c-1.0)),
+            0.5*force*force*(1.0+4.0*harmonic*harmonic),
+            force*force*B.x*(1.0+8.0*harmonic*harmonic));
         if (displaced) {
             sumA += aEff;
             h += aEff * s * (1.0 + chopA * c);
@@ -521,8 +536,18 @@ float oceanWaveField(float2 p, float t, float depth, float pixFoot,
     float steep = length(g);
     float depthGate = (1.0 - smoothstep(0.35, 3.2, depth)) * smoothstep(0.015, 0.25, depth);
     foamBreak = smoothstep(0.055, 0.22, steep) * depthGate;
+    breaking = moment * float4(cap,cap,cap*cap,cap*cap);
     return h;
 }
+// Keep the original entry point. Vertex, camera and collision callers
+// require no moment or footprint calculations for an unfiltered point.
+float oceanWaveField(float2 p, float t, float depth, float pixFoot,
+                     out float2 grad, out float crest, out float foamBreak) {
+    float4 unused;
+    return oceanWaveField(p,t,depth,pixFoot,grad,crest,foamBreak,
+                          float3(0,0,pixFoot),unused);
+}
+
 float oceanWaveHeight(float2 p, float t, float swell, float depth,
                       Texture2D<float> hmap, SamplerState smp,
                       out float2 grad, out float crest, out float foamBreak) {
@@ -729,123 +754,103 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
                              Texture2D<float4> skyTex, SamplerState sampSky,
                              Texture2D<float4> reflTex, SamplerState sampClamp,
                              FoamSample foamState, float2 bubbles, float populationOn, float pixFoot) {
-    float3 Nflat = float3(0.0, 1.0, 0.0);
-    float cosT = saturate(dot(N, V));
-    float F = fresnelDielectric(cosT, 1.0, 1.333);
-    float3 E_sky = max(skyAmb, float3(0.0, 0.0, 0.0)) * PI;
+    float dep = max(depth,0.0);
+    float roughMultiplier = clamp(u.p2.w / 0.09,0.30,4.0);
+    float unresolved = u.wave.hdr[1].w;
+    // Carry the integrated slope variance into the microfacet lobe as the
+    // projected surface loses resolvable wavelengths. Mask backward-facing
+    // facets near grazing instead of folding every dark ray onto the horizon.
+    float waveRms = u.wave.hdr[0].z;
+    float packetStrength = saturate(u.p2.y*1.33)*smoothstep(0.006,0.27,dep);
+    float residual = unresolved * sqrt(max(0.18,1.0-0.89*packetStrength*packetStrength));
+    float alpha = clamp(roughMultiplier * lerp(residual,waveRms,
+                        smoothstep(0.015,0.85,pixFoot)),0.021,0.60);
+    float nv = saturate(dot(N,V));
+    float cosT = sqrt(nv*nv + alpha*alpha*0.35*(1.0-nv*nv));
+    float F = fresnelDielectric(cosT,1.0,1.333);
 
-    // ---- Snell-refracted path to the bed + two-stream spectral optics
-    float3 Vw = refract(-V, N, 1.0 / 1.333);
-    float vwy = max(-Vw.y, 0.20);
-    float dep = max(depth, 0.0);
-    float pathLen = dep / vwy;
-    float3 trans = exp(-(WATER_KD * dep + WATER_OPT_C * pathLen));
-    float3 Ed = sunRad * max(L.y, 0.0) * sh + E_sky * 0.92;
-    // Clear coastal water: spectral RRS plus a small depth-dependent volume-scatter term
-    // (Rayleigh/particulate) so shallow water reads turquoise/blue instead of a flat tinted bed.
-    float3 R_inf = WATER_RRS * float3(1.10, 1.16, 1.24) + float3(0.004, 0.026, 0.046);
-    float3 L_inf = Ed * R_inf * float3(0.88, 1.02, 1.16);
-    float3 underwater = bedLit * trans + L_inf * (1.0 - trans);
-    underwater += Ed * float3(0.004, 0.043, 0.060) * (1.0 - exp(-dep * 1.35)) * (0.45 + 0.55 * saturate(N.y));
-    // w3 submerged bubble column: extinction + scattering changes the water-column term;
-    // exact identity when bubbles.x == 0.
-    if (bubbles.x > 1e-12 && bubbles.y > 1e-6) {
-        underwater = applyBubbleColumn(underwater, bedLit, trans, L_inf, depth, V.y, bubbles);
-    }
-    // translucent sunlit crests / shallow volume scatter
-    float crest = saturate(length(float2(N.x, N.z)) * 2.0) * saturate(0.4 + 0.6 * depth);
-    underwater += sunRad * float3(0.020, 0.085, 0.095) * crest * (0.35 + 0.65 * sh) * 0.32;
-    // Backlit translucent wave crests (subsurface scattering through thin water lips).
-    float backLit = pow(saturate(dot(V, -L) * 0.5 + 0.5), 3.0) * saturate(N.y * 0.4 + 0.4);
-    underwater += sunRad * float3(0.035, 0.13, 0.12) * crest * backLit * 0.25 * sh;
+    // Spectral round trip to the substrate. Turbid mineral suspension
+    // preferentially scatters warmer light and reduces bed visibility.
+    float3 Vw = refract(-V,N,1.0/1.333);
+    float pathLen = dep/max(-Vw.y,0.2);
+    float3 mineral = saturate(sedTint)*float3(0.38,0.49,0.61);
+    float3 trans = exp(-(WATER_KD*dep + WATER_OPT_C*pathLen
+                         + mineral*(dep+pathLen)));
+    float3 Ed = sunRad*(saturate(L.y)*sh) + skyAmb*(0.92*PI);
+    float3 Rinf = lerp(WATER_RRS*float3(1.6,2.2,1.9),
+                       float3(0.061,0.054,0.038),saturate(sedTint));
+    float3 L_inf = Ed*Rinf;
+    float3 underwater = lerp(L_inf,bedLit,trans);
+    // Sunlight through the wave face on the side opposite the observer.
+    float against = saturate(-dot(V,L));
+    float slope = saturate(1.0-N.y);
+    float pathScatter = 1.0-exp(-dep*1.9);
+    float through = against*against*(0.12+3.0*sqrt(slope))*pathScatter;
+    underwater += sunRad*float3(0.003,0.025,0.021)*through*sh;
+    if (populationOn > 0.5)
+        underwater = applyBubbleColumn(underwater,trans,Ed,dep,-Vw.y,bubbles);
 
-    // ---- reflection: physical sky + wave-plane projective planar reflection (6-tap disk)
-    float3 R = reflect(-V, N);
-    R.y = max(R.y, 0.012);
+    // Reflection from a perturbed interface. Intersect the ray with the
+    // mean sea plane and add its angular displacement. A ray caught by
+    // the next wave sees diffuse water rather than a stretched sky stripe.
+    float3 R = reflect(-V,N);
+    float skyVisible = smoothstep(-alpha,alpha,R.y);
+    R.y = max(R.y,0.004);
     R = normalize(R);
-    float3 skyRefl = sampleSky(skyTex, sampSky, R);
-    float tPlane = (u.p1.z - wp.y) / max(R.y, 0.02);
-    // Displace the reflected ray even at mean sea level. Intersecting the
-    // tide plane alone yields t=0 there, leaving perfectly flat reflections.
-    float3 flatR = float3(-V.x, V.y, -V.z);
-    float3 hit = wp + R * clamp(tPlane, -0.2 * dist, 0.2 * dist)
-                    + (R - flatR) * min(0.36 * dist, 4.0);
-    float4 cq = reflWorldToClip(hit);
-    float3 pl = skyRefl;
-    if (cq.w > 1e-4 && u.p18.y > 0.0) {
-        float2 ndc = cq.xy / cq.w;
-        float2 base = ndc * 0.5 + 0.5;
-        if (base.x > 0.003 && base.x < 0.997 && base.y > 0.003 && base.y < 0.997) {
-            float sig = max(u.wave.hdr[1].w, 0.02);
-            float roughMul = clamp(u.p2.w / 0.09, 0.3, 4.0);
-            float blur = clamp(0.0009 + 0.0065 * sig * roughMul + dist * 0.000025, 0.0008, 0.018);
-            float2 bsc = float2(blur / max(u.camUp.w, 0.1), blur);
-            float2 uvC = clamp(base, float2(0.003, 0.003), float2(0.997, 0.997));
-            pl = reflTex.SampleLevel(sampClamp, uvC, 0.0).rgb * 0.36;
-            for (int k = 0; k < 5; k++) {
-                float ang = (float(k) + 0.5) * (TAU / 5.0);
-                float2 off = float2(cos(ang), sin(ang)) * bsc;
-                float2 uvs = clamp(base + off, float2(0.003, 0.003), float2(0.997, 0.997));
-                pl += reflTex.SampleLevel(sampClamp, uvs, 0.0).rgb * 0.128;
-            }
+    float3 skyRefl = sampleSky(skyTex,sampSky,R);
+    float3 refl = skyRefl;
+    if (u.p18.y>0.0 && planarStrength>0.0) {
+        float tPlane = (u.p1.z-wp.y)/max(R.y,0.03);
+        float3 flatR = float3(-V.x,V.y,-V.z);
+        float offset = dist * lerp(0.36,0.94,smoothstep(7.0,85.0,dist));
+        float3 hit = wp + R*clamp(tPlane,-0.16*dist,0.16*dist) + (R-flatR)*offset;
+        float4 cq = reflWorldToClip(hit);
+        float2 base = cq.xy/max(cq.w,1e-4)*0.5+0.5;
+        float2 edges = min(base,1.0-base);
+        float edge = smoothstep(0.006,0.09,min(edges.x,edges.y));
+        if (cq.w>1e-4 && edge>0.0) {
+            float blur = clamp(0.00065 + alpha*0.088 + dist*0.000024,0.0008,0.038);
+            float2 kernel = float2(blur/max(u.camUp.w,0.1),blur);
+            float2 x = kernel*float2(0.85,0.36);
+            float2 y = kernel*float2(-0.36,0.85);
+            float3 planar = reflTex.SampleLevel(sampClamp,base+x,0.0).rgb
+                          + reflTex.SampleLevel(sampClamp,base-x,0.0).rgb
+                          + reflTex.SampleLevel(sampClamp,base+y,0.0).rgb
+                          + reflTex.SampleLevel(sampClamp,base-y,0.0).rgb;
+            float weight = planarStrength*u.p18.y*edge*(1.0-0.24*smoothstep(15.0,200.0,dist));
+            weight *= 1.0 - 0.52*smoothstep(0.07,0.25,alpha);
+            refl = lerp(skyRefl,0.25*planar,saturate(weight));
         }
     }
-    // Planar reflection fades to physical sky reflection near screen edges (avoids clamped
-    // edge smear / vertical strip seams in the planar mirror target).
-    float2 baseEdge = cq.w > 1e-4 ? (cq.xy / cq.w) * 0.5 + 0.5 : float2(-1.0, -1.0);
-    float reflEdge = smoothstep(0.0, 0.08, baseEdge.x) * smoothstep(0.0, 0.08, 1.0 - baseEdge.x)
-                   * smoothstep(0.0, 0.08, baseEdge.y) * smoothstep(0.0, 0.08, 1.0 - baseEdge.y);
-    float wPl = planarStrength * clamp(u.p18.y, 0.0, 1.0) * (1.0 - 0.22 * (1.0 - exp(-dist * 0.003))) * reflEdge;
-    float3 refl = lerp(skyRefl, pl, saturate(wPl));
-    float3 col = lerp(underwater, refl, F);
+    refl = lerp(lerp(underwater,skyRefl,0.28),refl,skyVisible);
+    float3 col = lerp(underwater,refl,F);
 
-    // ---- direct sun glint: single GGX with Cox-Munk unresolved slope width + fine sparkle
-    float ndl = saturate(dot(N, L));
-    float roughMulG = clamp(u.p2.w / 0.09, 0.3, 4.0);
-    float alphaG = clamp(u.wave.hdr[1].w * roughMulG, 0.02, 0.65);
-    float spec = ggxSpecAlpha(N, L, V, alphaG);
-    col += sunRad * spec * ndl * sh * F;
-    // sparkling facets: tiny sun-aligned glints riding the resolved wave slope; band-limited by
-    // the water pixel footprint so far field stays clean (no shimmering noise carpet).
-    {
-        float3 Hh = normalize(L + V);
-        float ndh = saturate(dot(N, Hh));
-        float glintFade = exp(-pixFoot * pixFoot * 18.0 * 18.0 * 2.2);
-        if (glintFade > 0.02) {
-            float2 gp = floor(p * 34.0 + float2(0.6, -0.4) * time);
-            float gh = hash21(gp, 671u);
-            float gh2 = hash21(gp + float2(7.3, 2.1), 672u);
-            float gl = pow(ndh, 120.0) * smoothstep(0.55, 0.95, gh) * (0.35 + 0.65 * gh2);
-            col += sunRad * gl * ndl * sh * (0.35 + 0.65 * F) * glintFade * 0.85;
-        }
-    }
+    // The direct solar beam and the environment integrate different angles.
+    // Solar Fresnel uses incidence at the reflecting facet, V dot H. Use
+    // slope-space density and geometric masking for the finite glint width.
+    float ndl = saturate(dot(N,L));
+    float3 hSum = L+V;
+    float3 H = hSum * rsqrt(max(dot(hSum,hSum),1e-8));
+    float cosH = saturate(dot(N,H));
+    float cos2 = max(cosH*cosH,1e-4);
+    float a2 = alpha*alpha;
+    float D = exp((cos2-1.0)/(a2*cos2)) / (PI*a2*cos2*cos2);
+    float facetF = fresnelDielectric(saturate(dot(H,V)),1.0,1.333);
+    float mask = 2.0*ndl/max(ndl+sqrt(a2+(1.0-a2)*ndl*ndl),1e-6);
+    float visibility = mask/(2.0*max(nv+sqrt(a2+(1.0-a2)*nv*nv),1e-6));
+    col += sunRad*(D*facetF*visibility*sh*smoothstep(0.0,0.025,nv));
 
-    // ---- foam: layered population optics (default) or legacy scalar lace (A/B) ----
-    if (populationOn > 0.5) {
-        if (foamState.Ft + foamState.Fr > 1e-7) {
-            float covOut;
-            col = applyFoamPopulation(col, foamState, p, wp, N, V, L, sh, sunRad, skyAmb,
-                                      pixFoot, sedTint, covOut);
-        }
-    } else if (foamCoverage > 0.001) {
-        float2 fq = p * 1.65 + flow * time * 0.72;
-        float2 warp = float2(fbm2(fq * 0.85 + float2(11.3, 3.7), 2, 624u),
-                             fbm2(fq * 0.85 - float2(5.1, 17.2), 2, 625u)) * 1.35;
-        float l1 = fbm2(fq * 1.25 + warp, 3, 621u);
-        float l2 = fbm2(fq * 3.60 - warp * 0.55 - float2(time * 0.07, 0.0), 3, 622u);
-        float cells = worley2(fq * 5.60 + warp * 0.7, 623u);
-        float bubbles = smoothstep(0.02, 0.36, cells);
-        float lace = smoothstep(0.30, 0.68, l1 * 0.56 + l2 * 0.44);
-        float str = saturate(lace * 0.54 + bubbles * 0.46);
-        float cov = saturate(foamCoverage);
-        float dens = smoothstep(0.42 - 0.20 * cov, 0.86 - 0.20 * cov, cov * (0.14 + 1.00 * str));
-        dens *= saturate(cov * 1.7);
-        dens = saturate(dens * 1.02) * 0.92;
-        float3 foamCol = float3(0.92, 0.94, 0.95) * (float3(0.20, 0.24, 0.30) + sunRad * (0.09 + 0.16 * ndl) * lerp(0.5, 1.0, sh) + skyAmb * 0.62);
-        foamCol += sunRad * pow(hash21(p * 95.0 + flow * time, 451u), 18.0) * ndl * 0.35;
-        foamCol = lerp(foamCol, foamCol * float3(0.92, 0.84, 0.72), sedTint * 0.35);
-        col = lerp(col, foamCol, dens);
+    // Both simulation modes use the same optical response. The scalar
+    // tracer has no measured gas volume, so invert the area closure for
+    // a single fresh population and use a short back-trace of its flow.
+    if (populationOn < 0.5) {
+        foamState = zeroFoamSample();
+        foamState.Ft = -0.0028*log(max(0.01,1.0-foamCoverage));
+        foamState.dx = -flow.x*0.20;
+        foamState.dz = -flow.y*0.20;
     }
+    if (foamState.Ft + foamState.Fr > 1e-7)
+        col = applyFoamPopulation(col,foamState,p,N,L,sh,sunRad,skyAmb,pixFoot,sedTint);
     return col;
 }
 

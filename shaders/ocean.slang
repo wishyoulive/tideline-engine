@@ -1,7 +1,6 @@
-// Procedural ocean: swell/shallow-water wave field outside the swash simulation domain,
-// steepness/shoaling breaking whitecaps, and near-shore surface/foam/depth sampled directly
-// from the swash simulation state (bindings 8/9) inside the sim domain. Shared water optics
-// (WATER_SIGMA, scatter) keep the sim-to-ocean seam continuous.
+// Displaced spectral sea and shallow-water surface. The overlap uses the
+// solver depth, slope, sediment, flow, gas and bubble moments. Both water
+// meshes share the same optical response and atmospheric limit.
 #include "common.slang"
 
 [[vk::binding(1, 0)]] SamplerState sampClamp;
@@ -15,9 +14,8 @@
 [[vk::binding(12, 0)]] Texture2D<float> swashElevTex; // solver bed incl. rock obstacles (grid-centre R32F)
 [[vk::binding(11, 0)]] Texture2D<float4> footprintTex; // canonical footprint deformation (RGBA8)
 [[vk::binding(15, 0)]] Texture2D<float4> shoreTex;     // canonical shore state (RGBA32F)
-[[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // w3 population: Ft,Fr,Gb,Nb
-[[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // w3 population aux: dx,dz,Ns,age
-[[vk::binding(27, 0)]] Texture2D<float4> oceanFoamTex; // w3 reserved ocean foam field (placeholder)
+[[vk::binding(25, 0)]] Texture2D<float4> foamTex;      // surface air, submerged air and number
+[[vk::binding(26, 0)]] Texture2D<float4> foamAuxTex;   // material displacement, number and age
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
 [[vk::binding(18, 0)]] SamplerState sampNoise;
@@ -141,20 +139,124 @@ VSOut ocean_vs_main(VSIn i) {
     return o;
 }
 
+// Gravity-capillary packets fill the angular and frequency intervals below
+// the geometry spacing. Their envelopes move at group speed d(omega)/dk,
+// while each carrier travels at phase speed omega/k. A complex envelope
+// gives each packet independent amplitude and phase without per-frame noise.
+// xy is surface slope, zw is the vertical acceleration in g and quadrature.
+float4 windPacket(float2 p, float3 footprint, float time, float wavelength,
+                  float2 direction, float phase, float slope, inout float2 moments) {
+    float k = TAU / wavelength;
+    float along = dot(direction,footprint.xy);
+    // The finite-width packet spreads energy around its carrier. Include
+    // the envelope bandwidth on a very elongated grazing footprint.
+    float variance = along*along + footprint.z*footprint.z + 0.057*dot(footprint.xy,footprint.xy);
+    float filter = exp((-1.0/24.0)*k*k*variance);
+    float tension = 0.000072*k*k;
+    float g = gravAccel();
+    float omega = sqrt((g+tension)*k);
+    float cg = (g+3.0*tension)/(2.0*omega);
+    float x = dot(direction,p);
+    float y = dot(float2(-direction.y,direction.x),p);
+    // The generated smooth-noise channels are independent. Rotate the
+    // envelope lattice away from the travel direction, elongating crests.
+    float2 uv = float2(x-cg*time,y*0.68)/wavelength;
+    uv = float2(dot(uv,float2(0.8,0.6)),dot(uv,float2(-0.6,0.8)));
+    float2 envelope = cloudNoiseTex.SampleLevel(sampNoise,uv*0.089+phase,0).rg - 0.5;
+    float ph = omega*time - x*k + phase;
+    float c = cos(ph), s = sin(ph);
+    float2 z = float2(dot(envelope,float2(s,c)),dot(envelope,float2(c,-s)));
+    // The two generated channels have approximately 0.16 RMS. Normalise
+    // the random carrier to half the squared amplitude in each quadrature.
+    z *= 4.3*slope*filter;
+    moments += (0.5*slope*slope*filter*filter)*float2(1.0,2.0*omega);
+    return float4(-direction*z.y,z);
+}
+
+float4 windPacket(float2 p, float3 footprint, float time, float wavelength,
+                  float2 direction, float phase, float slope) {
+    float2 unused = 0;
+    return windPacket(p,footprint,time,wavelength,direction,phase,slope,unused);
+}
+
+float2 windSlope(float2 p, float3 footprint, float t, float depth, float energy,
+                 inout float4 moment) {
+    float speed = u.wave.hdr[0].y;
+    if (footprint.z > 5.0 || speed <= 0.0 || depth < 0.006 || u.p2.y<=0.0) return 0;
+    float2 wind = u.wave.hdr[2].xy;
+    float2 crossWind = float2(wind.y,-wind.x);
+    float2 q = float2(dot(crossWind,p),dot(wind,p));
+    float3 fp = float3(dot(footprint.xy,crossWind),dot(footprint.xy,wind),footprint.z);
+    float2 drift = q - float2(0.0,t*min(0.18*speed,2.5));
+    float4 gust = cloudNoiseTex.SampleLevel(sampNoise,drift*0.029,0);
+    // The largest packets add to the pressure moment that locates breaking.
+    // Capillary waves affect only the interface normal.
+    float2 stats = 0;
+    float4 packet = windPacket(q,fp,t,4.87,normalize(float2( 0.92,0.39)),0.8,0.30,stats)
+                  + windPacket(q,fp,t,3.45,normalize(float2(-0.23,0.97)),3.3,0.41,stats)
+                  + windPacket(q,fp,t,2.23,normalize(float2(-0.81,0.53)),2.9,0.36,stats)
+                  + windPacket(q,fp,t,1.45,normalize(float2( 0.34,0.94)),3.6,0.45,stats);
+    float2 dg = packet.xy;
+    float blur2 = fp.z*fp.z+0.057*dot(fp.xy,fp.xy);
+    if (blur2 < 1.0) {
+        dg += windPacket(q,fp,t,0.86,normalize(float2(-0.85,0.52)),0.3,0.39).xy
+            + windPacket(q,fp,t,0.56,normalize(float2( 0.10,1.00)),2.9,0.40).xy
+            + windPacket(q,fp,t,0.33,normalize(float2( 0.63,0.78)),1.1,0.37).xy
+            + windPacket(q,fp,t,0.23,normalize(float2(-0.32,0.91)),3.2,0.32).xy;
+        if (blur2 < 0.035) {
+            dg += windPacket(q,fp,t,0.134,normalize(float2(-0.65,0.76)),1.8,0.31).xy
+                + windPacket(q,fp,t,0.086,normalize(float2( 0.81,0.58)),5.9,0.28).xy
+                + windPacket(q,fp,t,0.045,normalize(float2(-0.22,0.87)),4.4,0.24).xy
+                + windPacket(q,fp,t,0.023,normalize(float2(-0.96,0.28)),0.6,0.19).xy;
+        }
+    }
+    float drive = sqrt(saturate(speed/3.0))*smoothstep(0.006,0.27,depth);
+    float gustAmp = 0.56 + 0.88*gust.a;
+    float turbulent = saturate(sqrt(max(energy,0.0))*1.25);
+    float strength = u.wave.hdr[1].w * drive * min(u.p2.y*1.33,1.0) * (gustAmp+0.5*turbulent);
+    moment += float4(packet.zw * strength,stats * (strength*strength));
+    return (crossWind*dg.x + wind*dg.y)*strength;
+}
+
+// The determinant of the refracted ray map controls the irradiance on
+// the bed. Reuse the same travelling packets as the interface. The local
+// curvature is -k times the pressure quadrature along the carrier direction.
+float focusedSunlight(float2 bottom, float t, float depth, float pixCaust) {
+    float3 beam = waterSunDir(u.sunDir.xyz);
+    float path = depth / beam.y;
+    float2 wind = u.wave.hdr[2].xy;
+    float2 surface = bottom + path*beam.xz;
+    float2 q = float2(dot(surface,float2(wind.y,-wind.x)),dot(surface,wind));
+    float3 fp = float3(0,0,pixCaust);
+    float2 d1 = normalize(float2(0.34,0.94));
+    float2 d2 = normalize(float2(-0.85,0.52));
+    float2 d3 = normalize(float2(0.10,1.00));
+    float strength = u.wave.hdr[1].w * min(u.p2.y*1.33,1.0) * sqrt(saturate(u.p1.w/3.0));
+    float bend = path * (beam.y-saturate(u.sunDir.y)/1.333) * strength;
+    float f1 = windPacket(q,fp,t,1.45,d1,3.6,0.45).z * (TAU/1.45);
+    float f2 = windPacket(q,fp,t,0.86,d2,0.3,0.39).z * (TAU/0.86);
+    float f3 = windPacket(q,fp,t,0.56,d3,2.9,0.40).z * (TAU/0.56);
+    float cf1 = bend*(f1*d1.x*d1.x + f2*d2.x*d2.x + f3*d3.x*d3.x);
+    float cf2 = bend*(f1*d1.y*d1.y + f2*d2.y*d2.y + f3*d3.y*d3.y);
+    float off = bend*(f1*d1.x*d1.y + f2*d2.x*d2.y + f3*d3.x*d3.y);
+    float ridge = abs((1.0-cf1)*(1.0-cf2)-off*off);
+    // Finite beam spread and integrated pixel width bound the gain on a fold.
+    float blur = 0.13 + 0.09*path + pixCaust;
+    float gain = sqrt((1.0+blur*blur)/(ridge*ridge+blur*blur));
+    float contrast = noiseAA(pixCaust, 1.3) * (1.0-smoothstep(2.5,6.0,path));
+    return lerp(1.0,clamp(gain,0.36,2.8),contrast);
+}
+
 [shader("fragment")]
 float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 wp = i.wp;
     float2 p = wp.xz;
     float t = u.p1.x;
     float tide = u.p1.z;
-    float swell = u.p2.x;
-    float foamParam = u.p2.z;
-    float roughParam = u.p2.w;
     float dbg = u.p6.z;
     float3 cam = u.camPosTime.xyz;
     float3 toCam = cam - wp;
     bool camUnder = (u.camFwd.w < 0.5) && (u.p6.w > 0.5);
-    (void)toCam;
     float dist = length(toCam);
     float3 V = toCam / max(dist, 1e-4);
     float2 uvS = i.pos.xy * u.p0.zw;
@@ -165,6 +267,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float pixelWidth = dist * (2.0 * u.camRight.w * u.p0.w);
     float pixelLength = pixelWidth / max(abs(V.y), 0.012);
     float pixFoot = lerp(sqrt(pixelWidth * pixelLength), pixelLength, 0.24);
+    float3 footprint = float3(V.xz*pixelLength,pixelWidth);
 
     // ---------------- simulation state inside the swash domain
     float inDom;
@@ -172,149 +275,44 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float4 bd = swashSample(bedTex, p, inDom);
     // 18 m blend band inside the seaward/lateral domain edges: sim state hands off smoothly to
     // the analytic spectral field (which shares the solver's boundary forcing).
-    float simRect = swashDomainWeight(p, 18.0);
-    float simH = inDom > 0.5 ? max(sw.r, 0.0) : 0.0;
-    float simF = inDom > 0.5 ? max(sw.a, 0.0) : 0.0;
-    float sed = inDom > 0.5 ? max(bd.g, 0.0) : 0.0;
-    float simW = simRect;
-    (void)simW;
-
-    float bed = heightSample(heightTex, sampClamp, p);
+    float simW = swashDomainWeight(p, 18.0);
+    float simH = max(sw.r, 0.0);
+    float simF = max(sw.a, 0.0);
+    float sed = simW*max(bd.g, 0.0);
+    // Dry solver cells expose the wet terrain. Avoid computing either the
+    // offshore spectrum or the population optics there.
+    if (simW > 0.98 && simH <= SWASH_DRY_EPS && dbg < 0.5) discard;
+    float bed = (simW<1.0 || dbg>0.5) ? heightSample(heightTex,sampClamp,p) : tide-simH;
     if (dbg > 9.5 && dbg < 14.5) return swashDebugView(dbg, sw, bd, inDom, bed, tide);
-    // w3 population textures are sampled at world xz with manual .Load bilinear (no sampler).
-    float foamInside;
-    FoamSample foamSim = sampleFoamPopulation(foamTex, foamAuxTex, p, foamInside);
-    // Dry cells inside the sim domain are terrain/wet sand (terrain shader owns the thin film).
     if (simW > 0.98 && simH <= SWASH_DRY_EPS) discard;
-
-    float wdepth = tide - bed;
-    float2 grad = float2(0.0, 0.0);
-    float crest = 0.0;
-    float foamBreak = 0.0;
-    // Solved cells use their own slopes and foam. Evaluate the ten-band
-    // analytic field only in open water and the boundary blend.
+    float wdepth = tide-bed;
+    float depthEff = max(0.0, lerp(wdepth,simH,simW));
+    if (depthEff <= 0.0 && dbg < 0.5 && !camUnder) discard;
+    float2 grad = 0;
+    float crest = 0, foamBreak = 0;
+    float4 moment = 0;
     if (simW < 1.0)
-        oceanWaveField(p, t, wdepth, max(pixFoot, 0.0), grad, crest, foamBreak);
+        oceanWaveField(p,t,wdepth,pixFoot,grad,crest,foamBreak,footprint,moment);
+    float2 velS = simW * clamp(sw.gb / max(simH, 0.001), -3.0, 3.0);
+    float2 hg = i.simSlope * (1.0 - smoothstep(0.25,3.0,pixFoot));
+    if (simW > 0.001 && pixFoot<0.24 && simH>0.001 && dot(velS,velS)>1e-6)
+        hg += flowRipples(p,velS,t,simH,pixFoot);
+    float2 slopes = lerp(grad,hg,simW) + windSlope(p,footprint,t,depthEff,bd.w*simW,moment);
+    float3 N = normalize(float3(-slopes.x,1.0,-slopes.y));
 
-    // ---- capillary / chop detail normal, anti-aliased by pixel footprint on the water plane
-    float noiseFade = 1.0 / (1.0 + dist * 0.026);
-    float2 wind = u.p12.xy;
-    float2 across = float2(wind.y, -wind.x);
-    float2 windP = float2(dot(p, across), dot(p, wind));
-    float2 drift = windP - float2(0, 0.20 * u.p1.w * t);
-    // Spatial variations in local wind bend the short wave fronts.
-    float2 waveP = windP + float2(vnoise2(drift*0.38, 553u)-0.5, vnoise2(drift*0.46, 554u)-0.5);
-    float2 dg = float2(0.0, 0.0);
-    {
-        float L; float A; float k; float w; float2 d; float ph; float aa;
-        // Factor the common pixel footprint out of the twelve power
-        // functions. The remaining wavelength terms are compile-time constants.
-        float footprintPower = -1.2 * pow(pixFoot, 1.6);
-        // Skip components whose pixel footprint anti-aliasing has faded them out (far ocean).
-        L = 2.35; if (pixFoot < L * 4.5) { A = 0.042; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.55, 1.0));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 0.4; dg += A * aa * k * d * cos(ph); }
-        L = 1.37; if (pixFoot < L * 4.5) { A = 0.026; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.7, 1.0));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 2.1; dg += A * aa * k * d * cos(ph); }
-        L = 0.82; if (pixFoot < L * 4.5) { A = 0.0150; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.25, 1.0));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 1.3; dg += A * aa * k * d * cos(ph); }
-        L = 0.47; if (pixFoot < L * 4.5) { A = 0.0072; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.35, 1.0));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 4.0; dg += A * aa * k * d * cos(ph); }
-        L = 0.27; if (pixFoot < L * 4.5) { A = 0.0034; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.8, 0.6));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 0.9; dg += A * aa * k * d * cos(ph); }
-        L = 0.16; if (pixFoot < L * 4.5) { A = 0.0019; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.62, 0.78));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 2.7; dg += A * aa * k * d * cos(ph); }
-        L = 0.095; if (pixFoot < L * 4.5) { A = 0.0011; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.34, -0.94));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 5.2; dg += A * aa * k * d * cos(ph); }
-        L = 0.055; if (pixFoot < L * 4.5) { A = 0.00065; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.92, 0.39));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 1.4; dg += A * aa * k * d * cos(ph); }
-        // Oblique / cross-shore wind-sea components (different headings & speeds): real sea
-        // surfaces have a 2D directional spread, breaking coherent shore-parallel stripe crests.
-        L = 5.8; if (pixFoot < L * 4.5) { A = 0.058; k = TAU / L; w = sqrt(gravAccel() * k) * 1.06; d = normalize(float2(0.88, 0.28));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 2.9; dg += A * aa * k * d * cos(ph); }
-        L = 3.4; if (pixFoot < L * 4.5) { A = 0.036; k = TAU / L; w = sqrt(gravAccel() * k) * 0.95; d = normalize(float2(-0.92, 0.36));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 0.7; dg += A * aa * k * d * cos(ph); }
-        L = 1.25; if (pixFoot < L * 4.5) { A = 0.012; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(0.22, -0.97));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 3.6; dg += A * aa * k * d * cos(ph); }
-        L = 0.68; if (pixFoot < L * 4.5) { A = 0.0052; k = TAU / L; w = sqrt(gravAccel() * k); d = normalize(float2(-0.96, -0.27));
-            aa = exp(footprintPower * pow(L, -1.6)); ph = k * dot(d, waveP) - w * t + 5.0; dg += A * aa * k * d * cos(ph); }
-    }
-    {
-        // Multi-scale non-periodic wind chop (cross directions + slow advection): breaks up the
-        // coherent spectral swell into irregular facets instead of parallel stripes.
-        float2 q1 = windP * float2(1.25, 1.9) + float2(0.35, -0.55) * t + float2(1.7, 3.1);
-        float2 q2 = windP * float2(3.1, 4.4) + float2(-0.5, -1.1) * t + float2(4.2, 0.8);
-        float2 q3 = windP * float2(0.58, 0.74) + float2(0.18, 0.29) * t + float2(7.3, 1.4);
-        float2 q4 = windP * float2(6.2, 5.1) + float2(1.3, -0.8) * t + float2(2.1, 6.6);
-        float2 q5 = windP * float2(11.0, 8.5) + float2(-1.7, 2.2) * t + float2(0.6, 4.9);
-        float aa1 = noiseAA(pixFoot, 1.4);
-        float aa2 = noiseAA(pixFoot, 3.4);
-        float aa3 = noiseAA(pixFoot, 0.7);
-        float aa4 = noiseAA(pixFoot, 6.5);
-        float aa5 = noiseAA(pixFoot, 10.5);
-        float2 g1 = float2(0.0, 0.0); if (aa1 > 0.02) noiseGrad2(q1, 551u, g1);
-        float2 g2 = float2(0.0, 0.0); if (aa2 > 0.02) noiseGrad2(q2, 552u, g2);
-        float2 g3 = float2(0.0, 0.0); if (aa3 > 0.02) noiseGrad2(q3, 553u, g3);
-        float2 g4 = float2(0.0, 0.0); if (aa4 > 0.02) noiseGrad2(q4, 554u, g4);
-        float2 g5 = float2(0.0, 0.0); if (aa5 > 0.02) noiseGrad2(q5, 555u, g5);
-        // wind patchiness: gust envelopes modulate chop energy spatially
-        float gust = 0.72 + 0.56 * fbm2(p * 0.055 + float2(0.13, -0.07) * t, 2, 556u);
-        dg += (g3 * 0.160 * aa3 + g1 * 0.175 * aa1 + g2 * 0.125 * aa2
-             + g4 * 0.078 * aa4 + g5 * 0.042 * aa5) * noiseFade * gust * (0.55 + 0.50 * swell);
-    }
-
-    float2 hg = i.simSlope * (1.0 - smoothstep(0.25, 3.0, pixFoot));
-    if (simW > 0.001 && pixFoot < 0.24 && simH > 0.001)
-        hg += flowRipples(p, clamp(sw.gb / simH, -3.0, 3.0), t, simH, pixFoot);
-    float depthEff = lerp(wdepth, simH, simW);
-    // ascending edges (portable smoothstep): 1 in shallow water, 0 in deep
-    float shallowMix = 1.0 - smoothstep(0.25, 2.5, depthEff);
-    // blend analytic swell slope (already shoal-scaled) with simulated free-surface slope
-    float chop = u.p2.y * sqrt(saturate(u.p1.w / 8.0)) * smoothstep(0.015, 0.36, depthEff);
-    dg = (dg.x * across + dg.y * wind) * chop * (1.0 + 0.18 * shallowMix) + lerp(grad, hg, simW);
-    float3 N = normalize(float3(-dg.x, 1.0, -dg.y));
-
-    // ---- foam: population optics blended across the 18 m sim-domain band, or legacy lattice
     float popOn = u.p7.w;
-    float slopeMag = length(grad);
-    float steepBreak = smoothstep(0.055, 0.22, slopeMag) * smoothstep(0.015, 0.25, wdepth);
-    float breakSignal = saturate(max(steepBreak, foamBreak));
-    float bubbleLace = 0.0;
+    float depthGate = smoothstep(0.004,0.030,depthEff);
     float whiteCap = 0.0;
-    float foamRaw = 0.0;
     FoamSample foamBlend = zeroFoamSample();
-    if (popOn > 0.5) {
-        // far-field analytic population whitecaps (wind U10 + current swell field)
-        // TODO(w1): drive from WaveUB/JONSWAP comps once w1 lands in this branch.
-        float whiteCapFar = 0.0;
-        float depthGate = smoothstep(0.004, 0.030, depthEff);
-        FoamSample foamFar = zeroFoamSample();
-        if (simW < 0.999) {
-            foamFar = oceanWhitecapSample(p, t, swell, foamParam, breakSignal,
-                                          u.p1.w, depthGate, whiteCapFar, pixFoot);
-            foamDerive(foamFar);
-        }
-        // Prefer the simulated foam when it exists; otherwise allow analytic breaking-crest
-        // foam from the same WaveUB field to show through inside the sim band as well.
-        float foamSimStrength = saturate((foamSim.Ft + foamSim.Fr) / 0.0012);
-        float wSimFoam = simW * saturate(0.40 + 0.60 * foamSimStrength);
-        foamBlend = blendFoamSamples(foamFar, foamSim, wSimFoam);
-        whiteCap = whiteCapFar * (1.0 - simW);
-        foamRaw = saturate((foamBlend.Ft + foamBlend.Fr) / 0.015);
-    } else if (simW < 0.98) {
-        float2 fq = float2(p.x * 0.50, p.y * 0.72 - t * 0.62);
-        float n1 = fbm2(fq, 3, 561u);
-        float n2 = fbm2(p * 2.1 + float2(0.35 * t, -0.85 * t), 2, 562u);
-        float n3 = fbm2(float2(p.x * 1.6, p.y * 2.2 - t * 1.0), 2, 563u);
-        float cells = worley2(float2(p.x * 1.15, p.y * 1.65 - t * 0.9), 571u);
-        float bubbles = smoothstep(0.12, 0.55, cells);
-        float laceFine = smoothstep(0.30, 0.62, fbm2(float2(p.x * 3.7, p.y * 4.3 - t * 1.3), 2, 564u));
-        float field = n1 * 0.45 + n2 * 0.35 + n3 * 0.20;
-        float laceTh = smoothstep(0.56, 0.74, field + 0.10 * bubbles);
-        bubbleLace = 0.35 + 0.40 * laceTh + 0.25 * bubbles + 0.20 * laceFine;
-        whiteCap = smoothstep(0.34, 0.82, breakSignal * (0.50 + 0.58 * foamParam) * bubbleLace);
-        whiteCap *= smoothstep(0.004, 0.030, wdepth);
-        whiteCap *= 1.0 - swashDomainWeight(p, 14.0);
-        foamRaw = breakSignal * bubbleLace;
+    if (simW > 0.0 && popOn > 0.5) {
+        float foamInside;
+        foamBlend = sampleFoamPopulation(foamTex,foamAuxTex,p,foamInside);
+    }
+    if (simW < 1.0) {
+        FoamSample offshore = oceanWhitecapSample(moment,foamBreak,depthGate,pixFoot);
+        whiteCap = foamCoverageOf(offshore);
+        if (simW>0.0) foamBlend = blendFoamSamples(offshore,foamBlend,simW);
+        else foamBlend = offshore;
     }
 
     // ---- water optics: shared physical shading with the beach thin-film sheet
@@ -325,19 +323,10 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float sh = shadowFactor(wp, ndl, shadowTex) * cloudShadowTrans(wp, L);
     float3 E_sky = skyIrradiance(skyTex, sampSky, L);
     float3 skyAmb = E_sky / PI;
-    float sedTint = saturate(sed * 20.0);
-    float2 velS = (simW > 0.5 && simH > 1e-3) ? clamp(float2(sw.g, sw.b) / max(simH, 1e-3), -3.0, 3.0) : float2(0.0, 0.0);
-
-    // Foam coverage [0..1]: population coverage from sampled layered state (sim + far blend)
-    // or legacy simF gate when swash.foam.population=0.
-    // Hybrid foam: physics comes from the new engine population state (legacyF in swashTex.a
-    // derived from Ft/Fr by the solver), while the look uses the restored procedural bubble-lace
-    // shading (never the archived population slab experiment).
-    float simCoverage = simFoamOpacity(simF);
-    float foamCoverage = lerp(whiteCap, simCoverage, simW);
-    foamCoverage *= smoothstep(0.004, 0.030, depthEff);
+    float sedTint = 1.0-exp(-sed*6.0/max(depthEff,0.08));
+    float foamRaw = popOn>0.5 ? foamCoverageOf(foamBlend) : lerp(whiteCap,simFoamOpacity(simF),simW);
+    float foamCoverage = foamRaw*depthGate;
     float foam = foamCoverage;
-    foamRaw = lerp(breakSignal * bubbleLace, simCoverage, simW);
     if (dbg > 24.5 && dbg < 27.5) {
         return foamDebugView(dbg, foamBlend.Ft, foamBlend.Fr, foamBlend.Gb, foamBlend.age, foamBlend.dx, foamBlend.dz, foamBlend.a_s, foamBlend.a_b, depthEff, V.y);
     }
@@ -391,46 +380,44 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         return float4(applyUnderwaterFog(underCol, cam, wp, sunRadFull, skyAmb), 1.0);
     }
 
-    // Substrate radiance seen through the water column + wave-focused caustics (Lambert 1/pi)
-    float3 sandAlb = sandBaseColor(p, 1.0);
-    // granular subaqueous bed: resolved mineral speckle / coarse grains seen through the column
-    {
-        float sandFade = exp(-pixFoot * pixFoot * 55.0 * 55.0 * 2.2);
-        float gy = vnoise2(p * 68.0 + float2(3.3, 8.6), 446u);
-        float gx = vnoise2(p * 29.0 + float2(7.1, 2.4), 447u);
-        float gz = vnoise2(p * 120.0 + float2(1.9, 5.2), 448u);
-        sandAlb *= 1.0 + (gy - 0.5) * 0.42 * sandFade + (gx - 0.5) * 0.30 + (gz - 0.5) * 0.30 * sandFade;
-        float darkG = smoothstep(0.66, 0.85, gx) * 0.24 + smoothstep(0.72, 0.88, gy) * 0.26 * sandFade;
-        sandAlb *= 1.0 - darkG;
-        float shellG = smoothstep(0.80, 0.93, gx) * 0.20 + smoothstep(0.84, 0.95, gz) * 0.30 * sandFade;
-        sandAlb = lerp(sandAlb, float3(0.76, 0.73, 0.66), shellG * 0.55);
+    // The apparent substrate moves with the refracted ray. Trace to a
+    // locally planar bed, then band-limit detail over its projected image.
+    float3 sandAlb = float3(0.382,0.336,0.270);
+    float focus = 1.0;
+    if (depthEff < 18.0 && pixFoot < 2.0) {
+        float3 T = refract(-V,N,1.0/1.333);
+        float2 bottom = p + T.xz * (depthEff / max(-T.y,0.20));
+        float bedFoot = max(pixFoot,depthEff*0.054);
+        float bedAA = noiseAA(bedFoot,0.64)*(1.0-smoothstep(9.0,18.0,depthEff));
+        sandAlb = lerp(sandAlb,sandBaseColor(bottom,1.0),bedAA);
+        if (bedFoot < 0.035) {
+            float grain = vnoise2(bottom*31.0,447u);
+            sandAlb *= 1.0+(grain-0.5)*0.38*noiseAA(bedFoot,29.0);
+        }
+        if (depthEff > 0.02 && depthEff < 6.0 && bedFoot<0.6 && L.y>0.0 && u.p1.w>0.0)
+            focus = lerp(1.0,focusedSunlight(bottom,t,depthEff,bedFoot),
+                         (1.0-foamCoverage)*smoothstep(0.02,0.18,depthEff)*bedAA);
     }
-    float3 sandBed = sandAlb * (sunRad * max(L.y, 0.0) * sh + E_sky * 0.92) / PI;
-    if (depthEff > 0.03 && depthEff < 1.3 && foamCoverage < 0.05) {
-        // Winding ridged caustic network (lines, not isolated dots) with footprint AA so it
-        // stays a coherent underwater light pattern at aerial/grazing views.
-        float pixCaust = dist * (2.0 * u.camRight.w / max(u.p0.y, 1.0)) / max(abs(V.y), 0.12);
-        float cf1 = fbm2(p * float2(1.15, 1.35) + float2(0.11 * t, -0.08 * t), 3, 591u);
-        float cf2 = fbm2(p * float2(2.30, 2.60) + float2(-0.09 * t, 0.12 * t), 2, 592u);
-        float ridge = abs(cf1 * 1.55 + cf2 * 0.60 - 1.05);
-        float caust = pow(saturate(1.0 - ridge), 3.0) * 2.0 * noiseAA(pixCaust, 1.3);
-        float caustFade = exp(-depthEff * 2.2) * smoothstep(0.03, 0.15, depthEff);
-        sandBed += sandAlb * sunRad * caust * caustFade * 0.45 * (0.35 + 0.65 * sh) / PI;
-    }
-
+    float3 sandBed = sandAlb * (sunRad * saturate(L.y) * sh * focus + E_sky * 0.92) / PI;
     float2 foamBubbles = float2(foamBlend.Gb, foamBlend.a_b);
     float3 col = shadeWaterSurfaceCore(p, wp, N, V, dist, depthEff, velS, foamCoverage, sedTint, t,
                                        sandBed, sunRad, skyAmb, L, sh, 1.0, uvS,
                                        skyTex, sampSky, reflTex, sampClamp,
-                                       foamBlend, foamBubbles, 0.0, pixFoot);
-    // simulated shallow-water sediment plume tint (resuspended sand from the solver)
-    col = lerp(col, col * float3(0.95, 0.88, 0.76), sedTint * 0.25 * (1.0 - exp(-depthEff * 0.8)));
+                                       foamBlend, foamBubbles, popOn, pixFoot);
 
-    float3 vdir = normalize(wp - cam);
+    float3 vdir = -V;
     float3 hazeCol = hazeColor(skyTex, sampSky, vdir);
     float fog = hazeFadeFactor(dist);
-    col = lerp(col, hazeCol, fog);
-    col += sunRad * 0.02 * fog * pow(saturate(dot(vdir, L)), 8.0);
+    float3 horizon = hazeCol + sunRad * 0.02 * pow(saturate(dot(vdir, L)), 8.0);
+    // At altitude the finite lateral bathymetry runs out before the ocean
+    // grid. Extend the atmospheric limit of the sky through these unobserved
+    // cells, tapering the support more gradually as the footprint grows.
+    float altitude = max(cam.y-tide,0.0);
+    float aerial = smoothstep(25.0,250.0,altitude);
+    float side = smoothstep(185.0,505.0,abs(p.x));
+    float span = clamp(0.56*altitude,140.0,5400.0);
+    fog = max(fog, aerial*side*smoothstep(-span,-10.0,p.y));
+    col = lerp(col,horizon,fog);
 
     // Handoff to the high-detail terrain sheet: ocean mesh fades in smoothly over a wider
     // continuous depth band driven by the bilinear bed (softens the waterline seam beyond the
@@ -439,6 +426,16 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     if (dbg > 2.5 && dbg < 4.5) {
         if (dbg < 3.5) return float4(saturate(foam), saturate(foamRaw), saturate(whiteCap), 1.0);
         return float4(saturate(wdepth / 3.0), saturate(wdepth / 10.0), 0.0, 1.0);
+    }
+    // A transparent drape must leave depth untouched. The sky is drawn
+    // after the water, including at dry vertices beyond the world heightmap.
+    if (alpha <= 0.0) discard;
+    // Beyond the finite terrain mesh the destination would be the black
+    // clear value. A shallow fringe there sees the same sky as a dry ray.
+    if (alpha < 1.0 && (abs(p.x) > 300.0 || p.y < -140.0 || p.y > 300.0)) {
+        float3 background = lerp(sampleSky(skyTex,sampSky,vdir),horizon,aerial);
+        col = lerp(background,col,alpha);
+        alpha = 1.0;
     }
     return float4(col, saturate(alpha));
 }

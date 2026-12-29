@@ -949,7 +949,6 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
 void CoastalSim::updateFoamAndStranding(double dt) {
     FluidGrid2D& g = *grid;
     const size_t n = static_cast<size_t>(nx) * static_cast<size_t>(ny);
-    const double invDx = 1.0 / cell;
     if (params.foamPopulation) {
         // sync new-engine foam population parameters
         // CPU stepFoam source has no foamGen prefactor; apply the same effective scaling as GPU FoamUB.
@@ -967,12 +966,23 @@ void CoastalSim::updateFoamAndStranding(double dt) {
         g.foamGBMax = std::max(0.0, params.foamGBMax);
         g.foamNSMax = std::max(1e6, params.foamNsMax);
         g.foamSources = params.foamGen > 0.0;
-        g.stepFoam(dt);
+        g.stepFoam(dt,foamDx,foamDz,std::max(1.0,params.foamAgeMax));
 
         const double strandCap = 0.08 * params.foamMax;
         const double S_STRAND = std::max(params.foamStrandScale, 1e-4);
         const double k_strand = params.foamKStrandMul * params.foamKRaft;
-        const double advMax = 32.0;
+        const double advMax = std::max(1.0,params.foamAdvMax);
+        // Wind supplies a potential area, not gas at every wet point. A
+        // resolved moving breaker overturns a 3 mm gas layer in 0.5 s.
+        double windRate = 0.0;
+        if (params.foamGen > 0.0 && params.windSpeed > 8.0 && params.foamCWind > 0.0) {
+            const double W = saturate(3.84e-6 * std::pow(params.windSpeed,3.41));
+            const double area = std::max(W-0.01,0.0) * saturate((params.windSpeed-8.0)/12.0);
+            // The excess area is conditional on the cell being a breaker.
+            // A 3% lower bound avoids magnifying the onset in light winds.
+            const double fraction = area / std::max(W,0.03);
+            windRate = (params.foamGen/0.25) * params.foamCWind * fraction * (0.003/0.5);
+        }
         for (size_t k = 0; k < n; ++k) {
             double Ft = std::max(0.0, g.Ft[k]), Fr = std::max(0.0, g.Fr[k]);
             double Gb = std::max(0.0, g.Gb[k]), Nb = std::max(0.0, g.Nb[k]), Ns = std::max(0.0, g.Ns[k]);
@@ -1008,12 +1018,17 @@ void CoastalSim::updateFoamAndStranding(double dt) {
             strandNew *= std::exp(-std::max(k_strand, 0.0) * dt);
             strandNew = clampd(strandNew, 0.0, strandCap);
 
-            // optional wind aeration (Monahan whitecap excess)
-            if (params.foamGen > 0.0 && params.windSpeed > 8.0 && hc > params.minDepth) {
-                const double W = 3.84e-6 * std::pow(params.windSpeed, 3.41);
-                const double S_wind = params.foamCWind * std::max(W - 0.01, 0.0) * saturate((params.windSpeed - 8.0) / 12.0);
+            if (windRate > 0.0 && breakInt_[k] > 0.07 && hc > 0.02) {
+                const double active = sstep(0.07,0.24,breakInt_[k]) * sstep(0.02,0.06,hc)
+                                    * saturate(std::sqrt(u*u+v*v)/0.65);
+                const double S_wind = windRate*active;
                 const double dFt = (1.0 - g.foamSubFrac) * S_wind * dt;
                 const double dGb = g.foamSubFrac * S_wind * dt;
+                if (dFt > 0.0) {
+                    const double keep = (Ft+Fr)/(Ft+Fr+dFt);
+                    foamDx[k] *= keep; foamDz[k] *= keep;
+                    g.foamAge[k] = keep*g.foamAge[k] + (1.0-keep)*dt;
+                }
                 Ft += dFt; Gb += dGb;
                 Ns += dFt / (FOUR_PI_3 * std::pow(g.foamAInjSurf, 3.0));
                 Nb += dGb / (FOUR_PI_3 * std::pow(g.foamAInjSub, 3.0));
@@ -1027,13 +1042,9 @@ void CoastalSim::updateFoamAndStranding(double dt) {
             g.Ft[k] = Ft; g.Fr[k] = Fr; g.Gb[k] = Gb; g.Nb[k] = Nb; g.Ns[k] = Ns;
             g.foam[k] = clampd((Ft + Fr) / 0.0035, 0.0, 1.0);
             stranded[k] = strandNew;
-            // Keep the procedural material label world-anchored; naively integrating u*dt without
-            // spatial transport produced divergent lens/contour artifacts in the foam shader.
-            foamDx[k] = 0.0;
-            foamDz[k] = 0.0;
-            (void)u; (void)v; (void)advMax;
+            foamDx[k] = clampd(safeVal(foamDx[k]),-advMax,advMax);
+            foamDz[k] = clampd(safeVal(foamDz[k]),-advMax,advMax);
         }
-        (void)invDx;
     } else {
         // legacy scalar branch already updated per substep; keep stranding decayed
         for (size_t k = 0; k < n; ++k) {

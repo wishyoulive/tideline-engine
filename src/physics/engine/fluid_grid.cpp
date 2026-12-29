@@ -85,49 +85,100 @@ double FluidGrid2D::foamMeanRadiusSubmerged() const {
     if(gas <= 1e-14 || num <= 1e-6) return 0.0;
     return std::cbrt(3.0 * gas / (4.0 * 3.14159265358979 * num));
 }
-void FluidGrid2D::stepFoam(double dt) {
-    if(Ft.empty() || dt <= 0.0) return;
-    size_t n = (size_t)nx * (size_t)ny;
-    auto advect = [&](std::vector<double>& f) {
-        std::vector<double> out = f;
-        std::vector<double> fx((size_t)std::max(0, nx - 1) * ny, 0.0), fz((size_t)std::max(0, ny - 1) * nx, 0.0);
-        for(int j = 0; j < ny; j++) for(int i = 0; i < nx - 1; i++) {
-            size_t a = (size_t)j * nx + i, b = a + 1;
-            double hL = h[a], hR = h[b];
-            double uL = hL > 1e-7 ? qx[a] / hL : 0.0, uR = hR > 1e-7 ? qx[b] / hR : 0.0;
-            double uf = 0.5 * (uL + uR);
-            fx[(size_t)j * (nx - 1) + i] = uf * (uf >= 0.0 ? f[a] : f[b]);
+void FluidGrid2D::advectFoam(double dt, std::span<double> dx, std::span<double> dz) {
+    const size_t n = size_t(nx) * ny;
+    const bool labels = dx.size() == n && dz.size() == n;
+    // The coastal solver calls this once per frame, which may be longer
+    // than its hydro substep. Bound the sum of outgoing Courant numbers
+    // by the largest speed on each axis, so a cell never gives away more
+    // gas than it has, including at a flow reversal.
+    double maxX = 0.0, maxZ = 0.0;
+    size_t first = n, last = 0;
+    for (size_t k = 0; k < n; ++k) {
+        if (Ft[k] > 0 || Fr[k] > 0 || Gb[k] > 0 || Ns[k] > 0 || Nb[k] > 0) {
+            first = std::min(first,k);
+            last = k;
         }
-        for(int j = 0; j < ny - 1; j++) for(int i = 0; i < nx; i++) {
-            size_t a = (size_t)j * nx + i, b = a + (size_t)nx;
-            double hL = h[a], hU = h[b];
-            double vL = hL > 1e-7 ? qy[a] / hL : 0.0, vU = hU > 1e-7 ? qy[b] / hU : 0.0;
-            double vf = 0.5 * (vL + vU);
-            fz[(size_t)j * nx + i] = vf * (vf >= 0.0 ? f[a] : f[b]);
-        }
-        double invDx = 1.0 / cell;
-        for(int j = 0; j < ny; j++) for(int i = 0; i < nx; i++) {
-            size_t k = (size_t)j * nx + i;
-            double div = 0.0;
-            if(i > 0) div -= fx[(size_t)j * (nx - 1) + (i - 1)];
-            if(i < nx - 1) div += fx[(size_t)j * (nx - 1) + i];
-            if(j > 0) div -= fz[(size_t)(j - 1) * nx + i];
-            if(j < ny - 1) div += fz[(size_t)j * nx + i];
-            out[k] = std::max(0.0, f[k] - dt * invDx * div);
-        }
-        f.swap(out);
+        if (h[k] <= 1e-7) continue;
+        const double invH = 1.0/h[k];
+        maxX = std::max(maxX, std::abs(qx[k])*invH);
+        maxZ = std::max(maxZ, std::abs(qy[k])*invH);
+    }
+    const double speed = maxX + maxZ;
+    if (first == n || !(speed > 0.0)) return;
+    // Match the emergency substep cap in CoastalSim. Beyond the cap
+    // limit travel, preserving mass and positivity even for oversized dt.
+    const int steps = int(std::clamp(std::ceil(speed*dt/cell),1.0,64.0));
+    const double scale = std::min(dt/(cell*steps),1.0/speed);
+    // Each internal face is evaluated exactly once. Both incident cells
+    // receive the same transfer with opposite signs. dx, dz and age are
+    // intensive properties, so move their first moments with the surface gas.
+    enum Component { Thick, Raft, Bubbles, SubCount, SurfCount, X, Z, Age };
+    auto face = [&](size_t here, size_t next, const std::vector<double>& q) {
+        const double a = h[here] > 1e-7 ? q[here]/h[here] : 0.0;
+        const double b = h[next] > 1e-7 ? q[next]/h[next] : 0.0;
+        const double fraction = 0.5*(a+b)*scale;
+        const size_t k = fraction >= 0.0 ? here : next;
+        const double gas = fraction*(Ft[k]+Fr[k]);
+        return FoamFlux{fraction*Ft[k], fraction*Fr[k], fraction*Gb[k],
+                        fraction*Nb[k], fraction*Ns[k], labels ? gas*dx[k] : 0.0,
+                        labels ? gas*dz[k] : 0.0, gas*foamAge[k]};
     };
-    advect(Ft); advect(Fr); advect(Gb); advect(Nb); advect(Ns);
+    auto surface = [](const FoamFlux& f) { return f[Thick]+f[Raft]; };
+    for (int step = 0; step < steps; ++step) {
+        // An upwind step can only reach the immediately adjacent row.
+        // Outside this support every transported scalar and flux is zero.
+        const int j0 = std::max(0,int(first/nx)-1-step);
+        const int j1 = std::min(ny,int(last/nx)+2+step);
+        foamFluxRow_.assign(size_t(nx), FoamFlux{});
+        for (int j = j0; j < j1; ++j) {
+            FoamFlux left{};
+            for (int i = 0; i < nx; ++i) {
+                const size_t k = size_t(j)*nx+i;
+                const FoamFlux right = i+1<nx ? face(k,k+1,qx) : FoamFlux{};
+                const FoamFlux up = j+1<j1 ? face(k,k+nx,qy) : FoamFlux{};
+                const FoamFlux& down = foamFluxRow_[i];
+                auto change = [&](int c) { return (left[c]-right[c])+(down[c]-up[c]); };
+                const double gas = Ft[k]+Fr[k];
+                Ft[k] = std::max(0.0,Ft[k]+change(Thick));
+                Fr[k] = std::max(0.0,Fr[k]+change(Raft));
+                Gb[k] = std::max(0.0,Gb[k]+change(Bubbles));
+                Nb[k] = std::max(0.0,Nb[k]+change(SubCount));
+                Ns[k] = std::max(0.0,Ns[k]+change(SurfCount));
+                const double moved = Ft[k]+Fr[k];
+                if (moved > 1e-14) {
+                    foamAge[k] = std::max(0.0,(foamAge[k]*gas+change(Age))/moved);
+                    if (labels) {
+                        // The incoming label was relative to its donor's
+                        // origin. Shift that origin by exactly one cell.
+                        const double ox = std::max(0.0,-surface(right))-std::max(0.0,surface(left));
+                        const double oz = std::max(0.0,-surface(up))-std::max(0.0,surface(down));
+                        dx[k] = (dx[k]*gas+change(X)+cell*ox)/moved;
+                        dz[k] = (dz[k]*gas+change(Z)+cell*oz)/moved;
+                    }
+                }
+                left = right;
+                foamFluxRow_[i] = up;
+            }
+        }
+    }
+}
+
+void FluidGrid2D::stepFoam(double dt, std::span<double> dx, std::span<double> dz, double maxAge) {
+    if (Ft.empty() || !(dt > 0.0) || !std::isfinite(dt) || !(cell > 0.0)) return;
+    const size_t n = size_t(nx) * ny;
+    advectFoam(dt,dx,dz);
     const double fourPi3 = 4.18879020478639;
     const double PI = 3.14159265358979;
     for(size_t k = 0; k < n; k++) {
-        double hh = std::max(0.0, h[k]);
-        double speed = hh > 1e-7 ? std::sqrt(qx[k]*qx[k] + qy[k]*qy[k]) / hh : 0.0;
-        double fr = speed / std::sqrt(gravity * std::max(hh, 1e-4));
-        double brk = smooth01(0.55, 1.10, fr);
-        // Only breaking bores with enough depth entrain air; thin-film runup spikes must not
-        // continuously seed foam. Cap entraining speed at a physical bore velocity.
-        if(foamSources && hh > 0.03 && brk > 0.0) {
+        const double previous = Ft[k]+Fr[k];
+        const double hh = std::max(0.0,h[k]);
+        // The same Froude threshold in squared momentum units. Clear
+        // water needs no square roots or bubble-radius calculation.
+        const double q2 = qx[k]*qx[k] + qy[k]*qy[k];
+        if (foamSources && hh>0.03 && q2>0.55*0.55*gravity*hh*hh*hh) {
+            const double speed = std::sqrt(q2)/hh;
+            const double brk = smooth01(0.55,1.10,speed/std::sqrt(gravity*hh));
             double vgen = std::min(speed, 3.0);
             double S_air = foamCBrk * brk * vgen * (0.5 + 0.5 * smooth01(0.01, 0.2, hh));
             double dFt = (1.0 - foamSubFrac) * S_air * dt;
@@ -143,6 +194,12 @@ void FluidGrid2D::stepFoam(double dt) {
             double frac = rise / std::max(Gb[k], 1e-15);
             Gb[k] -= rise; Nb[k] = std::max(0.0, Nb[k] * (1.0 - frac));
             Ft[k] += rise; Ns[k] += rise / (fourPi3 * std::pow(aB, 3.0));
+        }
+        // Breaking and buoyant rise add young gas at the current position.
+        if (Ft[k]+Fr[k] > previous) {
+            const double keep = previous/(Ft[k]+Fr[k]);
+            foamAge[k] *= keep;
+            if (dx.size()==n && dz.size()==n) { dx[k] *= keep; dz[k] *= keep; }
         }
         if(Gb[k] > 1e-14 && Nb[k] > 1e-9) {
             double aB = std::clamp(std::cbrt(3.0 * Gb[k] / (4.0 * PI * Nb[k])), 5e-6, foamAMax);
@@ -163,7 +220,7 @@ void FluidGrid2D::stepFoam(double dt) {
             double surf = std::max(Ft[k] + Fr[k], 1e-15);
             Fr[k] -= dF; Ns[k] = std::max(0.0, Ns[k] * (1.0 - dF / surf));
         }
-        foamAge[k] = std::min(600.0, foamAge[k] + dt);
+        foamAge[k] = std::min(maxAge, foamAge[k] + dt);
         Ft[k] = std::clamp(Ft[k], 0.0, foamFTMax);
         Fr[k] = std::clamp(Fr[k], 0.0, foamFRMax);
         Gb[k] = std::clamp(Gb[k], 0.0, foamGBMax);

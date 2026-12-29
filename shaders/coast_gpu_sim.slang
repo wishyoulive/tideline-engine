@@ -482,6 +482,23 @@ float faceVel(float fh, float hUp, float maxSpeed) {
     return clamp(v, -maxSpeed, maxSpeed);
 }
 
+// Age and the material coordinate are properties of the surface gas.
+// Move their first moments with Ft + Fr, then divide by the transported
+// surface inventory. Crossing a face also changes the receiving cell's
+// origin for X = p + d. Uniform flow therefore translates the pattern by
+// the travelled distance, even when the displacement starts at zero.
+float3 transportFoamLabels(FoamCell c, FoamCell L, FoamCell R, FoamCell D, FoamCell U,
+                           float local, float4 incoming, float cell) {
+    float keep = local * (c.q.x+c.q.y);
+    float4 gas = incoming * float4(L.q.x+L.q.y, R.q.x+R.q.y, D.q.x+D.q.y, U.q.x+U.q.y);
+    float total = keep + dot(gas,1.0);
+    if (total <= 1e-14) return c.aux.xyw;
+    float3 moment = keep*c.aux.xyw + gas.x*L.aux.xyw + gas.y*R.aux.xyw
+                  + gas.z*D.aux.xyw + gas.w*U.aux.xyw;
+    moment.xy += cell*(gas.yw-gas.xz);
+    return moment/total;
+}
+
 FoamCell advectFoam(FoamCell cC, FoamCell cL, FoamCell cR, FoamCell cD, FoamCell cU,
                     float fhRx, float fhLx, float fhRz, float fhLz,
                     float hC, float hL, float hR, float hD, float hU,
@@ -494,13 +511,16 @@ FoamCell advectFoam(FoamCell cC, FoamCell cL, FoamCell cR, FoamCell cD, FoamCell
     float4 qLx = (fhLx >= 0.0) ? cL.q : cC.q;
     float4 qRz = (fhRz >= 0.0) ? cC.q : cU.q;
     float4 qLz = (fhLz >= 0.0) ? cD.q : cC.q;
-    float4 aRx = (fhRx >= 0.0) ? cC.aux : cR.aux;
-    float4 aLx = (fhLx >= 0.0) ? cL.aux : cC.aux;
-    float4 aRz = (fhRz >= 0.0) ? cC.aux : cU.aux;
-    float4 aLz = (fhLz >= 0.0) ? cD.aux : cC.aux;
+    float nRx = (fhRx >= 0.0) ? cC.aux.z : cR.aux.z;
+    float nLx = (fhLx >= 0.0) ? cL.aux.z : cC.aux.z;
+    float nRz = (fhRz >= 0.0) ? cC.aux.z : cU.aux.z;
+    float nLz = (fhLz >= 0.0) ? cD.aux.z : cC.aux.z;
     FoamCell o;
     o.q = cC.q - dt * invDx * ((vRx * qRx - vLx * qLx) + (vRz * qRz - vLz * qLz));
-    o.aux = cC.aux - dt * invDx * ((vRx * aRx - vLx * aLx) + (vRz * aRz - vLz * aLz));
+    o.aux.z = cC.aux.z - dt * invDx * ((vRx * nRx - vLx * nLx) + (vRz * nRz - vLz * nLz));
+    float4 flux = float4(vLx,-vRx,vLz,-vRz) * (dt*invDx);
+    float keep = max(0.0,1.0 + dot(min(flux,0.0),1.0));
+    o.aux.xyw = transportFoamLabels(cC,cL,cR,cD,cU,keep,max(flux,0.0),1.0/invDx);
     o.q = float4(max(safeVal(o.q.x), 0.0), max(safeVal(o.q.y), 0.0), max(safeVal(o.q.z), 0.0), max(safeVal(o.q.w), 0.0));
     o.aux = float4(safeVal(o.aux.x), safeVal(o.aux.y), max(safeVal(o.aux.z), 0.0), max(safeVal(o.aux.w), 0.0));
     return o;
@@ -513,9 +533,8 @@ FoamCell diffuseFoam(FoamCell c, FoamCell L, FoamCell R, FoamCell D, FoamCell U,
     o.q.z = c.q.z + k * ((R.q.z - 2.0 * c.q.z + L.q.z) + (U.q.z - 2.0 * c.q.z + D.q.z));
     o.q.w = c.q.w + k * ((R.q.w - 2.0 * c.q.w + L.q.w) + (U.q.w - 2.0 * c.q.w + D.q.w));
     o.aux.z = c.aux.z + k * ((R.aux.z - 2.0 * c.aux.z + L.aux.z) + (U.aux.z - 2.0 * c.aux.z + D.aux.z));
-    float kd = k * 0.25;
-    o.aux.x = c.aux.x + kd * ((R.aux.x - 2.0 * c.aux.x + L.aux.x) + (U.aux.x - 2.0 * c.aux.x + D.aux.x));
-    o.aux.y = c.aux.y + kd * ((R.aux.y - 2.0 * c.aux.y + L.aux.y) + (U.aux.y - 2.0 * c.aux.y + D.aux.y));
+    // The turbulent exchange is local and has no mean drift.
+    o.aux.xyw = transportFoamLabels(c,L,R,D,U,1.0-4.0*k,k,0.0);
     o.q = float4(max(safeVal(o.q.x), 0.0), max(safeVal(o.q.y), 0.0), max(safeVal(o.q.z), 0.0), max(safeVal(o.q.w), 0.0));
     o.aux = float4(safeVal(o.aux.x), safeVal(o.aux.y), max(safeVal(o.aux.z), 0.0), max(safeVal(o.aux.w), 0.0));
     return o;
@@ -526,9 +545,9 @@ float foamRadiusFrom(float gasThickness, float numberDensity) {
     return pow(3.0 * gasThickness / (4.0 * SW_PI * numberDensity), 0.3333333333);
 }
 
-void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float kNew,
+void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float windBreaking, float kNew,
                 float dt, float foamGen, float windSpeed, float foamStrand, float foamMinDepth,
-                float foamMax, float u, float v, inout float strandNew, out float legacyF) {
+                float foamMax, inout float strandNew, out float legacyF) {
     float4 f0 = fub.f[0], f1 = fub.f[1], f2 = fub.f[2], f3 = fub.f[3];
     float4 f4 = fub.f[4], f5 = fub.f[5], f6 = fub.f[6];
     float kThick0 = max(f0.x, 0.0), kRaft = max(f0.y, 0.0), raftYield = f0.z, subFrac = saturate(f0.w);
@@ -555,7 +574,6 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float k
     float Hmix = clamp(h, 0.05, HmixMax);
 
     // ---- 1. air entrainment from breaking / TKE (+ optional wind aeration) ----
-    float dFtGen = 0.0;
     float fgen = max(foamGen, 0.0);
     if (fgen > 0.0) {
         // Deadband: only genuine breaking events entrain air. Without this gate, the small
@@ -564,23 +582,25 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float k
         float brkOn = sstep(0.07, 0.24, breakInt);
         float S_air = fgen * (C_brk * breakInt * brkOn * saturate(speed / 1.2)
                             + C_tke * saturate(breakInt * 4.0) * sqrt(max(kNew - 0.05, 0.0)));
-        float U10 = max(windSpeed, 0.0);
-        float W = 3.84e-6 * pow(U10, 3.41);
-        S_air += C_wind * max(W - 0.01, 0.0) * saturate((U10 - 8.0) / 12.0);
+        // Wind sets the potential whitecap area. Only a resolved moving
+        // breaker can inject that air. Convert dimensionless area to volume
+        // flux with a 3 mm gas layer replenished over a 0.5 s overturn.
+        if (windSpeed > 8.0 && C_wind > 0.0 && windBreaking > 0.07) {
+            float W = saturate(3.84e-6 * pow(windSpeed,3.41));
+            float active = sstep(0.07,0.24,windBreaking) * sstep(0.02,0.06,h)
+                         * saturate(speed / 0.65);
+            float area = max(W-0.01,0.0) * saturate((windSpeed-8.0)/12.0);
+            // Conditional coverage inside an active breaker.
+            float fraction = area / max(W,0.03);
+            S_air += (fgen/0.25) * C_wind * fraction * (0.003/0.5) * active;
+        }
         float dFt_gen = (1.0 - subFrac) * S_air * dt;
         float dGb_gen = subFrac * S_air * dt;
-        dFtGen = dFt_gen;
         Ft += dFt_gen;
         Gb += dGb_gen;
         Ns += dFt_gen / (fourPi3 * aInjSurf * aInjSurf * aInjSurf);
         Nb += dGb_gen / (fourPi3 * aInjSub * aInjSub * aInjSub);
     }
-    if (dFtGen > 0.0) {
-        float keep = surfOld / max(surfOld + dFtGen, 1e-15);
-        dx *= keep; dz *= keep;
-        age *= keep;
-    }
-
     // ---- 2. buoyant rise of submerged bubbles to surface ----
     if (Gb > 1e-14 && Nb > 1e-9) {
         aB = clamp(foamRadiusFrom(Gb, Nb), 1e-5, 2e-3);
@@ -593,6 +613,12 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float k
         Ns += dGb / (fourPi3 * max(aB * aB * aB, 1e-18));
     }
     if (Gb <= 1e-14) { Gb = 0.0; Nb = 0.0; }
+
+    if (Ft + Fr > surfOld) {
+        float keep = surfOld / (Ft + Fr);
+        dx *= keep; dz *= keep;
+        age *= keep;
+    }
 
     // ---- 3. Epstein-Plesset dissolution ----
     if (Gb > 1e-14 && Nb > 1e-9 && K_ep > 0.0) {
@@ -686,8 +712,6 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float k
         Fr += 0.70 * dF_in;
         float aR = max(0.5 * aS, 1e-5);
         Ns += dF_in / (fourPi3 * aR * aR * aR);
-        dx -= u * dt;
-        dz -= v * dt;
     }
     float k_strand = kStrandMul * kRaft;
     strandNew *= exp(-max(k_strand, 0.0) * dt);
@@ -1130,8 +1154,8 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float strandNew = strandC;
     if (usePop) {
         float legacyF = 0.0;
-        evolveFoam(fState, h, speed, foamBrk, kNew, dt, foamGen, windSpeed, foamStrand, foamMinDepth,
-                   foamMax, u, v, strandNew, legacyF);
+        evolveFoam(fState, h, speed, foamBrk, breakInt, kNew, dt, foamGen, windSpeed, foamStrand, foamMinDepth,
+                   foamMax, strandNew, legacyF);
         foam = legacyF;
         foamOut[int2(i, j)] = fState.q;
         foamAuxOut[int2(i, j)] = fState.aux;
