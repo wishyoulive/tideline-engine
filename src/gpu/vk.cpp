@@ -36,7 +36,9 @@ static std::string vkLowerCopy(const char* s){
     return r;
 }
 
-bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter, bool validate){
+bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter, bool validate,
+               bool requestRayQuery){
+    hasRayQuery = false;
 #ifdef TL_HEADLESS
     if(enableSurfaceExt || nativeWindow){
         fprintf(stderr, "[vk] Window surfaces unavailable in headless builds\n");
@@ -131,6 +133,7 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter,
         presentQueue = VK_NULL_HANDLE;
         presentFamily = 0;
         hasSurface = false;
+        hasRayQuery = false;
         initialized = false;
     };
 
@@ -270,6 +273,34 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter,
 
     VkPhysicalDeviceShaderDrawParametersFeatures draw{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES };
     draw.shaderDrawParameters = VK_TRUE;
+    // Vulkan 1.3 covers SPIR-V 1.4, descriptor indexing and the core
+    // device-address calls. Keep the existing adapter and queue selection
+    // even when inline ray queries are unavailable on the selected device.
+    const uint32_t baseExtensions = uint32_t(dexts.size());
+    VkPhysicalDeviceRayQueryFeaturesKHR ray{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR accel{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceBufferDeviceAddressFeatures address{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+    if(requestRayQuery && hasExt(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+       hasExt(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && hasExt(VK_KHR_RAY_QUERY_EXTENSION_NAME)){
+        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features.pNext=&address;
+        address.pNext=&accel;
+        accel.pNext=&ray;
+        vkGetPhysicalDeviceFeatures2(phys,&features);
+        VkFormatProperties format{};
+        vkGetPhysicalDeviceFormatProperties(phys,VK_FORMAT_R32G32B32_SFLOAT,&format);
+        if(address.bufferDeviceAddress && accel.accelerationStructure && ray.rayQuery &&
+           (format.bufferFeatures & VK_FORMAT_FEATURE_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR)){
+            // Request exactly the three bits used by TriangleScene, regardless
+            // of support for capture/replay, host builds or indirect commands.
+            address={VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,&accel,VK_TRUE};
+            accel={VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,&ray,VK_TRUE};
+            draw.pNext=&address;
+            dexts.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+            dexts.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+            dexts.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        }
+    }
     VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     dci.pNext = &draw;
     dci.queueCreateInfoCount = qciCount;
@@ -278,6 +309,14 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter,
     dci.ppEnabledExtensionNames = dexts.empty() ? nullptr : dexts.data();
     dci.pEnabledFeatures = &feats;
     vr = vkCreateDevice(phys, &dci, nullptr, &device);
+    if(vr!=VK_SUCCESS && draw.pNext && vr!=VK_ERROR_DEVICE_LOST){
+        fprintf(stderr,"[vk] Optional ray features rejected (%s), retrying raster device\n",vkResultStr(vr));
+        draw.pNext=nullptr;
+        dci.enabledExtensionCount=baseExtensions;
+        dci.ppEnabledExtensionNames=baseExtensions ? dexts.data() : nullptr;
+        device=VK_NULL_HANDLE;
+        vr=vkCreateDevice(phys,&dci,nullptr,&device);
+    }
     if(vr != VK_SUCCESS){
         fprintf(stderr, "[vk] vkCreateDevice failed: %s\n", vkResultStr(vr));
         device = VK_NULL_HANDLE;
@@ -285,6 +324,11 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter,
         return false;
     }
     volkLoadDevice(device);
+    hasRayQuery = draw.pNext && vkGetBufferDeviceAddress && vkGetAccelerationStructureBuildSizesKHR &&
+                  vkCreateAccelerationStructureKHR && vkDestroyAccelerationStructureKHR &&
+                  vkGetAccelerationStructureDeviceAddressKHR && vkCmdBuildAccelerationStructuresKHR;
+    if(requestRayQuery)
+        fprintf(stderr,"[vk] Ray queries %s\n",hasRayQuery ? "enabled" : "unavailable, using raster lighting");
     if(hasSurface && (!vkCreateSwapchainKHR || !vkGetSwapchainImagesKHR || !vkAcquireNextImageKHR ||
                       !vkQueuePresentKHR || !vkDestroySwapchainKHR)){
         fprintf(stderr, "[vk] swapchain device procedures missing\n");
@@ -319,6 +363,7 @@ bool Gpu::init(bool enableSurfaceExt, void* nativeWindow, const char* gpuFilter,
     vmaFns.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
     VmaAllocatorCreateInfo aci{};
     if(hasMemoryBudget) aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+    if(hasRayQuery) aci.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
     aci.instance = instance;
     aci.physicalDevice = phys;
     aci.device = device;
@@ -374,6 +419,7 @@ void Gpu::shutdown(){
     presentQueue = VK_NULL_HANDLE;
     presentFamily = 0;
     hasSurface = false;
+    hasRayQuery = false;
     initialized = false;
 }
 

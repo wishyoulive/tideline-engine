@@ -38,6 +38,7 @@ struct Gpu {
     bool hasMemoryBudget = false;
     VkDeviceSize localTextureBudget(VkDeviceSize resident = 0) const;
     bool hasSwapchainExt = false;
+    bool hasRayQuery = false; // KHR_ray_query and its acceleration structure dependencies enabled
     bool initialized = false;
     // Windowed presentation (created when nativeWindow != nullptr)
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -46,7 +47,8 @@ struct Gpu {
     bool hasSurface = false;
 
     // Headless callers keep using gpu.init(false). Windowed: gpu.init(true, hwnd, gpuNameFilterOrNull).
-    bool init(bool enableSurfaceExt, void* nativeWindow = nullptr, const char* gpuFilter = nullptr, bool validate = false);
+    bool init(bool enableSurfaceExt, void* nativeWindow = nullptr, const char* gpuFilter = nullptr,
+              bool validate = false, bool requestRayQuery = false);
     void shutdown();   // also destroys surface (after device) when one was created
 
     // Memory
