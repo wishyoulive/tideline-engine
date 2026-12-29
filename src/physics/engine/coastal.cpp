@@ -533,7 +533,7 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
         }
     });
 
-    // 2) z-faces (face f between rows f-1 and f; f=0 is seaward Flather ghost, f=NY wall)
+    // 2) z-faces. The landward wall opens only over a prescribed inlet.
     auto swapCell = [](Cell c, Slope s) -> std::pair<Cell, Slope> {
         std::swap(c.u, c.v); std::swap(c.qx, c.qy);
         std::swap(s.du, s.dv);
@@ -558,6 +558,15 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                     R = cellAt(i, 0, time);
                 } else if (f == NY) {
                     L = cellAt(i, NY - 1, time); R = mirrorGhost(i, NY - 1, 0, 1);
+                    const auto& river=params.river;
+                    const double q=river.meanFlux(x0+i*cell,cell);
+                    if(q>0){
+                        const size_t fi=static_cast<size_t>(f)*NX+i;
+                        fhz[fi]=-q;
+                        fmxzz[fi]=-q*river.vx;
+                        fmyzz[fi]=fmyzzR[fi]=0.5*gravity*L.h*L.h-q*river.vz;
+                        continue;
+                    }
                 } else {
                     L = cellAt(i, f - 1, time); R = cellAt(i, f, time);
                     const size_t kl = static_cast<size_t>(f - 1) * NX + i;
@@ -611,7 +620,7 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 const double fzRt = fhz[fzR], fzLt = fhz[fzL];
                 const double cR = fhR >= 0.0 ? conc(i, j) : (i + 1 < NX ? conc(i + 1, j) : conc(i, j));
                 const double cL = fhL >= 0.0 ? conc(i - 1, j) : conc(i, j);
-                const double cU = fzRt >= 0.0 ? conc(i, j) : (j + 1 < NY ? conc(i, j + 1) : conc(i, j));
+                const double cU = fzRt >= 0.0 ? conc(i, j) : (j + 1 < NY ? conc(i, j + 1) : 0.0);
                 const double cD = fzLt >= 0.0 ? conc(i, j - 1) : conc(i, j);
                 const double sedFlux = (fhR * cR - fhL * cL) + (fzRt * cU - fzLt * cD);
                 double sn = sed[k] - dtInvDx * sedFlux;

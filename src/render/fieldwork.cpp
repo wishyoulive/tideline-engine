@@ -65,7 +65,7 @@ bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     s.contactTime=foliage.motion.elapsed();
     s.contactTicks=foliage.motion.ticks;
     s.contactDropped=foliage.motion.dropped;
-    s.seed=world->seed; s.planet=world->isPlanet;
+    s.seed=world->seed; s.planet=world->isPlanet; s.river=world->riverMode();
     s.latitude=world->latitude; s.longitude=world->longitude; s.sector=world->planetSector;
     s.eye=cam.pos; s.yaw=cam.yawDeg; s.pitch=cam.pitchDeg;
     s.fov=cam.fovDeg;

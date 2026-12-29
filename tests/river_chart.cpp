@@ -1,5 +1,6 @@
 #include "world/world.h"
 #include "world/drainage.h"
+#include "sim/river.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -45,12 +46,22 @@ void audit(const World& w,const PlanetDrainage& d) {
 
     const double visible=r.fluxM3s(west,east);
     CHECK(visible>0 && visible<=r.dischargeM3s);
+    auto inlet=riverInlet(r,1);
+    CHECK(near(inlet.vz,-r.velocityMps) && near(inlet.vx,inlet.vz*r.sourceDxDz));
+    RiverSection section(r,r.sourceZ,1);
+    double depth=0,qx=0,qz=0;
+    section.apply(r.sourceX,r.sourceZ*r.slope-r.depthM,0,depth,qx,qz);
+    CHECK(near(depth,r.depthM) && near(qz,-r.fluxM2s(r.sourceX)));
+    CHECK(near(qx,qz*r.sourceDxDz,1e-5));
     // Equal integrated inflow for the 2 m, CPU and GPU control volumes.
     for(int count:{128,384,1024}) {
         double sum=0;
         for(int i=0;i<count;++i) {
-            double q=r.fluxM3s(west+(east-west)*i/count,west+(east-west)*(i+1)/count);
+            double dx=(east-west)/count;
+            double x=west+i*dx;
+            double q=r.fluxM3s(x,x+dx);
             CHECK(q>=0);
+            CHECK(near(q,inlet.meanFlux(x,dx)*dx,1e-10));
             sum+=q;
         }
         CHECK(near(sum,visible));

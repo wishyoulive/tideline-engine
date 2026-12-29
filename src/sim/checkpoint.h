@@ -39,7 +39,7 @@ struct Region {
 
 struct Checkpoint : Region {
     uint32_t seed=1337;
-    bool planet=false, survival=false;
+    bool planet=false, river=false, survival=false;
     int64_t sector=0;
     double latitude=0, longitude=0, time=0, density=1;
     V3 eye{};

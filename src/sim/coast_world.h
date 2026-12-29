@@ -19,10 +19,12 @@ public:
     float initialMaxDepth = 0.0f;
     int initialWetCells = 0;
     int initMode = 0;
+    RiverChart river;
 
     bool init(const World& world, const std::string& mode, float seaLevel, double capillary);
     static phys::CoastalMaterial materialAt(const World& world,double x,double z);
     void applyInitialWaveField(const float waveUbo[23][4]);
+    void applyRiverCurrent();
     void readParams();
     void receiveRunoff(const phys::Hydrology& source);
     void step(double time, float dt, const float waveUbo[23][4],

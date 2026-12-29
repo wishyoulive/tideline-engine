@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "sim/coast_contract.h"
+#include "physics/engine/river_inlet.h"
 #include "world/world.h"
 
 namespace tl {
@@ -18,6 +19,7 @@ static_assert(sizeof(FoamUB) == 192, "FoamUB must be 192 bytes");
 
 // ---------------------------------------------------------------- runtime parameter snapshot
 struct SwashParams {
+    phys::RiverInlet river;
     float enabled      = 1.0f;
     float friction     = 0.025f;
     float infiltration = 2e-4f;

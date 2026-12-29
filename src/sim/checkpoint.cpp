@@ -282,11 +282,13 @@ void region(Archive<reading>& a, R& s, uint32_t version){
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=10;
+    uint32_t tag=0x45444954, version=11;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>10) return false;
+    if(tag!=0x45444954 || version<1 || version>11) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
+    if(version>=11) a(s.river);
+    if(s.river && !s.planet) return false;
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||
        std::abs(s.eye.x)>1e5 || std::abs(s.eye.z)>1e5 || std::abs(s.yaw)>360 || std::abs(s.pitch)>90 ||
        s.sector< -150000 || s.sector>150000) return false;

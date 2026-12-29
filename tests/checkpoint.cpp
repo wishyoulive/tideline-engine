@@ -18,7 +18,7 @@ int main(){
     std::ofstream("invalid.pack")<<"tideline-pack 1\nwind 7\nunknown 5\n";
     assert(!loadPack("invalid.pack",p) && p.get("wind")==2.25);
     Checkpoint s;
-    s.seed=999; s.planet=true; s.latitude=5.5; s.longitude=-179.8; s.sector=-1;
+    s.seed=999; s.planet=true; s.river=true; s.latitude=5.5; s.longitude=-179.8; s.sector=-1;
     s.player.waterKg=1.4; s.survival=true;
     auto& w=s.work;
     assert(!w.build(1,0,0,true,false));
@@ -68,6 +68,7 @@ int main(){
     assert(loaded.load("test.sav"));
     assert(loaded.work.camps.at(0).membrane.snapshot()==roof.snapshot());
     assert(loaded.survival && loaded.seed==999 && loaded.sector==-1 && loaded.items[0].stowed);
+    assert(loaded.planet && loaded.river);
     assert(loaded.strikes.size()==1 && loaded.strikes[0].rock==3 && loaded.strikes[0].energy==90);
     assert(loaded.player.waterKg==1.4 && loaded.crabs[0].x==-17.3);
     assert(loaded.reservoirs[150].snow==0.127 && loaded.footprints[27]==0xa23fee);

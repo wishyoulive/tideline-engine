@@ -7,6 +7,7 @@
 // write simulation state.
 #include "physics/engine/physics_engine.h"
 #include "physics/engine/water_impulse.h"
+#include "physics/engine/river_inlet.h"
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -46,6 +47,7 @@ struct ShoreFilmStep { double retention, gain; };
 ShoreFilmStep shoreFilmStep(double dt, double dryTau, double rainFlux);
 
 struct CoastalParams {
+    RiverInlet river;
     double friction = 0.025;
     double infiltration = 2.0e-4;
     double evaporation = 5.0e-4;

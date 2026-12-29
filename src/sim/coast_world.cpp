@@ -1,4 +1,5 @@
 #include "sim/coast_world.h"
+#include "sim/river.h"
 #include "core/params.h"
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,7 @@ const char* swashInitModeName(SwashInitMode m) {
 void CoastWorldSim::readParams() {
     auto& P = Params::I();
     auto& p = sim.params;
+    p.river = riverInlet(river,P.get("swash.runoff",1));
     sim.gravity = std::max(0.0,P.get("core.gravity",9.81));
     if(sim.grid) sim.grid->gravity = sim.gravity;
     p.friction = P.getf("swash.friction", 0.025f);
@@ -115,6 +117,7 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
         m = SwashInitMode::Beach;
     }
     initMode = static_cast<int>(m);
+    river = world.riverMode() && m==SwashInitMode::Beach ? world.site.river : RiverChart{};
     readParams();
     const int nx = COAST_CPU_NX, ny = COAST_CPU_NZ;
     const size_t n = static_cast<size_t>(nx) * static_cast<size_t>(ny);
@@ -144,6 +147,7 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
     }
     readParams();
     sim.setInitialState(initMode, seaLevel, capillary);
+    applyRiverCurrent();
     initialVolume = sim.volume();
     initialMinBed = minB; initialMaxBed = maxB;
     initialMaxDepth = static_cast<float>(sim.maxDepth());
@@ -151,6 +155,20 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
     fprintf(stderr, "[coast] new physics engine: grid=%dx%d cell=%.4f sea=%.3f vol=%.3f min_bed=%.3f max_bed=%.3f max_depth=%.3f wet=%d\n",
             nx, ny, COAST_CPU_CELL, seaLevel, initialVolume, minB, maxB, initialMaxDepth, initialWetCells);
     return true;
+}
+
+void CoastWorldSim::applyRiverCurrent(){
+    if(river.outlet<0 || !sim.grid) return;
+    auto& g=*sim.grid;
+    double runoff=Params::I().get("swash.runoff",1);
+    for(int j=0;j<sim.ny;++j){
+        RiverSection section(river,sim.z0+(j+0.5)*sim.cell,runoff);
+        for(int i=0;i<sim.nx;++i){
+            int k=j*sim.nx+i;
+            section.apply(sim.x0+(i+0.5)*sim.cell,g.bed[k],sim.seaLevel,g.h[k],g.qx[k],g.qy[k]);
+            if(g.h[k]>sim.params.minDepth) sim.wetness[k]=1;
+        }
+    }
 }
 
 void CoastWorldSim::applyInitialWaveField(const float waveUbo[23][4]) {
@@ -169,6 +187,7 @@ void CoastWorldSim::applyInitialWaveField(const float waveUbo[23][4]) {
         c.flags = static_cast<int>(std::lround(waveUbo[13 + i][3]));
     }
     sim.superposeIncidentWaves(wf, 0.0);
+    applyRiverCurrent();
     initialVolume = sim.volume();
     initialMaxDepth = static_cast<float>(sim.maxDepth());
     initialWetCells = sim.wetCells();

@@ -144,6 +144,7 @@ static void defineParams(){
     P.define("swash.foamMinDepth", 0.02, "m", "Water depth below which foam strands onto the bed", 0.0, 1.0);
     P.define("swash.foamMax", 1.0, "1", "Maximum foam concentration cap", 0.0, 10.0);
     P.define("swash.inflow.mean", 0.0, "m", "Seaward boundary mean water-level offset", -5.0, 5.0);
+    P.define("swash.runoff",1.0,"1","River discharge as a fraction of long-term flow at the upstream boundary",0,2);
     P.define("swash.inflow.amp", 0.235, "m", "Legacy swell amplitude (boundary forcing now driven by wind.speed/fetch/angle + ocean.swell)", 0.0, 5.0);
     P.define("swash.inflow.period", 9.0, "s", "Legacy primary swell period (superseded by wind-sea JONSWAP spectrum)", 0.5, 60.0);
     P.define("swash.inflow.amp2", 0.12, "m", "Legacy secondary swell amplitude (superseded by shared WaveUB spectrum)", 0.0, 5.0);
@@ -243,6 +244,7 @@ static void printHelp(){
 #endif
     printf("  --mission FILE.csv     simulate a seeded flight with --mission-seconds N\n");
     printf("  --planet LAT LON       explore a coastline on a seeded planet\n");
+    printf("  --river LAT LON        travel to a routed river mouth near these coordinates\n");
     printf("  --mode sandbox|survival   free editing or physical resources and walk only\n");
     printf("  --load FILE --save FILE   load a checkpoint or save on clean exit\n");
     printf("  --pack FILE            import a data-only parameter pack\n");
@@ -284,7 +286,7 @@ int main(int argc, char** argv){
     Checkpoint session;
     std::string loadPath,savePath,packPath,exportPath,missionPath;
     double missionSeconds=6000;
-    bool planetRequested=false;
+    bool planetRequested=false, riverRequested=false;
     double latitude=0,longitude=0;
     int benchFrames = 0;
     bool listParams = false, validate = false;
@@ -305,7 +307,7 @@ int main(int argc, char** argv){
             char* end=nullptr;
             missionSeconds=std::strtod(argv[++i],&end);
             if(*end || !(missionSeconds>=1 && missionSeconds<=86400)) return 1;
-        } else if(a=="--planet"){
+        } else if(a=="--planet" || a=="--river"){
             if(i+2>=argc) return 1;
             auto number=[](const char* arg,double& value){
                 char* end=nullptr;
@@ -314,10 +316,11 @@ int main(int argc, char** argv){
             };
             if(!number(argv[++i],latitude) || !number(argv[++i],longitude) ||
                std::abs(latitude)>90 || std::abs(longitude)>180){
-                fprintf(stderr,"Invalid --planet latitude or longitude.\n");
+                fprintf(stderr,"Invalid %s latitude or longitude.\n",a.c_str());
                 return 1;
             }
             planetRequested=true;
+            riverRequested=a=="--river";
         } else if(a=="--load" || a=="--save" || a=="--pack" || a=="--export-pack"){
             if(i+1>=argc || !*argv[i+1]) return 1;
             std::string& path=a=="--load" ? loadPath : a=="--save" ? savePath : a=="--pack" ? packPath : exportPath;
@@ -398,6 +401,7 @@ int main(int argc, char** argv){
         if(!session.load(loadPath)){ fprintf(stderr,"Invalid checkpoint %s\n",loadPath.c_str()); return 1; }
         sceneSeed=session.seed;
         planetRequested=session.planet;
+        riverRequested=session.river;
         latitude=session.latitude;
         longitude=session.longitude;
     }
@@ -428,7 +432,10 @@ int main(int argc, char** argv){
     fprintf(stderr,"[dbg] world gen...\n");
     World world;
     if(planetRequested) {
-        if(!world.generatePlanet(sceneSeed,latitude,longitude,session.sector)) return 2;
+        if(!world.generatePlanet(sceneSeed,latitude,longitude,session.sector,riverRequested)){
+            fprintf(stderr,"Unable to find a %s on the requested planet.\n",riverRequested ? "river mouth" : "coast");
+            return 2;
+        }
         Params::I().set("core.gravity",world.site.gravity);
     } else world.generate(sceneSeed);
     fprintf(stderr, "[world] seed=%u rocks=%zu\n", sceneSeed, world.rocks.size());
@@ -529,8 +536,11 @@ int main(int argc, char** argv){
     for(int frame = 0; frame <= benchFrames; ++frame){
         auto start = Clock::now();
         bool advance=frame!=0 || !session.coast.active();
+        // Advance the same clock once per step so saving between any two
+        // frames cannot change the floating-point order of time additions.
+        if(frame>0) tFinal+=1.0/60.0;
         if(advance && (!session.work.camps.empty() || !session.work.cuts.empty())) renderer.updateFieldwork(session,1.0/60.0);
-        if(!renderer.renderFrame(cam, tFinal + frame / 60.0, advance ? 1.0f/60.0f : 0, advance)){
+        if(!renderer.renderFrame(cam, tFinal, advance ? 1.0f/60.0f : 0, advance)){
             renderer.shutdown();
             gpu.shutdown();
             return 3;
@@ -569,7 +579,7 @@ int main(int argc, char** argv){
     if(!dumpRefl.empty() && !renderer.saveReflDebugPng(dumpRefl)) saved = false;
     if(!dumpSimPrefix.empty() && !renderer.dumpSim(dumpSimPrefix)) saved = false;
     if(!savePath.empty()){
-        saved = renderer.captureSession(session,cam,tFinal+benchFrames/60.0) &&
+        saved = renderer.captureSession(session,cam,tFinal) &&
                 session.save(savePath) && saved;
     }
     renderer.shutdown();

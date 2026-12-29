@@ -15,6 +15,21 @@ if (world.generatePlanet(1337, 19.5, -154.9, 0, true)) {
 }
 ```
 
+## Playing a river chart
+
+```sh
+build/tideline --seed 1337 --river 19.5 -154.9 --preset 2 --width 1280 --height 720 --warmup 90 --shot mouth.png --save river.sav
+build/tideline --load river.sav --bench 60 --exec "set swash.runoff 1.5" --shot flood.png
+```
+
+Choose upstream flow in the settings or set `swash.runoff` between 0
+(closed) and 2 (double mean discharge). This changes the incoming flux and
+velocity. It leaves existing water in place. The default beach initial
+condition sets a current that bends with the channel and tapers into the sea.
+The dry, bowl and channel laboratory presets retain their own boundaries.
+Version 11 saves retain the chart choice and flow control. Older planet saves
+still load into the original beach search.
+
 ## Finding a mouth
 
 The requested latitude and longitude guide a search for the nearest refined
@@ -82,14 +97,17 @@ outside. `depthAt(x)` samples this profile. `fluxM2s(x)` returns discharge
 per metre. For a control face [x0, x1], use the exact integral
 `fluxM3s(x0, x1)`. It clips to both banks, then evaluates the antiderivative
 Q (3u − u³) / 4. Adjacent faces sum to the same flow on the 2 m, 2/3 m
-and 0.25 m grids. Feed the integrated rate to a single water budget. Applying
-the entire basin discharge to every window or renormalizing visible cells
-would introduce excess water.
+and 0.25 m grids. The water solver applies the source once. It is excluded
+from local rainfall and sheet runoff. The pressure term uses local water
+depth at the boundary. Incoming fluid has no suspended sediment or pre-existing
+bubbles. Faces outside the banks are impermeable. They exchange pressure
+with the wall while carrying zero mass and tangential momentum.
 
 The inflow velocity components in (x, z) are
 (−sourceDxDz × velocityMps, −velocityMps). The geometric inlet prescribes an
-annual mean freshwater boundary. Stage changes, sediment redistribution,
-salt transport and tides belong to the local solver. This chart resolves the
+annual mean freshwater boundary. The local solver evolves stage and
+sediment under the incoming current and tide. The optical seawater model
+still uses a shared salinity parameter. This chart resolves the
 last reach of a synthetic basin and cannot recover sub-grid tributaries or
 event timing from the coarse global graph.
 
@@ -105,8 +123,13 @@ g++ -std=c++20 -O2 -Isrc tests/river_chart.cpp src/world/world.cpp \
 The regression compares all overlapping heights, reference shoreline samples,
 boulders in the shared water grid and material texels across adjacent sectors.
 It checks direct revisits, a narrow channel, a polar outlet, a river wider
-than the height map, inland
-source profiles, zero inflow outside the river and ordinary coast generation.
+than the height map, zero inflow outside the river and ordinary coast generation.
+It also compares each face rate against the [solver inlet](../src/sim/river.h)
+and verifies the initial centreline depth and momentum.
 Optimized runs on the development CPU took 0.9–1.2 s to open the first
 chart, 0.5–0.6 s to regenerate with the cached graph and 0.24–0.32 s to shift one sector.
 Those measurements include the complete terrain and material build.
+
+Run `python3 tests/river_flow.py` after a Linux build to compare open and
+closed boundaries from identical saved states on both backends. The test
+also compares a split run byte for byte with 12 uninterrupted steps.

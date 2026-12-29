@@ -1,6 +1,7 @@
 // Swash simulation CPU support: parameter snapshot, UBO packing, CFL planning and
 // generic initial-condition builders (terrain + forcing only; no biome branches).
 #include "sim/coast_gpu_support.h"
+#include "sim/river.h"
 #include "core/params.h"
 #include <algorithm>
 #include <cmath>
@@ -105,10 +106,11 @@ void fillSwashUB(SwashUB& ub, const SwashParams& p, int substep, uint32_t frame,
     ub.u[3][0] = p.infiltration; ub.u[3][1] = p.evaporation; ub.u[3][2] = p.drainage; ub.u[3][3] = p.foamGen;
     // u[4] = (foamDecay, foamStrand, foamMinDepth, foamMax)
     ub.u[4][0] = p.foamDecay; ub.u[4][1] = p.foamStrand; ub.u[4][2] = p.foamMinDepth; ub.u[4][3] = p.foamMax;
-    // u[5] = (inflowAmp, inflowPeriod, inflowMean, inflowAngle)
-    ub.u[5][0] = p.inflowAmp; ub.u[5][1] = p.inflowPeriod; ub.u[5][2] = p.inflowMean; ub.u[5][3] = p.inflowAngle;
-    // u[6] = (inflowAmp2, inflowPeriod2, inflowPhase, minDepth)
-    ub.u[6][0] = p.inflowAmp2; ub.u[6][1] = p.inflowPeriod2; ub.u[6][2] = p.inflowPhase; ub.u[6][3] = p.minDepth;
+    // Swell now comes from WaveUB. Retain the sea datum and dry threshold.
+    ub.u[5][0]=float(p.river.center); ub.u[5][1]=float(p.river.halfWidth);
+    ub.u[5][2]=p.inflowMean; ub.u[5][3]=float(p.river.peak);
+    ub.u[6][0]=float(p.river.vx); ub.u[6][1]=float(p.river.vz);
+    ub.u[6][3]=p.minDepth;
     // u[7] = (sedimentErode, sedimentDeposit, maxSpeed, canonicalShoreFlag)
     ub.u[7][0] = p.sedimentErode; ub.u[7][1] = p.sedimentDeposit; ub.u[7][2] = p.maxSpeed; ub.u[7][3] = p.canonical;
     // u[8] = (turbCs, turbDamp, shieldsCrit, settling)  [extended closure contract]
@@ -158,8 +160,11 @@ SwashInitResult buildSwashInitialState(const World& w, SwashInitMode mode, float
     const float channelU = 0.9f;        // channel init along-channel (+z) velocity [m/s]
     const double A = swashCellArea();
     double vol = 0.0;
+    const double runoff=Params::I().get("swash.runoff",1);
+    const auto river=w.riverMode() ? w.site.river : RiverChart{};
 
     for (int j = 0; j < SWASH_NZ; ++j) {
+        RiverSection section(river,SWASH_Z0+(j+0.5)*SWASH_CELL,runoff);
         for (int i = 0; i < SWASH_NX; ++i) {
             float x, z; swashCellCenter(i, j, x, z);
             float bz = elevOverride ? (*elevOverride)[((size_t)j * SWASH_NX + i)] : w.heightAt(x, z);
@@ -170,6 +175,7 @@ SwashInitResult buildSwashInitialState(const World& w, SwashInitMode mode, float
             switch (mode) {
                 case SwashInitMode::Beach: {
                     h = std::max(0.0f, seaLevel - bz);
+                    if(river.outlet>=0) section.apply(x,bz,seaLevel,h,qx,qy);
                     if (h > 0.0f) wet = 1.0f;
                     else wet = std::min(1.0f, std::max(0.0f, 1.0f - (bz - seaLevel) / capillary));
                     break;

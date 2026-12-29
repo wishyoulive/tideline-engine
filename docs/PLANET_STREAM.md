@@ -18,13 +18,15 @@ heightfield. Temperature and rainfall influence vegetation placement.
 
 The local chart follows the initial coastline tangent on the ellipsoid. It is a
 coastal approximation with procedural near-shore relief and cross-shore curvature.
-Drainage carves channels during generation. This mode does not simulate a global
-river network or provide free planetary flight. Recentring synchronously refreshes
+Use [river charts](RIVER_CHART.md) with `--river LAT LON` to start at an
+outlet on the [global drainage graph](DRAINAGE.md). Ordinary `--planet`
+starts at the nearest sampled shore. Recentring synchronously refreshes
 the rock BVH, plants, material texture, particles and local water state. It can
 pause briefly. [Checkpoints](PHYSICS_REBUILD.md) retain edits, footprints, crabs, local
 water and salt stores, shelters, fires and harvested objects by sector.
 Carried and stowed objects travel with the player. The old plant stays harvested.
-Waves, weather and cellular growth restart. Each sector records changes in its own
+The archive stores evolving water, atmosphere, plant tissues, mineral chemistry
+and solver clocks. Time for each archived window pauses until it is restored. Each sector records changes in its own
 local coordinates, so an edit near an overlapping edge may only appear when that
 sector is resident. The active sector and up to 256 archived sectors fit in a session.
 
@@ -34,7 +36,7 @@ Use the following commands from the repository root. Run the second test after
 a Linux headless build. Vulkan validation is enabled when installed.
 
 ```sh
-c++ -std=c++20 -O2 -Isrc tests/planet_stream.cpp src/world/world.cpp src/world/rock_gen.cpp src/world/planet_stream.cpp src/physics/engine/planet.cpp -o build/planet_stream
+c++ -std=c++20 -O2 -Isrc tests/planet_stream.cpp src/world/world.cpp src/world/rock_gen.cpp src/world/planet_stream.cpp src/world/drainage.cpp src/physics/engine/planet.cpp -o build/planet_stream
 build/planet_stream
 c++ -std=c++20 -O2 -DTL_HEADLESS -Isrc -isystem third_party tests/planet_window.cpp $(find build/obj -name '*.o' ! -name src_main.cpp.o) -ldl -pthread -o build/planet_window
 build/planet_window

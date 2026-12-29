@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build" / "features"
 AUDIO = ["src/audio/audio.cpp", "src/audio/acoustics.cpp", "src/core/params.cpp"]
 MOTION = ["src/physics/engine/scene_motion.cpp", "src/physics/engine/rigid_dem.cpp"]
-WORLD = ["src/world/world.cpp", "src/world/rock_gen.cpp", "src/world/planet_stream.cpp",
+WORLD = ["src/world/world.cpp", "src/world/rock_gen.cpp", "src/world/planet_stream.cpp", "src/world/drainage.cpp",
          "src/physics/engine/planet.cpp"]
 PLANTS = ["src/physics/engine/foliage.cpp", "src/physics/engine/ecology.cpp", *MOTION]
 COAST = ["src/physics/engine/coastal.cpp", "src/physics/engine/physics_engine.cpp",
@@ -44,6 +44,9 @@ CASES = {
     "thermal_grid": ["tests/thermal_grid.cpp"],
     "impulse_tiles": ["tests/impulse_tiles.cpp"],
     "planet": ["tests/planet_stream.cpp", *WORLD],
+    "drainage": ["tests/drainage.cpp", "src/world/drainage.cpp", "src/physics/engine/planet.cpp"],
+    "river_chart": ["tests/river_chart.cpp", *WORLD],
+    "grip": ["tests/grip.cpp"],
     "surf": ["tests/surf_sound.cpp", *AUDIO],
     "audio_plumes": ["tests/audio_plumes.cpp", *AUDIO],
     "ecology": ["tests/ecology.cpp", *PLANTS],
@@ -69,6 +72,7 @@ CASES = {
     "audio": ["tools/audio/audio_test.cpp", *AUDIO],
     "coast": ["tools/physics/coastal_test.cpp", *COAST],
     "rock_wake": ["tests/rock_wake.cpp", *COAST],
+    "river_inlet": ["tests/river_inlet.cpp", *COAST],
     "cpu_coast_archive": ["tests/cpu_coast_archive.cpp", *COAST],
     "coast_remap": ["tests/coast_remap.cpp", *COAST],
 }

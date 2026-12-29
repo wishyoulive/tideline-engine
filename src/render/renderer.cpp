@@ -1,4 +1,5 @@
 #include "sim/checkpoint.h"
+#include "sim/river.h"
 #include "physics/engine/timestep.h"
 #include "physics/engine/succession.h"
 #include "render/renderer.h"
@@ -3349,6 +3350,8 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
     nsub = std::min(nsub, SWASH_SUB_MAX);
     auto& g = *gpu;
     SwashParams sp = readSwashParams();
+    if(world->riverMode() && swashInitMode==SwashInitMode::Beach)
+        sp.river=riverInlet(world->site.river,Params::I().get("swash.runoff",1));
     { FoamUB fub; fillFoamUB(fub, sp); g.writeBuffer(uboFoam, &fub, sizeof(fub), 0); }
     float dtSub = dt / (float)nsub;
     bool canonical = sp.canonical > 0.5f;

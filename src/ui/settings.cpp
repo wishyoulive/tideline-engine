@@ -100,6 +100,7 @@ const Item kWater[] = {
     {"ocean.temperatureC", "Sea temperature (C)"},
     {"weather.lightning", "Lightning and thunder"},
     {"swash.friction", "Manning friction n"},
+    {"swash.runoff", "Upstream river flow (x mean)"},
 };
 const Item kSim[] = {
     {"swash.infiltration", "Infiltration"},

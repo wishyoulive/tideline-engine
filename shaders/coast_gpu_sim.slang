@@ -24,8 +24,8 @@
 //   u[0]=(nx,nz,substep,frame) u[1]=(x0,z0,cell,dt) u[2]=(time,seaLevel,g,manning_n)
 //   u[3]=(infiltration,evaporation,drainage,foamGen)
 //   u[4]=(foamDecay,foamStrand,foamMinDepth,foamMax)
-//   u[5]=(inflowAmp,inflowPeriod,inflowMean,inflowAngle)
-//   u[6]=(inflowAmp2,inflowPeriod2,inflowPhase,minDepth)
+//   u[5]=(riverCenter,riverHalfWidth,inflowMean,riverPeakDischargePerMetre)
+//   u[6]=(riverVx,riverVz,reserved,minDepth)
 //   u[7]=(sedimentErode,sedimentDeposit,maxSpeed,pad)
 //   u[8]=(turbCs,turbDamp,shieldsCrit,settling) u[9]=(windDrag,windSpeed,windAngle,hasFootprints)
 //   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,hasBodyImpulses)
@@ -196,9 +196,7 @@ float canonicalBedElev(int ii, int jj) {
 // the read and then transformed (mirror walls laterally/landward; elevation-forced swell ghost
 // on the seaward boundary j < 0).
 Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, float time,
-              float seaLevel, float gravity, float minDepth, float inflowMean,
-              float inflowAmp, float inflowPeriod, float inflowAmp2, float inflowPeriod2,
-              float inflowPhase, float inflowAngle) {
+              float seaLevel, float gravity, float minDepth, float inflowMean) {
     Cell c;
     int ii = clamp(i, 0, NX - 1);
     int jj = clamp(j, 0, NZ - 1);
@@ -823,14 +821,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float foamMinDepth = max(ub.u[4].z, 0.0);
     float foamMax = max(ub.u[4].w, 0.0);
 
-    float inflowAmp = ub.u[5].x;
-    float inflowPeriod = ub.u[5].y;
     float inflowMean = ub.u[5].z;
-    float inflowAngle = ub.u[5].w;
-
-    float inflowAmp2 = ub.u[6].x;
-    float inflowPeriod2 = ub.u[6].y;
-    float inflowPhase = ub.u[6].z;
     float minDepth = max(ub.u[6].w, 1e-5);
 
     float sedimentErode = max(ub.u[7].x, 0.0);
@@ -872,8 +863,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     [loop] for (int pass = 0; pass < 2; ++pass) {
         int2 tile = pass == 0 ? int2(cx, cz) : halo;
         stencil[tile.y][tile.x] = loadCell(i + tile.x - cx, j + tile.y - cz,
-            NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-            inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+            NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean);
     }
     GroupMemoryBarrierWithGroupSync();
     float4 bC = bedIn.Load(int3(i, j, 0));
@@ -980,6 +970,32 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         float corrL = 0.5 * g * (bz.hydro.x * bz.hydro.x - bz.hydro.y * bz.hydro.y);
         fRz.fh = bz.flux.x; fRz.fx = bz.flux.z; fRz.fy = bz.flux.y + corrL;
     }
+    // Slopes inside a wall need not match a clamped ghost's slopes.
+    // Enforce no mass or tangential transport even during rapid drawdown.
+    // Retain the impinging wave pressure normal to each wall.
+    if (i == 0) { fLx.fh = 0; fLx.fy = 0; }
+    if (i == NX - 1) { fRx.fh = 0; fRx.fy = 0; }
+    if (j == NZ - 1) { fRz.fh = 0; fRz.fx = 0; }
+    // Integrate a parabolic inflow over the part of this face inside
+    // the upstream channel. Retain the cell's hydrostatic pressure.
+    bool fresh = false;
+    if (j == NZ - 1 && ub.u[5].w > 0 && ub.u[5].y > 0) {
+        float a = ub.u[5].y;
+        float offset = x0 + float(i)*cell - ub.u[5].x;
+        float left = max(-a,offset), right = min(a,offset+cell);
+        if (right > left) {
+            float mid = 0.5*(left+right)/a;
+            float span = (right-left)/a;
+            float flux = ub.u[5].w * ((right-left)/cell) * max(0.0,1.0-mid*mid-span*span/12.0);
+            fRz.fh = -flux;
+            fRz.fx = -flux*ub.u[6].x;
+            fRz.fy = 0.5*g*cM.h*cM.h-flux*ub.u[6].y;
+            fresh = true;
+            cU1.foam = 0;
+            fU.q = 0;
+            fU.aux = 0;
+        }
+    }
     if (lz == 0u) {
         fLz = evalZFace(cD1, sDz, cM, sCz, maxSpeed, g, minDepth, true);
     } else {
@@ -1014,7 +1030,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float cCc = (cM.h > minDepth) ? (sedC / max(cM.h, 1e-6)) : 0.0;
     float cL1c = (cL1.h > minDepth) ? (cL1.sed / cL1.h) : 0.0;
     float cR1c = (cR1.h > minDepth) ? (cR1.sed / cR1.h) : 0.0;
-    float cU1c = (cU1.h > minDepth) ? (cU1.sed / cU1.h) : 0.0;
+    float cU1c = (!fresh && cU1.h > minDepth) ? (cU1.sed / cU1.h) : 0.0;
     float cD1c = (cD1.h > minDepth) ? (cD1.sed / cD1.h) : 0.0;
     float sedFluxRx = fRx.fh * ((fRx.fh >= 0.0) ? cCc : cR1c);
     float sedFluxLx = fLx.fh * ((fLx.fh >= 0.0) ? cL1c : cCc);
