@@ -211,7 +211,12 @@ private:
     } footprintDirty;
     Img footprintImg;
     Buf footprintStaging;
-    Buf coastStage[5];             // persistent upload staging: state, bed, foam, foamAux, shore
+    Buf coastStage[5]; // save transfers and compatibility upload
+    Buf displayCells;  // one mapped struct per CPU fluid cell
+    VkDescriptorSetLayout displayLayout=VK_NULL_HANDLE;
+    VkPipelineLayout displayPipeLayout=VK_NULL_HANDLE;
+    VkDescriptorSet dsetDisplay=VK_NULL_HANDLE;
+    VkPipeline pipeDisplay=VK_NULL_HANDLE;
     std::unique_ptr<CoastWorldSim> coast;
     int coastBackend = 0;          // 0 = CPU CoastalSim fallback, 1 = GPU compute backend
     bool gpuCoastReady = false;
@@ -394,7 +399,10 @@ private:
     void uploadSwashTextures(const std::vector<float>& state, const std::vector<float>& bed,
                              const std::vector<float>& foam, const std::vector<float>& foamAux);
     void startCpuFallback(const char* reason);
-    void fillCoastStaging();
+    bool initCoastDisplay();
+    bool fillCoastStaging();
+    float displayElevation(int x,int z) const;
+    void recordCoastDisplay(VkCommandBuffer cmd);
     void uploadCoastSnapshotImmediate();
     void recordCoastUpload(VkCommandBuffer cmd);
     void generateMeshes(bool rocksOnly = false);

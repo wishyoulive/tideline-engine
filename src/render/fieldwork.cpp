@@ -227,15 +227,30 @@ void Renderer::updateFieldwork(Checkpoint& s,double dt) {
 // Patch coastal cell centres without restarting waves or erasing bed transport.
 void Renderer::refreshBed(float cx,float cz,float radius) {
     auto height=[&](float xx,float zz){return std::max(world->heightAt(xx,zz),world->rockTopAt(xx,zz));};
+    auto patch=[&](int nx,int nz,double cell,auto write){
+        int a=int((cx-SWASH_X0)/cell), b=int((cz-SWASH_Z0)/cell);
+        int n=int(std::ceil(radius/cell))+1;
+        for(int row=std::max(0,b-n);row<std::min(nz,b+n+1);++row)
+        for(int col=std::max(0,a-n);col<std::min(nx,a+n+1);++col)
+            write(row*nx+col,height(float(SWASH_X0+(col+0.5)*cell),float(SWASH_Z0+(row+0.5)*cell)));
+    };
+    if(coast && coast->sim.grid){
+        auto& sim=coast->sim;
+        patch(sim.nx,sim.ny,sim.cell,[&](int k,float h){
+            sim.grid->bed[k]+=h-sim.baseElev[k]; sim.baseElev[k]=h;
+            sim.material[k]=CoastWorldSim::materialAt(*world,sim.x0+(k%sim.nx+0.5)*sim.cell,
+                                                     sim.z0+(k/sim.nx+0.5)*sim.cell);
+        });
+    }
     const int ix=int((cx-SWASH_X0)/SWASH_CELL), iz=int((cz-SWASH_Z0)/SWASH_CELL);
-    const int width=int(std::ceil(radius/SWASH_CELL))+1;
+    const int width=int(std::ceil(radius/SWASH_CELL))+(coast ? 8 : 1);
     int x0=std::max(0,ix-width),z0=std::max(0,iz-width);
     int x1=std::min(SWASH_NX,ix+width),z1=std::min(SWASH_NZ,iz+width);
     if(x1>x0 && z1>z0){
         std::vector<float> data((x1-x0)*(z1-z0));
         for(int b=z0;b<z1;++b) for(int a=x0;a<x1;++a){
             float xx,zz; swashCellCenter(a,b,xx,zz);
-            data[(b-z0)*(x1-x0)+a-x0]=height(xx,zz);
+            data[(b-z0)*(x1-x0)+a-x0]=coast ? displayElevation(a,b) : height(xx,zz);
         }
         auto& g=*gpu;
         auto buf=g.createBuffer(data.size()*sizeof(float),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_ONLY,true);
@@ -252,21 +267,6 @@ void Renderer::refreshBed(float cx,float cz,float radius) {
                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
         });
         g.destroyBuffer(buf);
-    }
-    auto patch=[&](int nx,int nz,double cell,auto write){
-        int a=int((cx-SWASH_X0)/cell), b=int((cz-SWASH_Z0)/cell);
-        int n=int(std::ceil(radius/cell))+1;
-        for(int row=std::max(0,b-n);row<std::min(nz,b+n+1);++row)
-        for(int col=std::max(0,a-n);col<std::min(nx,a+n+1);++col)
-            write(row*nx+col,height(float(SWASH_X0+(col+0.5)*cell),float(SWASH_Z0+(row+0.5)*cell)));
-    };
-    if(coast && coast->sim.grid){
-        auto& sim=coast->sim;
-        patch(sim.nx,sim.ny,sim.cell,[&](int k,float h){
-            sim.grid->bed[k]+=h-sim.baseElev[k]; sim.baseElev[k]=h;
-            sim.material[k]=CoastWorldSim::materialAt(*world,sim.x0+(k%sim.nx+0.5)*sim.cell,
-                                                     sim.z0+(k/sim.nx+0.5)*sim.cell);
-        });
     }
     if(!catchment.terrain.empty()) patch(Hydrology::nx,Hydrology::nz,Hydrology::dx,
         [&](int k,float){

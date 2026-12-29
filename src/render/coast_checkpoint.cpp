@@ -104,7 +104,8 @@ bool Renderer::restoreCoast(const State& s){
     if(!swashInited || !gpu || !world || particleCount!=sceneParticles) return false;
     auto& g=*gpu;
     std::vector<uint8_t> dust,raw;
-    if(!unpackParticles(s.particles,dust) || !ensureCoastStage()) return false;
+    if(!unpackParticles(s.particles,dust)) return false;
+    if((coastBackend==1 || s.backend==1 || !displayCells.mapped) && !ensureCoastStage()) return false;
     auto restoreFields=[&](){
         std::array<float*,5> dst;
         for(int i=0;i<5;++i) dst[i]=static_cast<float*>(coastStage[i].mapped);
@@ -133,17 +134,17 @@ bool Renderer::restoreCoast(const State& s){
             }
             if(coastBackend==0 && !lowerCoast(coast->sim,src,terrain.data())) return false;
         }
-        if(coastBackend==0) fillCoastStaging();
+        if(coastBackend==0) return fillCoastStaging();
         else for(auto& b:coastStage)
             if(vmaFlushAllocation(g.allocator,b.alloc,0,VK_WHOLE_SIZE)!=VK_SUCCESS) return false;
         return true;
     };
     if(!restoreFields()){
-        if(coastBackend==1) releaseCoastStage();
+        if(coastBackend==1 || displayCells.mapped) releaseCoastStage();
         return false;
     }
     g.immediateSubmit([&](VkCommandBuffer cmd){recordCoastUpload(cmd);});
-    if(coastBackend==1) releaseCoastStage();
+    if(coastBackend==1 || displayCells.mapped) releaseCoastStage();
     g.uploadToBuffer(particlesBuf,dust.data(),dust.size());
     swashCur=0;
     swashInitMode=SwashInitMode(s.mode);

@@ -46,6 +46,7 @@ SHADER_ENTRIES = [
     ("particles_sim","particles_sim.slang","particles_sim_main","compute"),
     ("coast_gpu_shore", "coast_gpu_shore.slang", "shore_step_main", "compute"),
     ("coast_gpu_sim",   "coast_gpu_sim.slang",   "swash_step_main", "compute"),
+    ("coast_display",   "coast_display.slang",   "coast_display_main", "compute"),
     ("coast_tiles",     "coast_tiles.slang",     "coast_tiles_main", "compute"),
     ("foliage_vs",   "foliage.slang",    "foliage_vs_main", "vertex"),
     ("foliage_fs",   "foliage.slang",    "foliage_fs_main", "fragment"),

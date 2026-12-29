@@ -303,6 +303,15 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT).b);
+    if(g.props.limits.maxPerStageDescriptorStorageImages>=5 &&
+       g.props.limits.maxDescriptorSetStorageImages>=5){
+        DescLayoutBuilder display;
+        display.add(0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,VK_SHADER_STAGE_COMPUTE_BIT);
+        for(unsigned i=1;i<=5;++i)
+            display.add(i,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,VK_SHADER_STAGE_COMPUTE_BIT);
+        displayLayout=g.createSetLayout(display.b);
+        if(displayLayout) displayPipeLayout=g.createPipeLayout({displayLayout});
+    }
     tileLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -416,6 +425,7 @@ void Renderer::destroyImages(){
     g.destroyBuffer(catchmentStaging);
     releaseCoastStage();
     g.destroyBuffer(footprintStaging);
+    g.destroyBuffer(displayCells);
     g.destroyBuffer(probeBuffer);
     g.destroyBuffer(clastVB);
     g.destroyBuffer(waveSignals);
@@ -429,12 +439,12 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeWeave,pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeWeave,pipeSky,pipeTerrain,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
-    for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout,tilePipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
-    for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout,tileLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
+    for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout,tilePipeLayout,displayPipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
+    for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout,tileLayout,displayLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
     for(auto s:{sampClamp,sampSky,sampNoise,sampShadow}) if(s) vkDestroySampler(gpu->device,s,nullptr);
@@ -1419,6 +1429,7 @@ void Renderer::createDescriptorSets(){
     dsetShore[0] = alloc(shoreLayout);
     dsetShore[1] = alloc(shoreLayout);
     dsetTiles = alloc(tileLayout);
+    if(displayPipeLayout) dsetDisplay=alloc(displayLayout);
 }
 
 void Renderer::writeDescriptors(){
@@ -2808,53 +2819,38 @@ bool Renderer::saveReflDebugPng(const std::string& path){
 
 
 // ---------------------------------------------------------------- coast physics (GPU backend + CPU fallback)
-void Renderer::fillCoastStaging(){
-    if(!coast || !gpu) return;
-    auto& sim = coast->sim;
-    const size_t nGpu = (size_t)SWASH_NX * (size_t)SWASH_NZ;
-    if(nGpu == 0 || !coastStage[0].mapped) return;
-    float* st = (float*)coastStage[0].mapped;
-    float* bd = (float*)coastStage[1].mapped;
-    float* fm = (float*)coastStage[2].mapped;
-    float* fa = (float*)coastStage[3].mapped;
-    float* sh = (float*)coastStage[4].mapped;
-    const auto& g = *sim.grid;
-    auto fin = [](double v)->float { return (std::isfinite(v) && std::fabs(v) < 1e12) ? (float)v : 0.0f; };
-    // CPU fallback grid is upsampled into full-resolution snapshot textures.
-    for(int j=0;j<SWASH_NZ;j++){
-        const int cj = std::min(COAST_CPU_NZ - 1, std::max(0, (int)((long long)j * COAST_CPU_NZ / SWASH_NZ)));
-        for(int i=0;i<SWASH_NX;i++){
-            const int ci = std::min(COAST_CPU_NX - 1, std::max(0, (int)((long long)i * COAST_CPU_NX / SWASH_NX)));
-            const size_t kc = (size_t)cj * COAST_CPU_NX + ci;
-            const size_t kg = (size_t)j * SWASH_NX + i;
-            st[kg*4+0] = fin(g.h[kc]);
-            st[kg*4+1] = fin(g.qx[kc]);
-            st[kg*4+2] = fin(g.qy[kc]);
-            st[kg*4+3] = fin(g.foam[kc]);
-            bd[kg*4+0] = fin(sim.wetness[kc]);
-            bd[kg*4+1] = fin(sim.sediment[kc]);
-            bd[kg*4+2] = fin(sim.stranded[kc]);
-            bd[kg*4+3] = fin(sim.tke[kc]);
-            fm[kg*4+0] = fin(g.Ft[kc]);
-            fm[kg*4+1] = fin(g.Fr[kc]);
-            fm[kg*4+2] = fin(g.Gb[kc]);
-            fm[kg*4+3] = fin(g.Nb[kc]);
-            fa[kg*4+0] = fin(sim.foamDx[kc]);
-            fa[kg*4+1] = fin(sim.foamDz[kc]);
-            fa[kg*4+2] = fin(g.Ns[kc]);
-            fa[kg*4+3] = fin(g.foamAge[kc]);
-            sh[kg*4+0] = fin(sim.wetness[kc]);
-            sh[kg*4+1] = fin(g.bed[kc] - sim.baseElev[kc]);
-            sh[kg*4+2] = fin(sim.compaction[kc]);
-            sh[kg*4+3] = fin(sim.armour[kc]);
+bool Renderer::initCoastDisplay(){
+    auto& g=*gpu;
+    if(dsetDisplay && !pipeDisplay){
+        auto module=g.createShader(SPV_coast_display,SPV_coast_display_size);
+        if(module){
+            pipeDisplay=g.makeCompute(displayPipeLayout,module,"coast_display_main");
+            vkDestroyShaderModule(g.device,module,nullptr);
         }
     }
-    auto& vk = *gpu;
-    for(int i=0;i<5;i++) vmaFlushAllocation(vk.allocator, coastStage[i].alloc, 0, VK_WHOLE_SIZE);
+    if(!pipeDisplay) return ensureCoastStage();
+    if(!displayCells.mapped){
+        displayCells=g.createBuffer(size_t(COAST_CPU_NX)*COAST_CPU_NZ*5*sizeof(F4),
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
+        if(!displayCells.mapped){
+            g.destroyBuffer(displayCells);
+            return ensureCoastStage();
+        }
+    }
+    writeSsbo(g,dsetDisplay,0,displayCells,displayCells.size);
+    uint32_t binding=1;
+    for(auto* im:{&swashTex[0],&bedTex[0],&foamTex[0],&foamAuxTex[0],&shoreTex[0]})
+        writeImg(g,dsetDisplay,binding++,im->view,VK_IMAGE_LAYOUT_GENERAL,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    releaseCoastStage();
+    return true;
 }
 
 void Renderer::recordCoastUpload(VkCommandBuffer cmd){
     if(!gpu) return;
+    if(coastBackend==0 && displayCells.mapped){
+        recordCoastDisplay(cmd);
+        return;
+    }
     auto& g = *gpu;
     Img* imgs[5] = { &swashTex[0], &bedTex[0], &foamTex[0], &foamAuxTex[0], &shoreTex[0] };
     for(int i=0;i<5;i++){
@@ -2874,7 +2870,7 @@ void Renderer::recordCoastUpload(VkCommandBuffer cmd){
 
 void Renderer::uploadCoastSnapshotImmediate(){
     if(!gpu) return;
-    fillCoastStaging();
+    if(!fillCoastStaging()) return;
     auto& g = *gpu;
     g.immediateSubmit([&](VkCommandBuffer cmd){
         recordCoastUpload(cmd);
@@ -2929,7 +2925,7 @@ void Renderer::uploadSwashTextures(const std::vector<float>& state, const std::v
 
 void Renderer::startCpuFallback(const char* reason){
     if(!gpu || !world) return;
-    if(!ensureCoastStage()){ swashInited=false; return; }
+    if(!initCoastDisplay()){ swashInited=false; return; }
     coastBackend = 0;
     swashCur = 0;
     fprintf(stderr,"[coast] CPU fallback active (%s): grid=%dx%d cell=%.3f\n", reason ? reason : "", COAST_CPU_NX, COAST_CPU_NZ, COAST_CPU_CELL);
@@ -2940,16 +2936,11 @@ void Renderer::startCpuFallback(const char* reason){
     {
         const size_t nGpu = (size_t)SWASH_NX * (size_t)SWASH_NZ;
         std::vector<float> elev(nGpu);
-        for(int j=0;j<SWASH_NZ;j++){
-            const int cj = std::min(COAST_CPU_NZ - 1, (int)((long long)j * COAST_CPU_NZ / SWASH_NZ));
-            for(int i=0;i<SWASH_NX;i++){
-                const int ci = std::min(COAST_CPU_NX - 1, (int)((long long)i * COAST_CPU_NX / SWASH_NX));
-                elev[(size_t)j * SWASH_NX + i] = (float)coast->sim.baseElev[(size_t)cj * COAST_CPU_NX + ci];
-            }
-        }
+        for(int j=0;j<SWASH_NZ;j++) for(int i=0;i<SWASH_NX;i++)
+            elev[size_t(j)*SWASH_NX+i]=displayElevation(i,j);
         auto& g = *gpu;
         Buf stg = g.createBuffer((VkDeviceSize)nGpu * sizeof(float), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-        if(stg.mapped) memcpy(stg.mapped, elev.data(), nGpu * sizeof(float));
+        if(stg.mapped) g.writeBuffer(stg,elev.data(),nGpu*sizeof(float));
         g.immediateSubmit([&](VkCommandBuffer cmd){
             g.transition(cmd, swashElevTex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
             VkBufferImageCopy c{}; c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -3079,6 +3070,7 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
         g.destroyBuffer(stShore);
     }
     coast.reset();
+    gpu->destroyBuffer(displayCells);
     releaseCoastStage();
     coastBackend = 1;
     swashCur = 0;
@@ -3305,7 +3297,7 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
     coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse, rainFlux);
     coast->receiveRunoff(catchment);
     uploadCatchment(cmd);
-    fillCoastStaging();
+    if(!fillCoastStaging()) return;
     recordCoastUpload(cmd);
     ++simFrame;
     const auto& sim = coast->sim;
