@@ -95,20 +95,20 @@ struct Groundwater {
         return (soil+deep)*area;
     }
 
-    template<class Grid>
+    template<class Grid,bool Chemistry=false>
     void advance(Grid& g,const typename Grid::Forcing& f,double dt){
         if(!enabled() || !(dt>0)) return;
         state.elapsed+=dt;
         while(state.elapsed+1e-10>=interval){
             state.elapsed=std::max(0.,state.elapsed-interval);
-            step(g,f);
+            step<Grid,Chemistry>(g,f);
         }
     }
 
 private:
     struct Flow { double head, wet, k; Parcel delta; };
     std::vector<Flow> scratch;
-    template<class Grid>
+    template<class Grid,bool Chemistry>
     void step(Grid& g,const typename Grid::Forcing& f){
         using namespace column_detail;
         constexpr double area=Grid::dx*Grid::dx;
@@ -133,7 +133,9 @@ private:
             double kg=1000*interval*K*contact*std::abs(diff)/area;
             // Each donor can be visited by at most four faces. Retain a
             // small positive volume even at a discontinuous excavation.
-            auto q=store[a].fraction(std::min(0.24,kg/store[a].water));
+            const double fraction=std::min(0.24,kg/store[a].water);
+            auto q=store[a].fraction(fraction);
+            if constexpr(Chemistry) g.carbonate.template face<true>(a,b,fraction);
             from.delta.remove(q);
             to.delta.add(q);
         };
@@ -145,6 +147,7 @@ private:
         for(int i=0;i<Grid::count;++i){
             auto& p=store[i];
             p.add(scratch[i].delta);
+            if constexpr(Chemistry) g.carbonate.template apply<true>(i);
             auto& column=g.columns[i];
             auto& c=g.cells[i];
             const auto mat=g.substrate[i];
@@ -160,18 +163,23 @@ private:
                 const double rate=1000*m.conductivity*interval*head;
                 if(depth<0 && p.water>0){
                     const double excess=-depth*1000*m.porosity;
-                    auto q=p.fraction(std::min(0.25,excess/p.water));
+                    const double fraction=std::min(0.25,excess/p.water);
+                    auto q=p.fraction(fraction);
+                    if constexpr(Chemistry) g.carbonate.spring(i,fraction,true);
                     p.remove(q);
                     state.sea.remove(q.fraction(area));
                 } else if(rate>0 && depth>0){
                     const double kg=std::min(rate,depth*1000*m.porosity);
                     const auto q=Parcel::liquid(kg,solute(kg,f.salinity),f.boundary.seaC);
+                    if constexpr(Chemistry) g.carbonate.seaFill(i,q.water,q.salt,f.boundary.seaC);
                     p.add(q);
                     state.sea.add(q.fraction(area));
                 }
             } else if(depth<0 && p.water>0){
                 double kg=std::min(-depth*1000*m.porosity,1000*m.conductivity*interval);
-                auto q=p.fraction(std::min(0.25,kg/p.water));
+                const double fraction=std::min(0.25,kg/p.water);
+                auto q=p.fraction(fraction);
+                if constexpr(Chemistry) g.carbonate.spring(i,fraction,false);
                 p.remove(q);
                 state.springs.add(q.fraction(area));
                 const double h=skinEnergy(ground,c,column.surfaceC)+q.heat;

@@ -1,6 +1,7 @@
 #pragma once
 #include "physics/engine/material_column.h"
 #include "physics/engine/groundwater.h"
+#include "physics/engine/carbonate_field.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -43,6 +44,7 @@ struct Hydrology {
 
     std::vector<Cell> cells;
     Groundwater aquifer;
+    CarbonateField carbonate;
     std::vector<double> terrain, heatWm2;
     std::vector<ColumnMaterial> substrate;
     std::vector<MaterialColumn> columns;
@@ -51,8 +53,15 @@ struct Hydrology {
     std::vector<Snapshot> image;
     double elapsed=0;
 
+    // Opt in after initializing water, substrate and any groundwater.
+    bool enableCarbonate(double calciteKgM2=CarbonateField::beachKgM2,
+                         double co2Pa=42,double grainDiameterM=0.00025);
+    bool restoreCarbonate(const CarbonateField::State& saved);
+    void disableCarbonate() { carbonate={}; reactiveStep=nullptr; dirty=true; }
+
     void reset() {
         aquifer={};
+        disableCarbonate();
         cells.assign(count,{});
         terrain.assign(count,0);
         heatWm2.assign(count,0);
@@ -105,13 +114,14 @@ struct Hydrology {
         bool changed=dirty;
         dirty=false;
         if(!(dt>0) || !std::isfinite(dt) || cells.size()!=count) return changed;
-        if(f.rain>0 || f.snow>0 || f.thermodynamic || aquifer.enabled()) active=true;
+        if(f.rain>0 || f.snow>0 || f.thermodynamic || aquifer.enabled() || carbonate.enabled()) active=true;
         if(!active) return changed;
         elapsed+=std::min(1.0,dt);
         if(elapsed<interval-1e-9) return changed;
         for(auto& p:image) p.runoff=0;
         while(elapsed>=interval-1e-9) {
-            tick(f);
+            if(reactiveStep && carbonate.enabled()) reactiveStep(*this,f);
+            else tick<false>(f);
             elapsed=std::max(0.0,elapsed-interval);
         }
         return true;
@@ -125,7 +135,11 @@ private:
     struct Change { double water=0, salt=0, enthalpy=0; };
     std::vector<Change> change;
     bool active=false, dirty=true, pulse=false;
+    // Only carbonate_field.cpp instantiates the reactive tick. Water-only
+    // tools retain the header-only path and pay no per-face dispatch cost.
+    void (*reactiveStep)(Hydrology&,const Forcing&)=nullptr;
 
+    template<bool Chemistry>
     void tick(const Forcing& f) {
         constexpr double dt=interval;
         const double liquid=std::max(0.0,f.rain)*dt;
@@ -142,6 +156,8 @@ private:
         boundary.seaSalinity=f.salinity;
         boundary.rainKgM2s=liquid/dt;
         boundary.snowKgM2s=frozen/dt;
+        if constexpr(Chemistry)
+            carbonate.begin(liquid,f.tempC,boundary.windMs,boundary.atmosphere);
         // Empty columns with identical inputs have the same exact solution.
         // Keep one result per material and immersion state, never sharing
         // mobile water, salt, incoming heat or spatial fluxes between cells.
@@ -162,6 +178,7 @@ private:
             // Salt arriving as dry aerosol dissolves with a finite heat cost.
             double spray=marine ? 0 : dt*0.00005*std::max(0.0,f.salinity)
                          *std::max(0.0,1.0-(terrain[i]-f.tide)/0.85);
+            if constexpr(Chemistry) carbonate.deposit(i,spray);
             if(spray>0){
                 const double dissolved=columnDissolvedGm2(c.water,c.salt);
                 c.salt+=spray;
@@ -192,11 +209,16 @@ private:
                 c.snow+=frozen;
                 c.water+=liquid;
             }
+            double reactionHeat=0;
+            if constexpr(Chemistry)
+                reactionHeat=carbonate.exchange(i,c.water,c.salt,f.thermodynamic ? s.surfaceC : f.tempC,
+                                                 boundary.seaC,f.salinity,f.tide-terrain[i],f.thermodynamic);
             if(f.thermodynamic){
                 boundary.marine=marine;
                 boundary.heatWm2=f.boundary.heatWm2+heatWm2[i];
+                if constexpr(Chemistry) boundary.heatWm2+=reactionHeat/dt;
                 auto& memo=cache[2*int(substrate[i])+int(marine)];
-                const bool shared=f.reuse && heatWm2[i]==0 && c.water==0 && c.snow==0 &&
+                const bool shared=f.reuse && reactionHeat==0 && heatWm2[i]==0 && c.water==0 && c.snow==0 &&
                                   c.salt==0 && c.brine==0 && c.soil==0;
                 ColumnFlux flux;
                 if(shared && memo.valid && memo.before.surfaceC==s.surfaceC &&
@@ -230,8 +252,15 @@ private:
                 }
             }
             if(marine) continue;
-            const double infiltrated=std::min({c.water,soak,std::max(0.0,soilCapacity-c.soil)});
+            double capacity=soak;
+            if constexpr(Chemistry) {
+                if(c.water>0 && soak>0) capacity*=carbonate.infiltrationRatio(i,substrate[i]);
+            }
+            const double infiltrated=std::min({c.water,capacity,std::max(0.0,soilCapacity-c.soil)});
             const double dissolved=std::min(c.salt,infiltrated*std::min(solubility,c.salt/std::max(c.water,1e-15)));
+            if constexpr(Chemistry) {
+                if(infiltrated>0) carbonate.infiltrate(i,infiltrated/c.water);
+            }
             c.water-=infiltrated; c.soil+=infiltrated;
             c.salt-=dissolved; c.brine+=dissolved;
             if(f.thermodynamic && infiltrated>0){
@@ -241,6 +270,9 @@ private:
             mobile|=c.water>0.04;
             const double percolated=std::min(c.soil,drain);
             const double leached=std::min(c.brine,percolated*c.brine/std::max(c.soil,1e-15));
+            if constexpr(Chemistry) {
+                if(percolated>0) carbonate.drain(i,percolated/c.soil,aquifer.enabled());
+            }
             c.soil-=percolated; c.brine-=leached;
             if(percolated>0 && aquifer.enabled()) aquifer.drain(i,percolated,leached,s.deepC,area);
             step.drainage+=percolated*dx*dx;
@@ -263,6 +295,7 @@ private:
             const double velocity=std::pow(0.001*mobile,2.0/3.0)*std::sqrt(dh/dx)/0.035;
             const double water=std::min({mobile*0.25,mobile*velocity*dt/dx,dh*125});
             const double salt=water*std::min(solubility,from.salt/from.water);
+            if constexpr(Chemistry) carbonate.face<false>(a,b,water/from.water);
             change[a].water-=water; change[b].water+=water;
             change[a].salt-=salt; change[b].salt+=salt;
         };
@@ -274,6 +307,9 @@ private:
         for(int i=0;i<count;++i) {
             auto& c=cells[i];
             auto& s=columns[i];
+            if constexpr(Chemistry) {
+                if(mobile) carbonate.apply<false>(i);
+            }
             boundary.marine=terrain[i]<f.tide;
             if(f.thermodynamic && (change[i].water!=0 || change[i].salt!=0 || change[i].enthalpy!=0)){
                 const auto m=medium(substrate[i]);
@@ -288,6 +324,7 @@ private:
                 c.salt+=change[i].salt;
             }
             if(terrain[i]<f.tide) {
+                if constexpr(Chemistry) carbonate.runoff(i);
                 image[i].runoff+=float(0.001*c.water);
                 pulse|=c.water>0;
                 step.runoff+=c.water*dx*dx;
@@ -314,7 +351,8 @@ private:
         budget.groundC+=step.groundC;
         budget.sensibleJ+=step.sensibleJ;
         budget.airSensibleJ+=step.airSensibleJ;
-        aquifer.advance(*this,f,interval);
+        aquifer.advance<Hydrology,Chemistry>(*this,f,interval);
+        if constexpr(Chemistry) carbonate.state.phase=(carbonate.state.phase+1)%CarbonateField::groups;
     }
 };
 

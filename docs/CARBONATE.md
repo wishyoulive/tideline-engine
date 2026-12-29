@@ -254,3 +254,97 @@ One option for a 0.5 s reaction interval at 60 Hz is to rotate through
 30 row groups, retaining each group's last update time. Use actual elapsed
 time and couple transported parcels when their water moves. Restarting
 mid-cycle also requires the host to checkpoint that schedule.
+
+## Coupled catchment
+
+[CarbonateField](../src/physics/engine/carbonate_field.h) adds optional
+tracers to [Hydrology](../src/physics/engine/hydrology.h). Initialize terrain,
+substrate, water and the optional aquifer first, then call
+`catchment.enableCarbonate()`. An enabled catchment uses about 1.56 MiB for
+10,240 cells and reusable face-transfer storage on x86-64. The water-only
+path allocates neither array and requires no chemistry objects at link time.
+`disableCarbonate()` and `reset()` release the arrays.
+
+The opt-in beach preset exposes 1.3% carbonate in one 250 µm layer of sand
+at the engine's 1643 kg/m³ bulk density, about 5.34 g/m². The fraction is
+an example from [Ameland beach sand](https://www.vliz.be/imisdocs/publications/56260.pdf#page=64).
+It represents a low-carbonate sandy coast. `enableCarbonate(kgM2, co2Pa,
+grainDiameterM)` accepts another exposed mass per square metre on sand.
+Soil, water and rock start without a reactive mineral inventory. A zero
+mass enables transport without carbonate grain exchange.
+
+The field treats this reactive mineral as pore-filling material. For a
+surface layer of thickness d, its porosity is the host porosity minus
+calcite volume per unit area divided by d. Permeability follows the
+[Kozeny–Carman relationship](https://doi.org/10.1007/s11242-018-1086-2),
+proportional to `porosity³ / (1 − porosity)²`. The affected layer and the
+remaining 1 cm skin contribute hydraulic resistances in series. Flooded
+pores can receive water until mineral entirely fills the available pore
+space. Dissolution restores permeability up to the host's original value.
+Real shell shape, cementation and preferential channels are unresolved.
+
+### Transport and reaction order
+
+1. Rain adds air-equilibrated DIC. Snow and newly formed ice reject solute.
+   Spray adds the marine solute equivalent of its salt as a dry deposit.
+   Initialization and ocean recharge use a conservative seawater end member
+   plus unbuffered freshwater when diluted.
+2. Each 0.1 s water tick handles one of 16 interleaved groups, at most
+   640 reaction solves. Wet cells accumulate exposure until their scheduled
+   turn. Drying or changing between land and sea resets that exposure.
+   A sample uses the water and forcing at its turn. Events shorter than
+   1.6 seconds can be under-resolved. Dissolved material still travels
+   with water on every tick.
+3. Submerged grains contact an ocean layer one grain deep, limited by actual
+   immersion. Equal water volumes enter and leave with the dissolved
+   difference booked to the ocean. There is no additional water source.
+   On land, the surface film exchanges with air. The existing thermal
+   solver accepts the released heat through its prescribed heat flux.
+   It handles melting, evaporation and conduction in the same update.
+   With thermal coupling off, the bath receives that heat instead.
+4. Infiltration moves dissolved inventories into soil. Percolation moves
+   them to groundwater when present, otherwise out of the domain.
+   Roots remove solvent alone. Each Manning or aquifer face takes the
+   same water fraction and the same donor time level as the hydraulic
+   solver. Incoming parcels wait until the next sweep before re-export.
+   Springs return dissolved material to the film. Seawater recharge and
+   submarine aquifer discharge share the ocean ledger. Runoff and tidal
+   flushing remove all dissolved film inventory but retain the grains.
+   Soil and aquifer solutes are transported conservatively without local
+   chemical reactions.
+
+### Checkpoints and diagnostics
+
+Persist the entire `carbonate.state`, including cell inventories, cached
+pH and Ω, `wetTicks`, `phase`, pressure, diameter and budget. The high
+bit of `wetTicks` marks marine exposure and the low bits count unsolved
+wet steps. `CarbonateField::valid(state)` checks bounds, schedule and
+domain balances. After restoring the water and groundwater state, call
+`catchment.restoreCarbonate(state)` to rebuild transient storage and enable
+reaction stepping. A rejected restore leaves the previous field intact.
+An empty valid state disables chemistry.
+
+`carbonate.totals()` and `carbonate.residual()` report domain moles,
+including solid calcium and carbon, and two equivalents of alkalinity
+per mole of calcite. The expected inventory equals initial plus rain,
+spray, net ocean input and atmospheric carbon uptake, minus runoff and
+unrecovered leaching. `budget.dissolved` is an internal transfer. The
+thermal host includes `budget.sensibleJ` in its existing external heat
+integral. Adding it again would double count reaction heat. A cell's
+`calciteGm2()` is current solid mass, while `pH` and `omega` are the last
+reaction sample. Separate the mineral contribution from the host NaCl
+crust when rendering or reporting mass.
+
+```sh
+c++ -O2 -std=c++20 -Isrc tests/carbonate_field.cpp \
+  src/physics/engine/carbonate_field.cpp src/physics/engine/carbonate.cpp \
+  -o /tmp/tideline-carbonate-field
+/tmp/tideline-carbonate-field --bench
+```
+
+The integration test verifies both face sweeps, rooting, leaching,
+submergence, recharge, spring discharge, mineral obstruction, energy
+injection, malformed checkpoints and exact restart mid-cycle. An inactive
+chemistry control also matches water-only cells and budgets byte for byte.
+Across 48 mixed 128 × 80 ticks on a Linux i7-7700 with GCC at `-O2`, the
+median CPU time was 2.04 ms for water and 3.03 ms with chemistry enabled.
