@@ -2,6 +2,7 @@
 // defined in global metres along the coast, independent of the current origin.
 #include "world/world.h"
 #include "world/drainage.h"
+#include "world/surface_chart.h"
 #include "physics/engine/planet.h"
 #include <algorithm>
 #include <cmath>
@@ -160,6 +161,7 @@ double RiverChart::fluxM3s(double x0,double x1) const {
 
 struct PlanetStream {
     phys::PlanetTerrain planet;
+    bool surface=false;
     phys::GeoPoint anchor;
     RiverChart river;
     double inlandBearing = 0;
@@ -356,8 +358,32 @@ bool World::generatePlanet(uint32_t s, double lat, double lon, int64_t sector,bo
     return loadSector(sector);
 }
 
+const phys::PlanetTerrain* World::planet() const {
+    return planetStream ? &planetStream->planet : nullptr;
+}
+
+bool World::chartFrame(SurfaceFrame& frame) const {
+    return surfaceMode() && surfaceFrame(planetSector,frame);
+}
+
+bool World::generateSurface(uint32_t s,double lat,double lon,int64_t region){
+    const int64_t start=surfaceRegion({lat,lon});
+    if(!start || (region && !surfaceRegionValid(region))) return false;
+    World next;
+    next.seed=s;
+    next.latitude=lat;
+    next.longitude=lon;
+    next.isPlanet=true;
+    next.planetStream=std::make_shared<PlanetStream>(s);
+    next.planetStream->surface=true;
+    if(!next.loadSector(region?region:start)) return false;
+    *this=std::move(next);
+    return true;
+}
+
 bool World::loadSector(int64_t sector) {
-    if(!planetStream || sector < -150000 || sector > 150000) return false;
+    if(!planetStream || !regionKeyValid(sector,planetStream->surface)) return false;
+    if(planetStream->surface) return buildSurfaceChart(*this,planetStream->planet,sector);
     auto& stream = *planetStream;
     constexpr int half = HM/(2*span);
     auto& cache = stream.cache;

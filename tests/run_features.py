@@ -16,7 +16,8 @@ OUT = ROOT / "build" / "features"
 AUDIO = ["src/audio/audio.cpp", "src/audio/acoustics.cpp", "src/core/params.cpp"]
 MOTION = ["src/physics/engine/scene_motion.cpp", "src/physics/engine/rigid_dem.cpp"]
 WORLD = ["src/world/world.cpp", "src/world/rock_gen.cpp", "src/world/planet_stream.cpp", "src/world/drainage.cpp",
-         "src/physics/engine/planet.cpp"]
+         "src/physics/engine/planet.cpp", "src/world/surface_chart.cpp",
+         "src/world/surface_route.cpp", "src/world/surface_relief.cpp"]
 PLANTS = ["src/physics/engine/foliage.cpp", "src/physics/engine/ecology.cpp", *MOTION]
 COAST = ["src/physics/engine/coastal.cpp", "src/physics/engine/physics_engine.cpp",
          "src/physics/engine/fluid_grid.cpp", "src/core/params.cpp", "-ffunction-sections",
@@ -56,6 +57,8 @@ CASES = {
     "thermal_grid": ["tests/thermal_grid.cpp"],
     "impulse_tiles": ["tests/impulse_tiles.cpp"],
     "planet": ["tests/planet_stream.cpp", *WORLD],
+    "surface_chart": ["tests/surface_chart.cpp", *WORLD],
+    "surface_plants": ["tests/surface_plants.cpp", "src/world/surface_plants.cpp", *WORLD, *PLANTS],
     "drainage": ["tests/drainage.cpp", "src/world/drainage.cpp", "src/physics/engine/planet.cpp"],
     "surface_route": ["tests/surface_route.cpp", "src/world/surface_route.cpp", "src/physics/engine/planet.cpp"],
     "surface_relief": ["tests/surface_relief.cpp", "src/world/surface_relief.cpp",

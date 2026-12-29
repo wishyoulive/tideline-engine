@@ -1,6 +1,7 @@
 #pragma once
 #include "core/math.h"
 #include "world/shore_state.h"
+#include "world/surface_region.h"
 #include <vector>
 #include <memory>
 #include <string>
@@ -28,6 +29,8 @@ struct CameraPreset {
 };
 
 struct PlanetStream;
+struct SurfaceFrame;
+namespace phys { class PlanetTerrain; }
 // Coordinates are local metres in the currently loaded sector. Positive
 // discharge enters at the inland (+Z) grid edge and flows seaward (-Z).
 struct RiverChart {
@@ -78,6 +81,10 @@ struct World {
     std::vector<float> shoreSamples;
     bool generatePlanet(uint32_t s, double latitudeDeg, double longitudeDeg,
                         int64_t sector = 0, bool river = false);
+    bool generateSurface(uint32_t s,double latitudeDeg,double longitudeDeg,int64_t region=0);
+    bool surfaceMode() const { return isPlanet && surfaceRegionValid(planetSector); }
+    const phys::PlanetTerrain* planet() const;
+    bool chartFrame(SurfaceFrame& frame) const;
     bool riverMode() const { return isPlanet && site.river.outlet>=0; }
     bool loadSector(int64_t sector);
     void finishTerrain();

@@ -166,7 +166,7 @@ void World::finishTerrain(){
         { "Swash close",    -2.0f, 10.6f, 1.58f,   10.0f,-11.5f, 50.0f, 32.0, -42.0, 12.0 },
         { "Dune overlook",  -9.0f, 39.0f, 1.75f,   14.0f, -8.5f, 55.0f, 18.0, -28.0, 10.0 },
     };
-    if(variation() || isPlanet){
+    if(!surfaceMode() && (variation() || isPlanet)){
         // Preserve each camera's elevation relative to the beach and avoid
         // placing the player inside a generated outcrop.
         for(auto& c : presets){

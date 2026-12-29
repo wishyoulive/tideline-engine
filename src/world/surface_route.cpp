@@ -8,9 +8,9 @@ namespace {
 using namespace phys;
 using namespace wgs84;
 constexpr double pi=180*deg;
-constexpr int64_t tag=int64_t(1)<<40;
+constexpr int64_t tag=surfaceRegionTag;
 constexpr uint32_t side=1u<<surfaceRegionLevel;
-constexpr int64_t faceSize=int64_t(side)*side;
+constexpr int64_t faceSize=surfaceFaceSize;
 
 bool valid(const GeoPoint& p) {
     return std::abs(p.latDeg)<=90 && std::abs(p.lonDeg)<=180 && std::isfinite(p.heightM);
@@ -252,7 +252,6 @@ int64_t surfaceRegion(const GeoPoint& point) {
     return tag+face*faceSize+int64_t(index(v))*side+index(u);
 }
 
-bool surfaceRegionValid(int64_t id) { return id>=tag && id<tag+6*faceSize; }
 bool surfaceTile(int64_t id,TileKey& tile) {
     if(!surfaceRegionValid(id)) return false;
     id-=tag;

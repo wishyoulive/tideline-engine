@@ -1,5 +1,6 @@
 #pragma once
 #include "physics/engine/planet.h"
+#include "world/surface_region.h"
 #include <cstdint>
 
 namespace tl {
@@ -29,11 +30,9 @@ bool surfaceRebase(const SurfaceFrame& oldFrame,const SurfaceFrame& newFrame,
 
 // Geocentric quadtree cells with a persistent, reversible ID. The bounds
 // are conservative for every face, including corners and polar cells.
-inline constexpr int surfaceRegionLevel=17;
 inline constexpr double surfaceRegionRadiusM=70.; // centre to any owned point
 inline constexpr double surfaceRegionWidthM=98.;  // along either cube edge
 int64_t surfaceRegion(const phys::GeoPoint& point); // 0 denotes an invalid point
-bool surfaceRegionValid(int64_t id);
 bool surfaceTile(int64_t id,phys::TileKey& tile);
 bool surfaceFrame(int64_t id,SurfaceFrame& out);
 
