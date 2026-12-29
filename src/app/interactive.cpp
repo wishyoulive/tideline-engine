@@ -343,6 +343,11 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         }
         tSim=session.time;
     }
+    for(auto stop:opt.route) if(!renderer.travelTo(cam,session,stop[0],stop[1])){
+        fprintf(stderr,"Could not visit %.9f %.9f. No save written.\n",stop[0],stop[1]);
+        renderer.shutdown(); gpu.shutdown(); windowDestroy(win);
+        return 4;
+    }
     windowSetTitle(win, "Tideline Engine");
     consoleAppend(console, "physics: PhysicsEngine/CoastalSim (384x240, engine-owned) drives live scene snapshots", consoleCols(ui));
 
@@ -717,10 +722,23 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 in.keyPressed['F']=false;
                 P.set("camera.walkMode",1);
             }
+            const float oldYaw=cam.yawDeg;
+            session.time=tSim;
             if(renderer.streamPlanet(cam,&session)){
-                ctl.walker={};
+                // Transport both fly and walk momentum through the basis
+                // change. Keep jump buffering and the vertical contact clock.
+                const double delta=radians(cam.yawDeg-oldYaw);
+                auto rotate=[&](auto& v){
+                    const double x=v.x,z=v.z;
+                    v.x=x*std::cos(delta)-z*std::sin(delta);
+                    v.z=x*std::sin(delta)+z*std::cos(delta);
+                };
+                rotate(ctl.vel);
+                rotate(ctl.walker.velocity);
+                ctl.walker.feet.x=cam.pos.x;
+                ctl.walker.feet.z=cam.pos.z;
                 ctx.presetName=world.presets[size_t(presetIdx)-1].name.c_str();
-                consoleSetStatus(console,"Entered a new coastal sector");
+                consoleSetStatus(console,world.surfaceMode() ? world.site.biome : "Entered a new coastal sector");
             }
             if(ctl.walkMode || !session.survival){
                 for(char key:std::string_view("QBHLJKNVM")) if(in.keyPressed[int(key)]){

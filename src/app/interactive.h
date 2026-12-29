@@ -3,6 +3,8 @@
 // free-fly/walk camera, console overlay (uiTex), F12 screenshots, resize/minimize,
 // and a scripted --selftest that drives the real window through injected messages.
 #include <string>
+#include <array>
+#include <vector>
 #include "core/math.h"
 
 namespace tl {
@@ -21,6 +23,7 @@ struct AppOptions {
     std::string selftestDir;        // non-empty -> scripted selftest, writes files there
     std::string shotDir = "shots";  // F12 output directory
     Checkpoint* session = nullptr;
+    std::vector<std::array<double,2>> route;
     bool loaded = false;
     std::string savePath;
     bool camOverride = false;

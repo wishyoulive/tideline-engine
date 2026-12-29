@@ -50,9 +50,12 @@ static_assert(sizeof(RockRec) == 512, "RockRec must be 512 bytes");
 struct alignas(16) WorldData {
     MaterialRec mat[32];
     RockRec rock[64];
-    uint32_t region[4]; // seed variation, sector low/high, sector width in metres
+    uint32_t region[4]; // seed variation, two signed material tile indices, sector width in metres
+    F4 materialBasis;   // map local XZ to metres along the two Earth-fixed texture axes
+    F4 materialOrigin;  // fine residual and wrapped macro position
+    F4 habitat;         // annual temperature C, rainfall m, aridity index, sand fraction
 };
-static_assert(sizeof(WorldData) == 36880, "WorldData layout must match shaders/surface.slang");
+static_assert(sizeof(WorldData) == 36928, "WorldData layout must match shaders/surface.slang");
 
 // shore_step UBO (128 bytes = float4 u[8]):
 //   u[0]=(nx,nz,substep,canonicalFlag) u[1]=(x0,z0,cell,dt)

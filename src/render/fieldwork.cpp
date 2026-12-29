@@ -406,7 +406,7 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         const uint32_t index=j*World::HM+i;
         const double density=std::max(500.0f,world->materialRec(covered?MAT_SAND:surface.material).p[0].x);
         const double force=creator?500:180*work.edge;
-        if(!work.earthwork(index,world->heights[index],density,surface.wetness,action=='B',creator))
+        if(!work.earthwork(index,world->heights[index],density,surface.wetness,action=='B',creator,world->surfaceMode()))
             return action=='B' ? "No sand to deposit" : "Unload sand or repair the tool";
         const double travel=std::abs(work.elevation[index]-world->heights[index]);
         // Each stroke edits one square metre. A deposit falls from shovel

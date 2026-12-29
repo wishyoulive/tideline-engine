@@ -27,6 +27,7 @@
 #include <vector>
 
 namespace tl {
+struct SurfaceTransfer;
 
 // UBO layout: 78 float4 slots, must match shaders/common.slang FrameUB exactly.
 // 0..26 = legacy slots, 27..31 = W5 p13..p17 (quality/clouds/flare), 32..35 = reflection VP rows,
@@ -130,6 +131,7 @@ public:
     bool saveReflDebugPng(const std::string& path);
     void regenerateSky();
     bool streamPlanet(CameraState& cam, Checkpoint* session=nullptr);
+    bool travelTo(CameraState& cam,Checkpoint& session,double latitude,double longitude);
     bool captureSession(Checkpoint&, const CameraState&, double time);
     bool restoreSession(Checkpoint&);
     const char* strikeRock(Checkpoint&, const CameraState&);
@@ -157,6 +159,8 @@ public:
     UiImage* uiImage = nullptr;       // W x H RGBA8; uploaded when dirty (ignored if size != W,H)
 
 private:
+    void seedCanopy();
+    bool enterRegion(CameraState&,Checkpoint*,const SurfaceTransfer&,bool relocate);
     // images & buffers
     Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
     Img postScene;

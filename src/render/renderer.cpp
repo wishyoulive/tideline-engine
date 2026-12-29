@@ -721,6 +721,15 @@ void Renderer::uploadWorldData(){
     wd.region[1]=uint32_t(world->planetSector);
     wd.region[2]=uint32_t(uint64_t(world->planetSector)>>32);
     wd.region[3]=world->isPlanet ? World::sectorWidth : 0;
+    if(world->surfaceMode()){
+        const auto& site=world->site;
+        wd.region[1]=uint32_t(site.tileX);
+        wd.region[2]=uint32_t(site.tileZ);
+        wd.materialBasis=site.basis;
+        wd.materialOrigin=site.offset;
+        wd.habitat={float(site.annualTempC),float(site.annualRainM),
+                    float(std::clamp(site.aridity,0.,10.)),float(site.sandFraction)};
+    }
     for(int i=0;i<32 && i<(int)world->materials.size();i++) wd.mat[i] = world->materials[(size_t)i];
     for(int i=0;i<64 && i<(int)world->rocks.size();i++) {
         wd.rock[i]=world->rocks[i];
@@ -745,85 +754,6 @@ void Renderer::uploadWorldData(){
             g.transition(cmd, shoreTex[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, VK_ACCESS_SHADER_READ_BIT);
     });
     g.destroyBuffer(matStg);
-}
-
-bool Renderer::streamPlanet(CameraState& cam, Checkpoint* session){
-    if(!gpu || !world || !world->isPlanet || std::abs(cam.pos.x)<=96.0f) return false;
-    const int shift = cam.pos.x>0 ? 1 : -1;
-    const int64_t destination=world->planetSector+shift;
-    const auto inPack=[](const auto& b){return b.held || b.stowed;};
-    if(session){
-        if(session->sectors.size()>=256 && !session->sectors.count(destination)) return false;
-        if(!captureSession(*session,cam,session->time)) return false;
-    } else if(std::any_of(foliage.detached.begin(),foliage.detached.end(),inPack)) return false;
-    auto& g = *gpu;
-    if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS || !world->loadSector(destination)) return false;
-    settlement.reset(*world);
-    gravel={};
-    if(session){
-        // A plant remains harvested in its home sector even when the player
-        // drops the item somewhere else. Transfer the actual body just once.
-        std::vector<phys::fol::DetachedPart> pack;
-        for(auto& b:session->items) if(inPack(b)){
-            if(!b.transported) session->removed.push_back({b.plant,b.leaf,b.shape});
-            if(!b.surfaceSeed && b.plant<foliage.plants.size())
-                b.surfaceSeed=(foliage.plants[b.plant].seed^(b.leaf*0x9e3779b9u))|1u;
-            b.transported=true;
-            b.plant=UINT32_MAX;
-            b.pos[0]-=shift*World::sectorWidth;
-            pack.push_back(b);
-        }
-        std::erase_if(session->items,inPack);
-        session->swapRegion(session->sectors[session->sector]);
-        session->sector=world->planetSector;
-        auto it=session->sectors.find(world->planetSector);
-        if(it!=session->sectors.end()){
-            session->swapRegion(it->second);
-            session->sectors.erase(it);
-        }
-        session->items.insert(session->items.end(),pack.begin(),pack.end());
-    }
-    cam.pos.x -= shift*World::sectorWidth;
-    uploadWorldData();
-    // Terrain and ocean share their existing grid buffers. Only rock geometry
-    // and its collision BVH change with the resident procedural records.
-    g.destroyBuffer(rockVB);
-    g.destroyBuffer(rockIB);
-    clasts.clear();
-    rebuildClasts();
-    generateMeshes(true);
-    foliageAccum = 0;
-    foliageRanges.clear();
-    foliagePlantRange.clear();
-    foliageIndexCount = 0;
-    // Habitat selection must never see water or footprints from another sector.
-    coast.reset();
-    probes.clear();
-    pendingProbes.clear();
-    footprintStamps=0;
-    initFoliage();
-    if(session && !session->work.elevation.empty()) restoreTerrain(*session);
-    else uploadHeightmap();
-    g.destroyBuffer(particlesBuf);
-    initParticles();
-    std::fill(footprintCpu.begin(),footprintCpu.end(),0);
-    footprintDirty = {0,0,FOOTPRINT_RES-1,FOOTPRINT_RES-1};
-    footprintStamps = 0;
-    g.immediateSubmit([&](VkCommandBuffer cmd){cmdUploadFootprints(cmd);});
-    reactions.clear();
-    swAudio = {};
-    auto mode=session && session->coast.active() ? SwashInitMode(session->coast.mode) : SwashInitMode::Beach;
-    initSwash(swashInitModeName(mode),Params::I().getf("ocean.tide",0));
-    if(session && !restoreSession(*session)) return false;
-    if(session && weatherCoupled()){
-        // Cross-sector travel keeps global controls but must not turn the
-        // previous sector's measured wind into the new boundary forcing.
-        Params::I().set("wind.speed",air.now.wind);
-        Params::I().set("wind.angle",air.now.heading);
-    }
-    writeDescriptors();
-    shadowDirty = true;
-    return true;
 }
 
 void Renderer::restoreTerrain(const Checkpoint& session){
@@ -1127,140 +1057,7 @@ void Renderer::initFoliage(){
     foliageWeather.seaLevel = P.getf("ocean.tide", 0.0f);
     foliageWeather.soilMoisture = 0.58;
     foliageWeather.saltSpray = 0.08;
-    double density = std::max(0.0, (double)P.getf("foliage.density", 1.0f));
-    int nGrass = (int)std::lround(110.0 * density);
-    int nShrub = (int)std::lround(26.0 * density);
-    int nPalm  = (int)std::lround(12.0 * density);
-    int nPine  = (int)std::lround(16.0 * density);
-    uint64_t rng = 0x9E3779B97F4A7C15ull ^ world->variation();
-    if(world->isPlanet){
-        const auto& c = world->site;
-        foliageWeather.airTempC = c.annualTempC;
-        foliageWeather.soilMoisture = std::clamp(c.annualRainM/(c.annualRainM+0.6),0.06,0.98);
-        double growth = std::clamp(c.annualRainM+0.12,0.10,1.4) *
-                        std::clamp((c.annualTempC+10.0)/19.0,0.0,1.0);
-        nGrass = int(std::lround(nGrass*growth));
-        nShrub = int(std::lround(nShrub*growth));
-        nPalm = int(std::lround(nPalm*growth*std::clamp((c.annualTempC-15)/8,0.0,1.0)));
-        nPine = int(std::lround(nPine*growth*std::clamp((25-c.annualTempC)/10,0.0,1.0)));
-        rng ^= uint64_t(world->planetSector)*0xD37A11E5EED12345ull;
-    }
-    auto rnd = [&]() -> double {
-        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
-        return (double)((rng * 2685821657736338717ull) >> 32 & 0xFFFFFFu) / 16777216.0;
-    };
-    auto clearOfRocks = [&](float x, float z) -> bool {
-        for(const auto& r : world->rocks){
-            float dx = x - r.centerRad.x, dz = z - r.centerRad.z;
-            float rx = std::max(0.5f, r.radiiRot.x) * 1.18f, rz = std::max(0.5f, r.radiiRot.z) * 1.18f;
-            float d = (dx*dx)/(rx*rx) + (dz*dz)/(rz*rz);
-            if(d < 1.0f) return false;
-        }
-        return true;
-    };
-    std::vector<phys::fol::PlantPlacement> placements;
-    auto clearOfCameras = [&](float x, float z, float rad) -> bool {
-        for(const auto& pre : world->presets){
-            float dx = x - pre.x, dz = z - pre.z;
-            if(dx*dx + dz*dz < rad*rad) return false;
-        }
-        return true;
-    };
-    auto sparse = [&](float x, float z, phys::fol::Species sp, float minDist) -> bool {
-        for(const auto& pl : placements){
-            if(pl.species != sp) continue;
-            float dx = (float)pl.x - x, dz = (float)pl.z - z;
-            if(dx*dx + dz*dz < minDist*minDist) return false;
-        }
-        return true;
-    };
-    auto tryPlace = [&](phys::fol::Species sp, int target, float sMin, float sMax, float hMin, float hMax, float slopeMax, float minDist, uint32_t seedBase){
-        int placed = 0, tries = 0;
-        while(placed < target && tries++ < target * 80){
-            float x = -88.0f + 176.0f * (float)rnd();
-            float s = sMin + (sMax - sMin) * (float)rnd();
-            float z = world->shoreZ(x) + s;
-            float h = world->heightAt(x, z);
-            if(h < hMin || h > hMax) continue;
-            if(world->slope(x, z) > slopeMax) continue;
-            if(!clearOfRocks(x, z)) continue;
-            float camRad = (sp == phys::fol::Species::CoconutPalm) ? 2.2f : (sp == phys::fol::Species::DuneGrass ? 0.8f : 1.5f);
-            if(!clearOfCameras(x, z, camRad)) continue;
-            if(!sparse(x, z, sp, minDist)) continue;
-            phys::fol::PlantPlacement pl;
-            pl.species = sp; pl.x = x; pl.y = h + 0.03f; pl.z = z;
-            pl.yaw = (float)(rnd() * 6.2831853);
-            pl.seed = seedBase + (uint32_t)(rnd() * 100000.0) + (uint32_t)placed * 17u;
-            placements.push_back(pl);
-            placed++;
-        }
-    };
-    // dune-grass clumps (amphitropical tussocks): clustered distribution + scattered outliers
-    {
-        struct Cl { float x, s; };
-        std::vector<Cl> clumps;
-        int nClumps = std::max(4, nGrass / 6);
-        for(int ci = 0; ci < nClumps; ++ci){
-            for(int a = 0; a < 24; ++a){
-                float x = -80.0f + 160.0f * (float)rnd();
-                // two bands: incipient foredune (2..10 m) and main dune (12..38 m)
-                float b = rnd();
-                float s0 = (b < 0.42) ? (2.0f + 8.0f * (float)rnd()) : (12.0f + 26.0f * (float)rnd());
-                float z0 = world->shoreZ(x) + s0;
-                if(world->heightAt(x, z0) > 0.09f && clearOfRocks(x, z0) && clearOfCameras(x, z0, 0.8f)){ clumps.push_back({x, s0}); break; }
-            }
-        }
-        int placed = 0, tries = 0;
-        while(placed < nGrass && tries++ < nGrass * 100){
-            float x, s;
-            if(!clumps.empty() && (placed % 5 != 0)){
-                const auto& c = clumps[(size_t)(rnd() * (double)clumps.size()) % clumps.size()];
-                float ang = (float)(rnd() * 6.2831853);
-                float rad = (float)(0.15 + 2.4 * std::pow(rnd(), 0.7));
-                x = c.x + std::cos(ang) * rad;
-                s = c.s + std::sin(ang) * rad * 0.7f;
-            } else {
-                x = -84.0f + 168.0f * (float)rnd();
-                s = 2.0f + 32.0f * (float)rnd();
-            }
-            float z = world->shoreZ(x) + s;
-            float h = world->heightAt(x, z);
-            if(h < 0.09f || h > 4.2f || world->slope(x, z) > 0.38f) continue;
-            if(!clearOfRocks(x, z)) continue;
-            if(!clearOfCameras(x, z, 0.8f)) continue;
-            if(!sparse(x, z, phys::fol::Species::DuneGrass, 0.34f)) continue;
-            phys::fol::PlantPlacement pl;
-            pl.species = phys::fol::Species::DuneGrass; pl.x = x; pl.y = h + 0.025f; pl.z = z;
-            pl.yaw = (float)(rnd() * 6.2831853);
-            pl.seed = 1001u + (uint32_t)(rnd() * 100000.0) + (uint32_t)placed * 17u;
-            placements.push_back(pl); placed++;
-        }
-    }
-    // sparse young pioneer clumps along the upper-beach / drift line (wrack line sea oats)
-    {
-        int placed = 0;
-        for(float px = -82.0f; px <= 82.0f; px += 2.35f){
-            if(placed > 74 || density < 0.2) break;
-            float x = px + (float)(rnd() - 0.5) * 1.4f;
-            float s = 1.9f + (float)rnd() * 3.6f;
-            float z = world->shoreZ(x) + s;
-            float h = world->heightAt(x, z);
-            if(h < 0.075f || h > 2.0f || world->slope(x, z) > 0.30f) continue;
-            if(!clearOfRocks(x, z)) continue;
-            if(!clearOfCameras(x, z, 0.6f)) continue;
-            if(rnd() > 0.72) continue;
-            phys::fol::PlantPlacement pl;
-            pl.species = phys::fol::Species::DuneGrass; pl.x = x; pl.y = h + 0.025f; pl.z = z;
-            pl.yaw = (float)(rnd() * 6.2831853);
-            pl.seed = 7001u + (uint32_t)(rnd() * 100000.0);
-            pl.ageDays = 55.0 + rnd() * 38.0;
-            placements.push_back(pl); placed++;
-        }
-    }
-    tryPlace(phys::fol::Species::BeachShrub, nShrub, 4.0f, 44.0f, 0.20f, 6.0f, 0.34f, 1.3f, 2301u);
-    tryPlace(phys::fol::Species::CoconutPalm, nPalm, 3.2f, 27.0f, 0.22f, 4.2f, 0.28f, 4.8f, 3701u);
-    tryPlace(phys::fol::Species::CoastalPine, nPine, 8.0f, 95.0f, 0.8f, 24.0f, 0.78f, 3.6f, 5101u);
-    foliage.initialize(placements, foliageWeather);
+    seedCanopy();
     if(P.get("ecology.enabled",1.0)>0.5) foliage.seedWildlife(world->seed,sceneQuery());
     foliageReady = true;
     foliageMeshVersion = 0;
@@ -1722,6 +1519,7 @@ void Renderer::createPipelines(){
     // fragment stage so the common over-water case can discard the clip branch,
     // diagnostics and submerged column integrations before register allocation.
     auto makeTerrain=[&](uint32_t pass){
+        if(world->surfaceMode()) pass|=4;
         VkSpecializationMapEntry entry{0,0,sizeof(pass)};
         VkSpecializationInfo spec{1,&entry,sizeof(pass),&pass};
         return g.makeGraphics(mainRP, scenePipeLayout, sTerrVS, "terrain_vs_main", sTerrFS, "terrain_fs_main", b2, a2,

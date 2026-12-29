@@ -40,15 +40,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include "../vector3.h"
 
 namespace tl::phys {
 
 // ---------------------------------------------------------------- vectors
-struct Vec3 {
-    double x = 0.0, y = 0.0, z = 0.0;
-    Vec3() = default;
-    Vec3(double X, double Y, double Z) : x(X), y(Y), z(Z) {}
-};
 Vec3 operator+(const Vec3& a, const Vec3& b);
 Vec3 operator-(const Vec3& a, const Vec3& b);
 Vec3 operator*(double s, const Vec3& a);

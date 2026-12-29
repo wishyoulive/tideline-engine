@@ -247,6 +247,8 @@ static void printHelp(){
     printf("  --mission FILE.csv     simulate a seeded flight with --mission-seconds N\n");
     printf("  --planet LAT LON       explore a coastline on a seeded planet\n");
     printf("  --river LAT LON        travel to a routed river mouth near these coordinates\n");
+    printf("  --surface LAT LON      start on the exact planetary surface without finding a beach\n");
+    printf("  --travel LAT LON       visit a surface waypoint, repeat for a route or use with --load\n");
     printf("  --mode sandbox|survival   free editing or physical resources and walk only\n");
     printf("  --load FILE --save FILE   load a checkpoint or save on clean exit\n");
     printf("  --pack FILE            import a data-only parameter pack\n");
@@ -289,6 +291,8 @@ int main(int argc, char** argv){
     std::string loadPath,savePath,packPath,exportPath,missionPath;
     double missionSeconds=6000;
     bool planetRequested=false, riverRequested=false;
+    bool surfaceRequested=false;
+    std::vector<std::array<double,2>> route;
     double latitude=0,longitude=0;
     int benchFrames = 0;
     bool listParams = false, validate = false;
@@ -309,20 +313,27 @@ int main(int argc, char** argv){
             char* end=nullptr;
             missionSeconds=std::strtod(argv[++i],&end);
             if(*end || !(missionSeconds>=1 && missionSeconds<=86400)) return 1;
-        } else if(a=="--planet" || a=="--river"){
+        } else if(a=="--planet" || a=="--river" || a=="--surface" || a=="--travel"){
             if(i+2>=argc) return 1;
             auto number=[](const char* arg,double& value){
                 char* end=nullptr;
                 value=std::strtod(arg,&end);
                 return end!=arg && !*end && std::isfinite(value);
             };
-            if(!number(argv[++i],latitude) || !number(argv[++i],longitude) ||
-               std::abs(latitude)>90 || std::abs(longitude)>180){
+            double lat,lon;
+            if(!number(argv[++i],lat) || !number(argv[++i],lon) ||
+               std::abs(lat)>90 || std::abs(lon)>180){
                 fprintf(stderr,"Invalid %s latitude or longitude.\n",a.c_str());
                 return 1;
             }
-            planetRequested=true;
-            riverRequested=a=="--river";
+            if(a=="--travel") route.push_back({lat,lon});
+            else{
+                latitude=lat;
+                longitude=lon;
+                planetRequested=true;
+                riverRequested=a=="--river";
+                surfaceRequested=a=="--surface";
+            }
         } else if(a=="--load" || a=="--save" || a=="--pack" || a=="--export-pack"){
             if(i+1>=argc || !*argv[i+1]) return 1;
             std::string& path=a=="--load" ? loadPath : a=="--save" ? savePath : a=="--pack" ? packPath : exportPath;
@@ -404,8 +415,13 @@ int main(int argc, char** argv){
         sceneSeed=session.seed;
         planetRequested=session.planet;
         riverRequested=session.river;
+        surfaceRequested=surfaceRegionValid(session.sector);
         latitude=session.latitude;
         longitude=session.longitude;
+    }
+    if(!route.empty() && !surfaceRequested){
+        fprintf(stderr,"--travel requires --surface or a saved surface route.\n");
+        return 1;
     }
     if(!missionPath.empty()){
         auto& p=Params::I();
@@ -434,8 +450,10 @@ int main(int argc, char** argv){
     fprintf(stderr,"[dbg] world gen...\n");
     World world;
     if(planetRequested) {
-        if(!world.generatePlanet(sceneSeed,latitude,longitude,session.sector,riverRequested)){
-            fprintf(stderr,"Unable to find a %s on the requested planet.\n",riverRequested ? "river mouth" : "coast");
+        if(!(surfaceRequested?world.generateSurface(sceneSeed,latitude,longitude,session.sector):
+             world.generatePlanet(sceneSeed,latitude,longitude,session.sector,riverRequested))){
+            fprintf(stderr,"Unable to load a %s on the requested planet.\n",
+                    surfaceRequested?"surface chart":riverRequested?"river mouth":"coast");
             return 2;
         }
         Params::I().set("core.gravity",world.site.gravity);
@@ -443,7 +461,7 @@ int main(int argc, char** argv){
     fprintf(stderr, "[world] seed=%u rocks=%zu\n", sceneSeed, world.rocks.size());
     fprintf(stderr,"[dbg] world done\n");
     if(presetIdx < 1 || presetIdx > (int)world.presets.size()) presetIdx = 1;
-    const auto& pre = world.presets[presetIdx-1];
+    const auto pre = world.presets[presetIdx-1];
     auto& P = Params::I();
     P.set("sun.elevation", pre.sunElDeg, false);
     P.set("sun.azimuth", pre.sunAzDeg, false);
@@ -489,6 +507,7 @@ int main(int argc, char** argv){
         opt.selftestDir = selftestRequested ? selftestDir : std::string();
         opt.camOverride = camOverride; opt.camPos = camPos; opt.camYaw = camYaw; opt.camPitch = camPitch;
         opt.session=&session;
+        opt.route=route;
         opt.savePath=savePath;
         opt.loaded=!loadPath.empty();
         return runInteractive(world, presetIdx, opt);
@@ -517,6 +536,12 @@ int main(int argc, char** argv){
     // swash initial condition (after --exec so params like ocean.tide influence it)
     renderer.initSwash(simInit, P.getf("ocean.tide", 0.0));
     if(!loadPath.empty() && !renderer.restoreSession(session)){
+        renderer.shutdown();
+        gpu.shutdown();
+        return 4;
+    }
+    for(auto stop:route) if(!renderer.travelTo(cam,session,stop[0],stop[1])){
+        fprintf(stderr,"Could not visit %.9f %.9f. No save written.\n",stop[0],stop[1]);
         renderer.shutdown();
         gpu.shutdown();
         return 4;

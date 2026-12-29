@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include "world/surface_region.h"
 using namespace tl;
 static std::string read(const char* path){
     std::ifstream file(path,std::ios::binary);
@@ -49,6 +50,21 @@ static void collapsedRoof(){
 }
 int main(){
     collapsedRoof();
+    {
+        Checkpoint high,readback;
+        high.planet=true;
+        high.sector=surfaceRegionTag+surfaceFaceSize*4;
+        high.sectors[high.sector+1].work.elevation[3]=4730.5f;
+        assert(high.save("alpine.sav") && readback.load("alpine.sav"));
+        assert(readback.sector==high.sector && readback.sectors.at(high.sector+1).work.elevation.at(3)==4730.5f);
+        high.sectors[9]={};
+        assert(!high.save("alpine.sav"));
+        high.sectors.clear();
+        high.planet=false;
+        assert(!high.save("alpine.sav"));
+        high.planet=high.river=true;
+        assert(!high.save("alpine.sav"));
+    }
     Params p;
     p.define("wind",2.25,"","",0,10);
     assert(exportPack("params.pack",p));

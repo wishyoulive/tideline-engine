@@ -4,8 +4,16 @@
 #include <set>
 using namespace tl;
 
+static SurfaceLocal materialPosition(const PlanetSite& s,SurfaceLocal p) {
+    const auto& b=s.basis;
+    return {World::sectorWidth*double(s.tileX)+s.offset.x+b.x*p.x+b.y*p.z,
+            World::sectorWidth*double(s.tileZ)+s.offset.y+b.z*p.x+b.w*p.z};
+}
+
 int main(){
     World w;
+    int pairs=0;
+    double materialError=0;
     assert(!w.generateSurface(1337,91,0));
     assert(!w.generateSurface(1337,0,180,-4));
     auto exercise=[&](double lat,double lon,SurfaceLocal anchor){
@@ -26,11 +34,24 @@ int main(){
         SurfaceTransfer move;
         assert(!surfaceCrossing(w,{0,0},78,move));
         assert(surfaceCrossing(w,anchor,78,move));
+        const auto site=w.site;
         assert(move.destination!=original && w.loadSector(move.destination));
         assert(std::hypot(move.to.x,move.to.z)<surfaceRegionRadiusM);
         assert(std::abs(w.heightAt(float(move.to.x),float(move.to.z))-oldHeight)<0.025);
         SurfaceFrame end;
         assert(w.chartFrame(end));
+        if((original-surfaceRegionTag)/surfaceFaceSize ==
+            (move.destination-surfaceRegionTag)/surfaceFaceSize){
+            for(int j=-3;j<=3;++j) for(int i=-3;i<=3;++i){
+                SurfaceLocal loc{anchor.x+i*3.111,anchor.z+j*2.593};
+                auto old=materialPosition(site,loc);
+                double heading=0;
+                assert(surfaceRebase(start,end,loc,heading));
+                auto next=materialPosition(w.site,loc);
+                materialError=std::max(materialError,std::hypot(old.x-next.x,old.z-next.z));
+                ++pairs;
+            }
+        }
         double first=anchor.x+0.636,second=anchor.z-0.371;
         const double before=std::hypot(first-anchor.x,second-anchor.z);
         move.move(first,second);
@@ -64,6 +85,8 @@ int main(){
     exercise(90,12,{75,51});
     exercise(-90,0,{-58,-58});
     exercise(0,45,{91,-20});
+    std::printf("%d overlapping sediment coordinates, peak shift %.3f mm\n",pairs,1e3*materialError);
+    assert(pairs>=196 && materialError<0.002);
     assert(w.generatePlanet(1337,25,-71) && !w.surfaceMode());
     assert(!w.loadSector(surfaceRegion({45,60})));
     std::puts("PASS arbitrary surface charts, frame crossing, coast isolation and deterministic returns");

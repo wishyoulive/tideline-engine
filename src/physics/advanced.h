@@ -3,6 +3,7 @@
 // thermodynamics, electromagnetism, particle/nuclear reactions, orbital mechanics, cosmology,
 // and Planck-scale constants. Effective models where physics is unsolved; see docs/UNIVERSAL_PHYSICS.md.
 #include "physics/universal.h"
+#include "physics/vector3.h"
 
 namespace tl::phys {
 
@@ -59,7 +60,6 @@ double thermalConductivityFromWiedemannFranz(double electricalSigma, double temp
 double chemicalPotentialIdealGas(double mu0J, double tempK, double pressure, double p0 = 101325.0);
 
 // ---------------- Electromagnetism ----------------
-struct Vec3 { double x, y, z; };
 Vec3 lorentzForceLaw(double q, const Vec3& E, const Vec3& v, const Vec3& B);
 double poyntingMagnitude(const Vec3& E, const Vec3& B);
 double larmorRadiationPowerW(double q, double accelM2s);

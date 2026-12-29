@@ -46,6 +46,9 @@ struct RiverChart {
 };
 
 struct PlanetSite {
+    int32_t tileX=0,tileZ=0;
+    F4 basis{1,0,0,1},offset{};
+    double aridity=0;
     double coastLat = 0, coastLon = 0;
     double annualTempC = 0, annualRainM = 0, gravity = 9.81;
     double convergencePerMyr = 0, sandFraction = 0, peakRunoffM3Yr = 0;

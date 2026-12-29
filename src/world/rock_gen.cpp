@@ -913,11 +913,15 @@ void buildMaterialPatch(const World& w,std::vector<uint8_t>& out,float x,float z
             // Most sand cells need neither a slope nor a patch evaluation.
             // Keep material variation fixed on the planet when the local
             // terrain origin moves. Rock and elevation queries remain local.
-            const float chartX=w.isPlanet ? float(w.planetSector*double(World::sectorWidth)+x) : x;
+            const bool globe=w.surfaceMode();
+            const auto& site=w.site;
+            const float chartX=globe ? site.offset.z+site.basis.x*x+site.basis.y*z :
+                               w.isPlanet ? float(w.planetSector*double(World::sectorWidth)+x) : x;
+            const float chartZ=globe ? site.offset.w+site.basis.z*x+site.basis.w*z : z;
             int matId=MAT_SAND;
             if (fringe) matId=MAT_GRAVEL;
             else if (h<-0.4f && h>-4.5f && w.slope(x,z)>0.17f) {
-                float patch=0.5f+0.5f*std::sin(chartX*0.071f+z*0.053f+1.7f)*std::sin(chartX*0.113f-z*0.087f);
+                float patch=0.5f+0.5f*std::sin(chartX*0.071f+chartZ*0.053f+1.7f)*std::sin(chartX*0.113f-chartZ*0.087f);
                 if (patch>0.35f) matId=MAT_GRAVEL;
             } else if (h>0.6f) {
                 float slope=w.slope(x,z), s=z-shoreline[i];

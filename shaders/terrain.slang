@@ -24,6 +24,14 @@
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
 [[vk::binding(18, 0)]] SamplerState sampNoise;
 #include "cloud_shadow.slang"
+// The ordinary camera and its planar reflection have fixed control flow.
+// Specialize them from a single module so the driver can drop unused work
+// and keep fewer intermediates live. Zero keeps the complete diagnostic
+// and submerged path, including the original per-view clipping behaviour.
+[[vk::constant_id(0)]] const uint TERRAIN_PASS = 0;
+// The high bit selects two-dimensional planetary charts independently of the view.
+uint terrainView() { return TERRAIN_PASS & 3u; }
+bool surfaceChart() { return (TERRAIN_PASS & 4u) != 0u; }
 #include "sand.slang"
 
 struct VSIn {
@@ -56,20 +64,28 @@ VSOut terrain_vs_main(VSIn i) {
     return o;
 }
 
-// The ordinary camera and its planar reflection have fixed control flow.
-// Specialize them from a single module so the driver can drop unused work
-// and keep fewer intermediates live. Zero keeps the complete diagnostic
-// and submerged path, including the original per-view clipping behaviour.
-[[vk::constant_id(0)]] const uint TERRAIN_PASS = 0;
 [shader("fragment")]
 float4 terrain_fs_main(VSOut i) : SV_Target {
-    float passMode = TERRAIN_PASS == 0 ? u.p5.x : (TERRAIN_PASS == 2 ? 1.0 : 0.0);
-    float surfaceView = TERRAIN_PASS == 0 ? u.p17.z : 0.0;
+    float passMode = terrainView() == 0 ? u.p5.x : (terrainView() == 2 ? 1.0 : 0.0);
+    float surfaceView = terrainView() == 0 ? u.p17.z : 0.0;
     float3 wp = i.wp;
     float2 p = wp.xz;
     // Measure derivatives before divergent clip and material branches.
     float2 dpx = ddx(p), dpy = ddy(p);
     float pix = max(0.5*(length(dpx)+length(dpy)),1e-5);
+    // Resolve grain-scale coordinates relative to a 128 m cell. Large integer
+    // offsets enter only in sedimentKey. Broader soil patches use a wider span.
+    float2 mp = p, mdx = dpx, mdy = dpy, bioP = p;
+    float4 b = float4(1,0,0,1);
+    if (surfaceChart()) {
+        b = sandWorld[0].materialBasis;
+        float4 origin = sandWorld[0].materialOrigin;
+        float2 projected = float2(dot(p,b.xy),dot(p,b.zw));
+        mp = projected + origin.xy;
+        bioP = projected + origin.zw;
+        mdx = float2(dot(dpx,b.xy),dot(dpx,b.zw));
+        mdy = float2(dot(dpy,b.xy),dot(dpy,b.zw));
+    }
     float t = u.p1.x;
     float sea = u.p1.z;
     // Grazing rays from below the mirror plane first cross the underside
@@ -78,13 +94,13 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float3 geom=cross(ddx(wp),ddy(wp));
         if (wp.y<sea || geom.y*dot(geom,u.camPosTime.xyz-wp)<=0.0) discard;
     }
-    float dbg = TERRAIN_PASS == 0 ? u.p6.z : 0.0;
+    float dbg = terrainView() == 0 ? u.p6.z : 0.0;
     float3 cam = u.camPosTime.xyz;
     float3 toCam = cam - wp;
     float dist = length(toCam);
     float3 V = toCam / max(dist, 1e-4);
     float2 uvS = i.pos.xy * u.p0.zw;
-    bool camUnder = TERRAIN_PASS == 0 && (u.camFwd.w < 0.5) && (u.p6.w > 0.5);
+    bool camUnder = terrainView() == 0 && (u.camFwd.w < 0.5) && (u.p6.w > 0.5);
 
     // ---------------- simulation state (manual bilinear .Load, no sampler dependence)
     float inDom;
@@ -133,7 +149,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
 
     // ---------------- canonical substrate wetness (shoreTex.r) and suspended sediment tint
     float wetParam = clamp(u.p3.x, 0.0, 2.0);
-    float patchN = 0.5+sandRelief(p,0.21,float2(1,0),402u).x;
+    float patchN = 0.5+sandRelief(mp,0.21,float2(1,0),402u).x;
     float canonicalOn = step(0.5, u.p12.z);
     float wet;
     if (canonicalOn > 0.5) {
@@ -212,16 +228,16 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     g += bedSlope*(canonicalOn*domBlend*noiseAA(pix,0.5/SWASH_CELL));
     float a1 = noiseAA(pix, 3.9), a2 = noiseAA(pix, 17.0), a3 = noiseAA(pix, 64.0);
     float a4 = noiseAA(pix, 13.0), a5 = noiseAA(pix, 34.0);
-    float3 mound = sandRelief(p,0.65,float2(0.96,0.28),425u)*noiseAA(pix,0.65);
+    float3 mound = sandRelief(mp,0.65,float2(0.96,0.28),425u)*noiseAA(pix,0.65);
     float3 furrow = 0.0, clump = 0.0, grit = 0.0;
-    if (a1>0.015) furrow = sandRelief(p,3.9,float2(0.6,-0.8),421u)*a1;
-    if (a2>0.015) clump = sandRelief(p,17.0,float2(0.28,0.96),422u)*a2;
-    if (a3>0.015) grit = sandRelief(p,64.0,float2(0.8,0.6),423u)*a3;
+    if (a1>0.015) furrow = sandRelief(mp,3.9,float2(0.6,-0.8),421u)*a1;
+    if (a2>0.015) clump = sandRelief(mp,17.0,float2(0.28,0.96),422u)*a2;
+    if (a3>0.015) grit = sandRelief(mp,64.0,float2(0.8,0.6),423u)*a3;
     float2 ripGrad = 0.0;
     float crest = 0.0;
     if (pix < 0.32 && u.p3.y>0.0) {
         float3 warp = float3(mound.x*8.0+furrow.x*1.55,mound.yz*5.2+furrow.yz*6.045);
-        float3 beds = aeolianBed(p,dpx,dpy,warp);
+        float3 beds = aeolianBed(mp,mdx,mdy,warp);
         // The saltation threshold follows the shore solver. A residue of
         // established relief remains in calm air. Packing flattens crests.
         float threshold = 0.18*sqrt(4000.0*d50*(1.0+1.5*wet));
@@ -255,18 +271,31 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         // Sample a stochastic history of deposition levels along the coast.
         // Each run-up reaches a different height and breaks up laterally.
         float contour = wp.y*64.0 + 4.0*mound.x + 1.2*furrow.x;
-        float band = sandRelief(float2(p.x,contour),0.1875,float2(1,0),426u).x;
+        float band = sandRelief(float2(mp.x,contour + (surfaceChart() ? mp.y : 0.0)),0.1875,float2(1,0),426u).x;
         float fade = noiseAA(pix,12.0*length(g)+1.8);
         seam = smoothstep(-0.085,0.38,band)*fade;
     }
     float shellLag = saturate(0.28 + 0.38*mound.x + 0.64*furrow.x + 0.44*seam + 0.3*erosion
                               + 0.45*armour + strand*1.2 - 0.28*burial - 0.42*dune);
     float vein = 0.0, fine = 0.0;
-    if (a4>0.015) vein = sandRelief(p*float2(1.0,13.0/7.0),7.0,float2(1,0),430u).x*a4;
-    if (a5>0.015) fine = sandRelief(p,34.0,float2(1,0),436u).x*a5;
+    if (a4>0.015) vein = sandRelief(surfaceChart() ? mp : p*float2(1.0,13.0/7.0),7.0,float2(1,0),430u).x*a4;
+    if (a5>0.015) fine = sandRelief(mp,34.0,float2(1,0),436u).x*a5;
     float dusty = saturate(0.42*mound.x + 0.43*seam + 0.41*vein + 0.24*clump.x + 0.18*crest);
     float3 dry = bulk.rgb * (0.95 + 0.12*patchN + 0.14*mound.x + 0.12*furrow.x);
     dry *= 1.0 - float3(0.20,0.24,0.27)*dusty;
+    float growth = 1.0, humidity = 0.0, warm = 0.0;
+    if (surfaceChart()) {
+        // Water supply and evaporative demand bound plant cover. Litter
+        // darkens humid soils, while drier iron-rich fines remain visible.
+        float4 climate = sandWorld[0].habitat;
+        warm = smoothstep(-8.0,16.0,climate.x);
+        humidity = smoothstep(0.14,1.10,climate.z)*smoothstep(0.04,0.85,climate.y);
+        growth = smoothstep(-16.0,6.0,climate.x)*smoothstep(0.045,0.64,climate.z);
+        float3 substrate = lerp(float3(0.31,0.19,0.10),float3(0.14,0.137,0.117),1.0-warm);
+        substrate = lerp(substrate,float3(0.073,0.050,0.029),humidity);
+        float cover = smoothstep(0.65,4.5,wp.y-sea)*(1.0-0.78*climate.w);
+        dry = lerp(dry,substrate*(0.78+0.34*patchN+0.23*mound.x+0.12*clump.x),cover);
+    }
     // Fill pores first. Clear-water coverage is evaluated independently
     // below, so a damp patch need not look like a perfectly reflecting pool.
     float saturation = smoothstep(0.0,1.0,wet);
@@ -279,12 +308,12 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float grainPix = max(0.72*max(length(dpx),length(dpy)),pix);
     float grainLight = loose*(1.0-0.67*wet);
     if (grainPix<0.006) {
-        float3 chip = sandRelief(p,190.0,float2(0.6,0.8),431u)*noiseAA(grainPix,190.0);
+        float3 chip = sandRelief(mp,190.0,float2(0.6,0.8),431u)*noiseAA(grainPix,190.0);
         variation += 0.30*chip.x;
         microSlope += chip.yz*(0.068*grainLight);
     }
     if (grainPix<0.037) {
-        float3 fleck = sedimentBands(p,grainPix,clamp(d50,0.00018,0.00054));
+        float3 fleck = sedimentBands(mp,grainPix,clamp(d50,0.00018,0.00054));
         fleck *= 1.0-smoothstep(0.018,0.037,grainPix);
         variation += 0.70*fleck.x;
         microSlope += fleck.yz*(0.43*grainLight);
@@ -294,14 +323,18 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float polish = 0.0;
     // Use a fixed grid for the quartz matrix and vary coverage with grain
     // diameter. Large clasts and shell fragments have their own size bands.
-    mineralMatrix(p,grainPix,clamp(d50,0.00018,0.00029),minerals,wet,loose,sand,grains);
+    mineralMatrix(mp,grainPix,clamp(d50,0.00018,0.00029),minerals,wet,loose,sand,grains);
     float3 carbonateTint=lerp(float3(0.83,0.795,0.715),float3(0.51,0.495,0.45),wet);
     sand=lerp(sand,carbonateTint,carbonateCover*(1.0-0.8*burial));
     float richness = saturate(0.74*shellLag*shellLag + gravel + 0.12*erosion);
     float shells = (0.11+0.48*shellLag)*(1.0-0.65*gravel);
-    lagFragments(p,grainPix,130.0,0x45DB3E51u,0.065+0.82*richness,shells,wet,pack,sand,grains,polish);
-    lagFragments(p,grainPix,35.0,0xFAB92B83u,0.025+0.30*richness+0.58*gravel,shells,wet,pack,sand,grains,polish);
+    lagFragments(mp,grainPix,130.0,0x45DB3E51u,0.065+0.82*richness,shells,wet,pack,sand,grains,polish);
+    lagFragments(mp,grainPix,35.0,0xFAB92B83u,0.025+0.30*richness+0.58*gravel,shells,wet,pack,sand,grains,polish);
     float2 slope = macroSlope + fpSlope + ripGrad + microSlope + grains;
+    if (surfaceChart()) {
+        float2 ds = mound.yz*(0.038*(1.0-0.65*wet)) + ripGrad + microSlope + grains;
+        slope = g + fpSlope + ds.x*b.xy + ds.y*b.zw;
+    }
     float3 Ns = normalize(float3(-slope.x,1.0,-slope.y));
 
     // ---------------- lighting
@@ -342,8 +375,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // At nBio1 = 1 the first grass contribution starts at 0.95 - 0.625 m.
     // Compute the blend weights before the two expensive material paths.
     if (elevAbove > 0.325) {
-        float nBio1 = fbm2(p * 0.0115 + float2(1.3, 4.7), 3, 403u);
-        float nBio2 = fbm2(p * 0.047 + float2(8.1, 2.2), 3, 404u);
+        float nBio1 = fbm2(bioP * 0.0115 + float2(1.3, 4.7), 3, 403u);
+        float nBio2 = fbm2(bioP * 0.047 + float2(8.1, 2.2), 3, 404u);
         float grassZone = smoothstep(0.95, 2.35, elevAbove + 1.25 * (nBio1 - 0.5))
                         * (1.0 - smoothstep(0.46, 0.90, slopeG));
         grassMask = smoothstep(0.34, 0.60, nBio1 * 0.52 + nBio2 * 0.48) * grassZone;
@@ -352,50 +385,57 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         rockMask = max(rockSlope * smoothstep(0.45, 1.5, elevAbove), rockHigh);
         float dryInland = smoothstep(1.15, 2.4, elevAbove) * smoothstep(0.24, 0.62, nBio1 + nBio2 * 0.5 - 0.35);
         grassMask = saturate(grassMask + 0.55 * dryInland * (1.0 - rockMask));
+        grassMask *= growth;
         if (grassMask>0.0) {
-            float nBio3 = fbm2(p * 0.19 + float2(3.4, 9.1), 3, 405u);
+            float nBio3 = fbm2(bioP * 0.19 + float2(3.4, 9.1), 3, 405u);
             // Coastal dune sward substrate: clumped tussock greens, dry straw, exposed sand/soil gaps.
             float3 grassA = lerp(float3(0.038, 0.062, 0.020), float3(0.115, 0.145, 0.048), nBio2);
             float3 thatch = float3(0.235, 0.190, 0.095);
             float3 soil = float3(0.135, 0.105, 0.068);
-            float grassClump = fbm2(p * 0.046 + float2(4.0, 7.0), 3, 414u);
-            float clumpHi = fbm2(p * 0.52 + float2(2.3, 8.7), 3, 416u);
-            float clumpLo = fbm2(p * 1.35 + float2(6.1, 1.4), 2, 417u);
+            if (surfaceChart()) {
+                grassA = lerp(thatch*0.67,grassA,0.12+0.88*humidity);
+                grassA *= lerp(float3(1.07,0.95,1.02),float3(0.68,1.09,0.80),warm*humidity);
+                soil *= 1.0-0.52*humidity;
+            }
+            float grassClump = fbm2(bioP * 0.046 + float2(4.0, 7.0), 3, 414u);
+            float clumpHi = fbm2(bioP * 0.52 + float2(2.3, 8.7), 3, 416u);
+            float clumpLo = fbm2(bioP * 1.35 + float2(6.1, 1.4), 2, 417u);
             float3 grassC = lerp(grassA, thatch, smoothstep(0.52, 0.84, nBio3 + 0.28 * (grassClump - 0.5)) * 0.45);
             // anisotropic blade-streak texture at several scales (reads as dense grass at distance)
             float aaBlade = noiseAA(pix, 9.0);
             float aaBlade2 = noiseAA(pix, 23.0);
             float aaBlade3 = noiseAA(pix, 48.0);
-            float bladeN = lerp(0.5, vnoise2(p * 9.0 + float2(0.7, 2.1), 407u), aaBlade);
-            float fineBlade = lerp(0.5, vnoise2(p * 23.0, 408u), aaBlade2);
-            float microBlade = lerp(0.5, vnoise2(float2(p.x * 31.0, p.y * 14.0) + float2(4.2, 1.7), 418u), aaBlade3);
-            float bladeStreak = lerp(0.5, vnoise2(float2(p.x * 12.0, p.y * 41.0), 419u) * 0.6 + vnoise2(float2(p.x * 34.0, p.y * 9.0), 420u) * 0.4, noiseAA(pix, 30.0));
+            float bladeN = lerp(0.5, vnoise2(bioP * 9.0 + float2(0.7, 2.1), 407u), aaBlade);
+            float fineBlade = lerp(0.5, vnoise2(bioP * 23.0, 408u), aaBlade2);
+            float microBlade = lerp(0.5, vnoise2(float2(bioP.x * 31.0, bioP.y * 14.0) + float2(4.2, 1.7), 418u), aaBlade3);
+            float bladeStreak = lerp(0.5, vnoise2(float2(bioP.x * 12.0, bioP.y * 41.0), 419u) * 0.6 + vnoise2(float2(bioP.x * 34.0, bioP.y * 9.0), 420u) * 0.4, noiseAA(pix, 30.0));
             grassC *= 0.62 + 0.42 * nBio3 + 0.30 * bladeN + 0.22 * (grassClump - 0.5);
             grassC *= 0.80 + 0.28 * fineBlade + 0.18 * microBlade;
             grassC *= 0.74 + 0.40 * bladeStreak;
             // deep gaps / soil-and-sand understory between tussocks
             float gap = 1.0 - smoothstep(0.18, 0.50, clumpHi * 0.62 + clumpLo * 0.38);
             grassC = lerp(grassC, soil * (0.68 + 0.42 * clumpLo), gap * 0.48 * smoothstep(0.5, 4.5, elevAbove));
-            grassC *= 0.72 + 0.42 * clumpLo + 0.20 * (fbm2(p * 2.8 + float2(1.1, 4.3), 2, 421u) - 0.5);
+            grassC *= 0.72 + 0.42 * clumpLo + 0.20 * (fbm2(bioP * 2.8 + float2(1.1, 4.3), 2, 421u) - 0.5);
             // low-frequency sward tonal patches (stable at aerial distance)
-            grassC *= 0.88 + 0.24 * fbm2(p * 0.018 + float2(9.0, 3.0), 2, 415u);
+            grassC *= 0.88 + 0.24 * fbm2(bioP * 0.018 + float2(9.0, 3.0), 2, 415u);
             // break the grass/sand boundary organically
             float edgeBreak = smoothstep(0.32, 0.62, clumpLo * 0.55 + nBio2 * 0.45);
             grassMask *= lerp(0.55, 1.0, edgeBreak);
             // multi-scale grass tussock normal perturbation (clumps + blades)
             float2 ngG1 = float2(0.0, 0.0); float2 ngG2 = float2(0.0, 0.0);
-            if(noiseAA(pix, 3.2) > 0.02) noiseGrad2(p * 3.2 + float2(2.3, 5.1), 412u, ngG1);
-            if(noiseAA(pix, 11.0) > 0.02) noiseGrad2(float2(p.x * 11.0, p.y * 4.5) + float2(7.5, 0.3), 413u, ngG2);
+            if(noiseAA(pix, 3.2) > 0.02) noiseGrad2(bioP * 3.2 + float2(2.3, 5.1), 412u, ngG1);
+            if(noiseAA(pix, 11.0) > 0.02) noiseGrad2(float2(bioP.x * 11.0, bioP.y * 4.5) + float2(7.5, 0.3), 413u, ngG2);
             float2 gg = (ngG1 * 0.24 * noiseAA(pix, 3.2) + ngG2 * 0.12 * noiseAA(pix, 11.0));
+            if (surfaceChart()) gg = gg.x*b.xy+gg.y*b.zw;
             float ndlG = saturate(dot(normalize(Ns + float3(gg.x, 0.0, gg.y)), L));
             // grass clump ambient occlusion / depth darkening in gaps
             float grassAO = 0.58 + 0.42 * (1.0 - gap * 0.7) * (0.75 + 0.25 * clumpHi);
             grassLit = grassC * (sunRad * ndlG * sh / PI + amb) * grassAO;
         }
         if (rockMask>0.0) {
-            float3 rockA = lerp(float3(0.115, 0.108, 0.098), float3(0.310, 0.285, 0.250), fbm2(p * 0.58 + wp.y * 0.27, 3, 409u));
-            float strata = 0.84 + 0.16 * sin(wp.y * 2.6 + 5.0 * fbm2(p * 0.30, 2, 410u));
-            rockA *= strata * (0.78 + 0.45 * fbm2(p * 2.4, 2, 411u) * noiseAA(pix,2.4));
+            float3 rockA = lerp(float3(0.115, 0.108, 0.098), float3(0.310, 0.285, 0.250), fbm2(bioP * 0.58 + wp.y * 0.27, 3, 409u));
+            float strata = 0.84 + 0.16 * sin(wp.y * 2.6 + 5.0 * fbm2(bioP * 0.30, 2, 410u));
+            rockA *= strata * (0.78 + 0.45 * fbm2(bioP * 2.4, 2, 411u) * noiseAA(pix,2.4));
             rockLit = rockA * (sunRad * ndl * sh / PI + amb) * 1.1;
         }
     }

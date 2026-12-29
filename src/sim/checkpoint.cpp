@@ -6,6 +6,7 @@
 #include "sim/atmosphere.h"
 #include "sim/cpu_coast_archive.h"
 #include "physics/engine/plant_archive.h"
+#include "world/surface_region.h"
 #include <bit>
 #include <filesystem>
 #include <fstream>
@@ -134,7 +135,7 @@ void coastState(Archive<reading>& a,S& s){
 }
 
 template<bool reading,class R>
-void region(Archive<reading>& a, R& s, uint32_t version){
+void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
     auto body=[&](auto& b){
         if(version<7) return;
         auto& j=b.waterReaction;
@@ -144,7 +145,7 @@ void region(Archive<reading>& a, R& s, uint32_t version){
     auto& w=s.work;
     a(w.timber,w.sand,w.edge,w.exposure);
     a.good &= w.timber>=0 && w.sand>=0 && w.edge>=0 && w.edge<=1 && w.exposure>=0 && w.exposure<=1;
-    a.sparse(w.elevation,1048576,1048576,[&](auto& h){a(h); a.good &= std::abs(h)<=2000;});
+    a.sparse(w.elevation,1048576,1048576,[&](auto& h){a(h); a.good &= std::abs(h)<=(surface?16000:2000);});
     a.sparse(w.cuts,8192,UINT32_MAX,[&](auto& c){a(c.fraction,c.yaw,c.angle,c.speed);});
     a.list(w.planted,512,[&](auto& v){a(v.x,v.y,v.z,v.seed);});
     a.list(w.camps,64,[&](auto& c){
@@ -309,16 +310,17 @@ void region(Archive<reading>& a, R& s, uint32_t version){
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=16;
+    uint32_t tag=0x45444954, version=17;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>16) return false;
+    if(tag!=0x45444954 || version<1 || version>17) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(version>=11) a(s.river);
     if(s.river && !s.planet) return false;
+    const bool surface=version>=17 && s.planet && !s.river && surfaceRegionValid(s.sector);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||
        std::abs(s.eye.x)>1e5 || std::abs(s.eye.z)>1e5 || std::abs(s.yaw)>360 || std::abs(s.pitch)>90 ||
-       s.sector< -150000 || s.sector>150000) return false;
+       !regionKeyValid(s.sector,surface)) return false;
     auto& p=s.player;
     a(p.waterKg,p.energyJ,p.stomachWaterKg,p.stomachFoodKg,p.stomachSaltKg,
       p.fatigue,p.wetness,p.chill,p.biteCooldown);
@@ -338,20 +340,20 @@ bool encode(Archive<reading>& a, C& s) {
             last=p.path;
         });
     }
-    region(a,s,version);
+    region(a,s,version,surface);
     uint32_t count=uint32_t(s.sectors.size());
     a(count);
     if(count>256 || !a.good) return false;
     if constexpr(reading) for(uint32_t i=0;i<count;++i){
         int64_t id=0;
         a(id);
-        if(!a.good || id< -150000 || id>150000 || s.sectors.count(id) || s.sector==id) return false;
-        region(a,s.sectors[id],version);
+        if(!a.good || !regionKeyValid(id,surface) || s.sectors.count(id) || s.sector==id) return false;
+        region(a,s.sectors[id],version,surface);
     } else for(auto& entry:s.sectors){
         int64_t id=entry.first;
-        if(id< -150000 || id>150000 || id==s.sector) return false;
+        if(!regionKeyValid(id,surface) || id==s.sector) return false;
         a(id);
-        region(a,entry.second,version);
+        region(a,entry.second,version,surface);
     }
     return a.good;
 }

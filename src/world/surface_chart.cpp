@@ -10,6 +10,27 @@ namespace tl {
 namespace {
 using phys::wgs84::deg;
 
+// Project onto the two strongest tangents of the current cube face.
+// Split large Earth-fixed coordinates into integer 128 m offsets and
+// small floats so the sediment shader can resolve individual grains.
+void materialFrame(PlanetSite& site,const SurfaceFrame& frame,int64_t region){
+    const auto f=phys::localFrameAt(frame.origin.latDeg,frame.origin.lonDeg);
+    const double a=frame.zBearingDeg*deg;
+    const auto x=f.east*std::cos(a)-f.north*std::sin(a);
+    const auto z=f.east*std::sin(a)+f.north*std::cos(a);
+    const int face=int((region-surfaceRegionTag)/surfaceFaceSize);
+    const double sign=face%2 ? -1. : 1.;
+    auto u=[&](phys::Vec3 v){ return face<2 ? -sign*v.z : face<4 ? v.x : sign*v.x; };
+    auto v=[&](phys::Vec3 p){ return face>=2 && face<4 ? -sign*p.z : p.y; };
+    site.basis={float(u(x)),float(u(z)),float(v(x)),float(v(z))};
+    const double ox=u(f.originEcef),oz=v(f.originEcef);
+    constexpr double span=World::sectorWidth;
+    site.tileX=int32_t(std::round(ox/span));
+    site.tileZ=int32_t(std::round(oz/span));
+    site.offset={float(ox-span*site.tileX),float(oz-span*site.tileZ),
+                 float(std::remainder(ox,8192.)),float(std::remainder(oz,8192.))};
+}
+
 void sampleShore(World& w) {
     // This legacy 1D projection only guides the scattering of beach debris.
     // The water surface and habitat sampler use the entire 2D elevation field.
@@ -136,6 +157,8 @@ bool buildSurfaceChart(World& world,const phys::PlanetTerrain& planet,int64_t re
     site.gravity=phys::gravitySomiglianaMps2(site.coastLat,std::max(0.,climate.elevationM));
     site.convergencePerMyr=planet.tectonicState(centre).convergencePerMyr;
     site.sandFraction=soil.sandFrac;
+    site.aridity=climate.aridityIndex;
+    materialFrame(site,frame,region);
     sampleShore(world);
     scatterRocks(world,frame);
     world.finishTerrain();

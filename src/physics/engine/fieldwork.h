@@ -77,7 +77,7 @@ struct Fieldwork {
     // A single shovel stroke works on a square metre of the heightfield.
     // Limit cut depth by carrying capacity. Count the actual rounded change.
     bool earthwork(uint32_t index, float height, double density, double wet,
-                   bool deposit, bool creator) {
+                   bool deposit, bool creator,bool surfaceChart=false) {
         if (!(density>0) || !std::isfinite(height)) return false;
         double capacity = creator ? 0.15 : std::max(0.0,25.0-load())/density;
         double change;
@@ -94,7 +94,7 @@ struct Fieldwork {
             change=-cut.removedVolumeM3;
         }
         const float next=float(height+change);
-        if (next==height || std::abs(next)>2000) return false;
+        if (next==height || std::abs(next)>(surfaceChart?16000:2000)) return false;
         if (!creator) {
             sand=std::max(0.0,sand+(height-next)*density);
             edge=std::max(0.0,edge-0.012);

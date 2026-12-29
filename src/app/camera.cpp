@@ -120,7 +120,7 @@ void CameraCtl::update(const InputState& in, float dt, Renderer& renderer, Camer
     cam.pos.x = clampf(cam.pos.x, -280.0f, 280.0f);
     cam.pos.z = clampf(cam.pos.z, -130.0f, 290.0f);
     const float minY = world.heightAt(cam.pos.x, cam.pos.z) + 0.15f;
-    cam.pos.y = clampf(cam.pos.y, minY, 320.0f);
+    cam.pos.y = clampf(cam.pos.y, minY, world.surfaceMode()?std::max(320.f,minY+320.f):320.f);
 }
 
 } // namespace tl

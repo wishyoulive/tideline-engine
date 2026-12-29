@@ -6,10 +6,16 @@
 // Add the sector in integer space, preserving sub-millimetre detail even far
 // from the original coast. Unsigned arithmetic also covers negative sectors.
 static const float SAND_SECTOR = 128.0;
-uint sedimentKey(float2 cell, int2 cellsPerSector, uint seed) {
+uint sedimentKey(float2 cell, int2 cellsPerSector, uint seed, bool skew = false) {
     uint4 region = sandWorld[0].region;
     uint sector = region.w==0u ? 0u : region.y;
     uint2 lattice = uint2(int2(cell)) + uint2(cellsPerSector)*sector;
+    if (surfaceChart()) {
+        // The second column of the lattice transform differs for the
+        // symmetric triangular skew and the ordinary rotated sites.
+        int2 stepZ = int2(skew ? cellsPerSector.y : -cellsPerSector.y,cellsPerSector.x);
+        lattice += uint2(stepZ)*region.z;
+    }
     return hashU(lattice.x*0x9E3779B1u ^ lattice.y*0x85EBCA77u ^ seed ^ region.x*0xA511E9B3u);
 }
 float sandHash(float2 cell, int2 stride, uint seed) {
@@ -56,6 +62,7 @@ float3 sandRipple(float2 p, float2 axis, float3 warp, float2 dx, float2 dy) {
     float2 k = 38.0*axis;
     // A whole number of cycles per east-west sector avoids phase resets.
     k.x = round(k.x*(SAND_SECTOR/TAU))*(TAU/SAND_SECTOR);
+    if (surfaceChart()) k.y = round(k.y*(SAND_SECTOR/TAU))*(TAU/SAND_SECTOR);
     float phase = dot(p,k) + warp.x;
     float2 grad = k + warp.yz;
     float2 width = float2(dot(grad,dx),dot(grad,dy));
@@ -71,6 +78,11 @@ float3 sandRipple(float2 p, float2 axis, float3 warp, float2 dx, float2 dy) {
 
 float3 aeolianBed(float2 p, float2 dx, float2 dy, float3 warp) {
     float2 wind = u.p12.xy;
+    if (surfaceChart()) {
+        float4 b = sandWorld[0].materialBasis;
+        wind = float2(dot(wind,b.xy),dot(wind,b.zw));
+        wind *= rsqrt(max(dot(wind,wind),1e-8));
+    }
     float2 cardinal = abs(wind.x) > abs(wind.y) ? float2(1,0) : float2(0,1);
     float2 diagonal = float2(0.70710678,wind.x*wind.y<0.0 ? -0.70710678 : 0.70710678);
     float weight = smoothstep(0.0,1.0,2.0*abs(wind.x*wind.y));
@@ -194,7 +206,7 @@ void lagFragments(float2 p, float pix, float frequency, uint seed,
 // painting square cells into the normal map. Adjacent levels share exactly
 // the same world-space samples at the transition between them.
 float3 sedimentRandom(float2 cell, int2 stride, uint seed) {
-    uint key = sedimentKey(cell,stride,seed);
+    uint key = sedimentKey(cell,stride,seed,true);
     return float3(key&1023u,(key>>10)&1023u,(key>>20)&1023u)*(1.0/1023.0)-0.5;
 }
 float3 sedimentNoise(float2 q, uint level) {
