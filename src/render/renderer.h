@@ -20,6 +20,7 @@
 #include "sim/coast_world.h"
 #include "sim/coast_gpu_support.h"
 #include "physics/engine/foliage.h"
+#include "render/canopy_upload.h"
 #include "physics/engine/root_water.h"
 #include <array>
 #include <memory>
@@ -335,6 +336,7 @@ private:
     std::vector<FoliageDrawRange> foliageRanges;
     std::vector<uint32_t> foliagePlantRange;
     uint32_t foliageNodeCap = 0, foliagePlantCap = 0;
+    canopy::Upload canopyUpload;
     // Inspection geometry shares the plant pipeline and a single node
     // pose. Cache it across frames, including pauses and inventory changes.
     Buf pickedVB,pickedIB;

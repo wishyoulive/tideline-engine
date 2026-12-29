@@ -1096,6 +1096,7 @@ void Renderer::uploadFoliageBuffers(){
     pickedActive=source!=UINT32_MAX;
     size_t count=nn+pickedActive;
     if(count > foliageNodeCap || np > foliagePlantCap){
+        canopyUpload.invalidate();
         uint32_t ncap = std::max(2048u, foliageNodeCap); while(ncap < count) ncap *= 2;
         uint32_t pcap = std::max(64u, foliagePlantCap); while(pcap < np) pcap *= 2;
         if(foliageNodeBuf.handle) g.destroyBuffer(foliageNodeBuf);
@@ -1107,19 +1108,14 @@ void Renderer::uploadFoliageBuffers(){
         foliageNodeCap = ncap; foliagePlantCap = pcap;
         writeDescriptors();
     }
-    if(foliageNodeBuf.mapped){
-        using Node=phys::fol::FoliageGpuNode;
-        const auto& nodes=foliage.snapshot.nodes;
-        g.writeBuffer(foliageNodeBuf,nodes.data(),nn*sizeof(Node));
-        if(pickedActive){
-            // Substitute detail only on the GPU. The canonical snapshot,
-            // including the plant's original node, stays untouched.
-            const float hidden=0;
-            g.writeBuffer(foliageNodeBuf,&hidden,sizeof(float),source*sizeof(Node)+offsetof(Node,scale));
-            g.writeBuffer(foliageNodeBuf,&nodes[source],sizeof(Node),nn*sizeof(Node));
-        }
-    }
-    if(foliagePlantBuf.mapped) g.writeBuffer(foliagePlantBuf, foliage.snapshot.plants.data(), np * sizeof(phys::fol::FoliageGpuPlant));
+    canopyUpload.publish(foliage.snapshot,source,
+        [&](const auto* data,size_t n,size_t first){
+            if(foliageNodeBuf.mapped)
+                g.writeBuffer(foliageNodeBuf,data,n*sizeof(*data),first*sizeof(*data));
+        },
+        [&](const auto* data,size_t n){
+            if(foliagePlantBuf.mapped) g.writeBuffer(foliagePlantBuf,data,n*sizeof(*data));
+        });
 }
 
 int Renderer::harvestNear(float x, float z, float vx, float vz){
@@ -1253,7 +1249,7 @@ void Renderer::stepFoliage(double time, float dt){
     }
     advanceLooseBodies(dt);
     const bool movingOrgans=!foliage.detached.empty() || !foliage.branches.empty();
-    if(movingOrgans) foliage.updateDetachedTransforms();
+    if(movingOrgans) canopyUpload.updateMotion(foliage);
     // Keep the static bound and include the actual tracked motion of organs
     // and wildlife, in three dimensions including the reflected camera.
     for(auto& dr:foliageRanges) dr.radius=dr.plantRadius;

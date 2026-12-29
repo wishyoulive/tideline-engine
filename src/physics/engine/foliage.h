@@ -249,6 +249,7 @@ struct FoliageSnapshot {
     std::vector<uint32_t> plantNodeBase; // first snapshot node per plant
     std::vector<uint32_t> nodePlant; // plant index per node (for mesh association, optional)
     uint64_t structureVersion = 0;
+    uint64_t revision = 0; // changes on every full refresh, even if topology is unchanged
 };
 
 // Deterministic seeded construction. geometryVersion increments when node/leaf topology changes.
@@ -297,7 +298,7 @@ struct FoliageSystem {
     // Returns leaf shape value (4..7) on success, -1 if nothing is in reach.
     int harvestNearest(double x, double z, double vx, double vz);
     void updateSnapshot();
-    void updateDetachedTransforms();
+    void updateDetachedTransforms(std::vector<uint32_t>* moved=nullptr);
     uint32_t totalCells() const;
     uint32_t totalLeaves() const;
     uint32_t totalNodes() const;

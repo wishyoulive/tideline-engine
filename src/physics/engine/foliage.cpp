@@ -2098,18 +2098,20 @@ void FoliageSystem::updateSnapshot(){
         }
     }
     snapshot.structureVersion = structureVersion;
+    ++snapshot.revision;
     updateDetachedTransforms();
 }
 
 // One indexed pass over loose parts instead of a search per plant node. The
 // renderer can refresh a carried item between the slower plant simulation ticks.
-void FoliageSystem::updateDetachedTransforms(){
+void FoliageSystem::updateDetachedTransforms(std::vector<uint32_t>* moved){
     for(const auto& branch:branches){
         if(branch.plant>=snapshot.plantNodeBase.size()) continue;
         const auto q=orientation(branch.quat);
         for(const auto& piece:branch.pieces){
             size_t index=snapshot.plantNodeBase[branch.plant]+size_t(piece.node);
             if(index>=snapshot.nodes.size() || snapshot.nodePlant[index]!=branch.plant) continue;
+            if(moved) moved->push_back(uint32_t(index));
             auto& node=snapshot.nodes[index];
             auto pos=position(branch.pos)+q.rotate(piece.offset);
             auto rotation=q*piece.rotation;
@@ -2124,6 +2126,7 @@ void FoliageSystem::updateDetachedTransforms(){
         if(part.plant >= snapshot.plantNodeBase.size()) continue;
         size_t index = snapshot.plantNodeBase[part.plant] + size_t(part.node);
         if(index >= snapshot.nodes.size() || snapshot.nodePlant[index] != part.plant) continue;
+        if(moved) moved->push_back(uint32_t(index));
         FoliageGpuNode& node = snapshot.nodes[index];
         // Pack from the detached state each frame. These channels must
         // not follow changes in the old leaf after abscission.
