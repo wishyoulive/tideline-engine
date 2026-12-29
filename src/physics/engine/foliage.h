@@ -177,7 +177,10 @@ struct Plant {
 struct FoliageGpuNode {
     float pos[3]; float scale; // magnitude is size, negative marks rigid motion
     float quat[4];
+    uint32_t optics[2]; // UNORM8x4, leaf chemistry and water, then condition and mechanics
+    float sizeM[2];     // length and width, zero on a non-leaf node
 };
+static_assert(sizeof(FoliageGpuNode)==48);
 struct FoliageGpuPlant {
     float a[4]; // chlorophyll, senescence, wetness, saltBurn
     float b[4]; // health, woodWet, backlight, tint

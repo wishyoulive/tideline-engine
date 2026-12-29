@@ -13,7 +13,7 @@
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
 [[vk::binding(18, 0)]] SamplerState sampNoise;
 
-struct FoliageNode { float4 posScale; float4 quat; };
+struct FoliageNode { float4 posScale; float4 quat; uint2 optics; float2 sizeM; };
 struct FoliagePlantState { float4 a; float4 b; };
 
 [[vk::binding(28, 0)]] StructuredBuffer<FoliageNode> fNodes;

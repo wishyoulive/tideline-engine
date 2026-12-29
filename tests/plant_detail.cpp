@@ -22,6 +22,20 @@ int main(){
         group.push_back(p);
     }
     reference.initialize(group,env);
+    // The GPU receives per-leaf values with one UNORM8 rounding step.
+    auto& first=reference.plants[0].leaves[0];
+    first.senescence=0.3;
+    first.damage=0.18;
+    first.wetness=0.05;
+    reference.updateSnapshot();
+    const auto& node=reference.snapshot.nodes[reference.snapshot.plantNodeBase[0]+first.node];
+    assert(node.sizeM[0]==float(first.length) && node.sizeM[1]==float(first.width));
+    double fields[]={first.chlorophyll,first.senescence,first.wetness,first.saltBurn,
+                     first.health,first.turgor,first.damage,first.droop};
+    for(int i=0;i<8;i++){
+        const int b=(node.optics[i/4]>>(8*(i%4)))&255;
+        assert(std::abs(fields[i]-b/255.)<=0.5/255.+1e-15);
+    }
     auto reduced=reference;
     detail::View view;
     view.enabled=true;

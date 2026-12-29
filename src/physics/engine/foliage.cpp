@@ -242,7 +242,14 @@ int addLeaf(Plant& p, int parentNode, LeafShape shape, double length, double wid
     lf.alive = true; lf.abscised = false;
     int idx = (int)p.leaves.size();
     p.leaves.push_back(lf);
-    int node = addNode(p, parentNode, NodeKind::Leaf, length, 0.006, 0.0015, attach, qFromYTo(ld),
+    // The upper face (+Z) points towards the shoot tip in the parent
+    // frame. Fixing roll also keeps photosynthesis and the rendered normal
+    // in agreement at every azimuth. Clusters have no preferred face.
+    const bool planar = shape==LeafShape::PalmFrond || shape==LeafShape::GrassBlade ||
+                        shape==LeafShape::BroadLeaf;
+    const Q basis = planar && std::abs(ld.y)<0.99999 ?
+        qFromZY(V3d{0,1,0}-ld*ld.y,ld) : qFromYTo(ld);
+    int node = addNode(p, parentNode, NodeKind::Leaf, length, 0.006, 0.0015, attach, basis,
                        area * 0.34, idx);
     p.leaves[idx].node = node;
     p.nodes[node].woodFrac = 0.10;
@@ -1510,6 +1517,14 @@ void FoliageSystem::updateSnapshot(){
             if(n.kind == NodeKind::Leaf && n.leafIndex < p.leaves.size()){
                 const Leaf& lf = p.leaves[n.leafIndex];
                 if(lf.abscised || !lf.alive) gn.scale = 0.0f;
+                auto pack=[](double a,double b,double c,double d){
+                    auto byte=[](double x){return uint32_t(clampd(x,0,1)*255+0.5);};
+                    return byte(a) | byte(b)<<8 | byte(c)<<16 | byte(d)<<24;
+                };
+                gn.optics[0]=pack(lf.chlorophyll,lf.senescence,lf.wetness,lf.saltBurn);
+                gn.optics[1]=pack(lf.health,lf.turgor,lf.damage,lf.droop);
+                gn.sizeM[0]=float(lf.length);
+                gn.sizeM[1]=float(lf.width);
             }
             gn.quat[0] = (float)n.worldQuat[0]; gn.quat[1] = (float)n.worldQuat[1];
             gn.quat[2] = (float)n.worldQuat[2]; gn.quat[3] = (float)n.worldQuat[3];
