@@ -34,6 +34,7 @@ CASES = {
     "detail": ["tests/detail.cpp"],
     "frustum": ["tests/frustum.cpp"],
     "shadows": ["tests/shadow_clipmaps.cpp"],
+    "sun_pages": ["tests/sun_pages.cpp"],
     "fabric": ["tests/fabric.cpp","src/physics/engine/fabric.cpp",*MOTION],
     "camp_frame": ["tests/camp_frame.cpp","src/physics/engine/fabric.cpp",*MOTION],
     "canopy_mesh": ["tests/foliage_geometry.cpp"],
