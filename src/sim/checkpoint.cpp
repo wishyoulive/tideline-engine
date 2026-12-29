@@ -151,7 +151,18 @@ void region(Archive<reading>& a, R& s, uint32_t version){
         a(c.x,c.y,c.z,c.fuel,c.roof);
         a.good &= std::abs(c.x)<1e5 && std::abs(c.z)<1e5 && std::abs(c.y)<1e5 && c.fuel>=0;
         if(!a.good || !c.roof) return;
-        if constexpr(reading) a.good &= c.membrane.shelter({c.x,c.y,c.z});
+        if(version>=16){
+            std::vector<double> timber;
+            if constexpr(!reading) timber=c.frame.snapshot();
+            a.list(timber,26,[&](double& v){a(v);});
+            phys::CampFrame frame;
+            a.good &= frame.restore(timber);
+            if constexpr(reading) if(a.good) c.frame=std::move(frame);
+        } else if constexpr(reading) {
+            // Retain the purchased mass of shelters built before frame mechanics.
+            c.frame=phys::CampFrame(phys::CampFrame::legacyKg);
+            if(version<4) a.good &= c.membrane.shelter({c.x,c.y,c.z});
+        }
         if(version>=4){
             std::vector<double> state;
             if constexpr(!reading) state=c.membrane.snapshot();
@@ -160,7 +171,8 @@ void region(Archive<reading>& a, R& s, uint32_t version){
                 // Validate geometry, pins and independent degrees of freedom
                 // in both directions before accepting a checkpoint.
                 phys::Fabric verify;
-                a.good &= verify.shelter({c.x,c.y,c.z}) && verify.restore(state);
+                const auto rim=c.mount();
+                a.good &= verify.shelter({c.x,c.y,c.z}) && verify.restore(state,&rim);
                 if constexpr(reading) if(a.good) c.membrane=std::move(verify);
             }
         }
@@ -297,9 +309,9 @@ void region(Archive<reading>& a, R& s, uint32_t version){
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=15;
+    uint32_t tag=0x45444954, version=16;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>15) return false;
+    if(tag!=0x45444954 || version<1 || version>16) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(version>=11) a(s.river);

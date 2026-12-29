@@ -17,7 +17,14 @@ void Renderer::stageShelters(Checkpoint& session,double dt){
     const auto rain=precipitation(p,float(foliageWeather.rainRate/Precipitation::maxFlux),
                                  float(foliageWeather.airTempC));
     double speed=p.get("wind.speed",4.5), angle=p.get("wind.angle",0);
-    phys::rd::Vec3 air{speed*std::sin(angle),0,speed*std::cos(angle)};
+    phys::CampFrame::Loads load;
+    load.wind={speed*std::sin(angle),0,speed*std::cos(angle)};
+    load.rainKgM2s=rain.liquid()*Precipitation::maxFlux;
+    load.snowKgM2s=rain.intensity*rain.snowFraction*Precipitation::maxFlux;
+    load.airTempC=rain.airTempC;
+    load.humidity=std::clamp(foliageWeather.humidity,0.,1.);
+    const double pressure=weatherCoupled() ? air.now.pressure : p.get("weather.pressure",101325);
+    load.airDensity=std::clamp(pressure/(287.05*(load.airTempC+273.15)),0.,1000.);
     int steps=std::clamp(int(p.get("fabric.substeps",8)+0.5),4,32);
     uint32_t i=0;
     for(auto& camp:session.work.camps){
@@ -25,21 +32,23 @@ void Renderer::stageShelters(Checkpoint& session,double dt){
         if(!camp.roof) continue;
         auto& cloth=camp.membrane;
         int solve=steps;
-        if(detailView.enabled && speed<10 && !cloth.ruptures()){
+        if(detailView.enabled && speed<10 && !cloth.ruptures() && !camp.frame.failed()){
             auto view=detailView.sample({float(camp.x),float(camp.y+1.8),float(camp.z)},1.6f);
             // Keep the 120 Hz contact clock. Reduce the internal predictions
             // only when the 8 mm contact thickness is well below one pixel.
             if(!view.protectedArea && view.pixelsPerMetre*0.008f<0.25f*view.tolerance)
                 solve=std::max(4,solve/2);
         }
-        if(dt>0) cloth.advance(dt,scene,air,rain.liquid()*Precipitation::maxFlux,solve);
+        if(dt>0 && camp.advanceRoof(dt,scene,load,solve)) shadowDirty=true;
         auto first=uint32_t(shelterVertices.size());
         float fibre=float(hash32(session.seed^i)>>8)*(1.f/16777216.f);
+        // Snow mass per horizontal square metre, converted to water-equivalent mm.
+        const float snow=float(camp.frame.snowKg()/phys::CampFrame::planArea);
         for(const auto& n:cloth.nodes){
             shelterVertices.push_back({{float(n.pos.x),float(n.pos.y),float(n.pos.z)},
                                        {float(n.normal.x),float(n.normal.y),float(n.normal.z)},
                                        {float(n.u),float(n.v),float(n.water/phys::Fabric::Material{}.capacity)},
-                                       {fibre,0,0}});
+                                       {fibre,n.attached ? snow : 0.f,0}});
         }
         for(uint32_t index:cloth.indices) shelterIndices.push_back(first+index);
     }
@@ -49,6 +58,25 @@ void Renderer::stageShelters(Checkpoint& session,double dt){
 // Both animated meshes use the 48-byte solid stream. Upload only once the
 // previous frame has released the buffers and retain capacity between poses.
 void Renderer::uploadActors(){
+    // Between 20 Hz growth snapshots the sheet and its rigid supporting
+    // poles can move several centimetres. Publish just those node ranges.
+    if(shelterUpload && !shelterIndices.empty() && foliageReady && foliageNodeBuf.mapped &&
+       foliage.snapshot.structureVersion==foliage.structureVersion){
+        auto& snapshot=foliage.snapshot;
+        for(size_t i=0;i<foliage.plants.size();++i){
+            const auto& p=foliage.plants[i];
+            if(!p.construction || i>=snapshot.plantNodeBase.size()) continue;
+            const size_t start=snapshot.plantNodeBase[i];
+            if(start+p.nodes.size()>snapshot.nodes.size() || start+p.nodes.size()>foliageNodeCap) continue;
+            for(size_t n=0;n<p.nodes.size();++n){
+                auto& node=snapshot.nodes[start+n];
+                for(int k=0;k<3;++k) node.pos[k]=float(p.nodes[n].worldPos[k]);
+                for(int k=0;k<4;++k) node.quat[k]=float(p.nodes[n].worldQuat[k]);
+            }
+            const size_t stride=sizeof(phys::fol::FoliageGpuNode);
+            gpu->writeBuffer(foliageNodeBuf,snapshot.nodes.data()+start,p.nodes.size()*stride,start*stride);
+        }
+    }
     auto upload=[&](Buf& buf,auto& data,VkBufferUsageFlags usage){
         VkDeviceSize bytes=data.size()*sizeof(data[0]);
         if(buf.size<bytes || !buf.mapped){

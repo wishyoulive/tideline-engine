@@ -9,7 +9,46 @@ static std::string read(const char* path){
     std::ifstream file(path,std::ios::binary);
     return {std::istreambuf_iterator<char>(file),{}};
 }
+
+static void collapsedRoof(){
+    Checkpoint s,resume;
+    auto& w=s.work;
+    assert(w.build(0,0,0,true,true));
+    auto& c=w.camps.front();
+    phys::SceneQuery pit;
+    pit.surface=[](void*,double x,double){
+        phys::Surface sample;
+        sample.bed=x<0 ? -0.35 : 0.0;
+        return sample;
+    };
+    phys::CampFrame::Loads load;
+    load.wind={1,0,3};
+    assert(c.advanceRoof(1./60,pit,load));
+    assert(c.frame.failed() && !c.frame.settled());
+    phys::PlayerEnvironment weather;
+    weather.rain=1;
+    w.advance(0.01,0,0,weather,s.player);
+    assert(!w.sheltered && weather.rain==1);
+    assert(s.save("fold.sav") && resume.load("fold.sav"));
+    auto& r=resume.work.camps.front();
+    for(int i=0;i<240;++i){
+        assert(!c.advanceRoof(1./60,pit,load));
+        assert(!r.advanceRoof(1./120,pit,load));
+        assert(!r.advanceRoof(1./120,pit,load));
+    }
+    assert(c.frame.snapshot()==r.frame.snapshot());
+    assert(c.frame.settled());
+    assert(c.membrane.snapshot()==r.membrane.snapshot());
+    assert(!w.mend(c,false));
+    w.timber=c.frame.repairKg()+1;
+    assert(w.mend(c,false) && !c.frame.failed() && std::abs(w.timber-1)<1.e-8);
+    assert(!w.mend(c,true));
+    assert(s.save("restored.sav") && resume.load("restored.sav"));
+    c.membrane.nodes.front().pos.y+=0.02;
+    assert(!s.save("restored.sav") && resume.load("restored.sav"));
+}
 int main(){
+    collapsedRoof();
     Params p;
     p.define("wind",2.25,"","",0,10);
     assert(exportPack("params.pack",p));
@@ -33,9 +72,20 @@ int main(){
     trunk.length=4;
     for(int n=0;n<10 && w.timber==0;++n) assert(w.chop(tree,0,false));
     assert(w.timber>4 && !w.chop(tree,0,false));
+    assert(!w.build(1,0,0,true,false));
+    ++tree.seed;
+    for(int n=0;n<10 && w.timber<13;++n) assert(w.chop(tree,0,false));
+    const double harvested=w.timber;
     assert(w.build(1,0,0,true,false) && w.build(-0.8,0,0,false,false));
+    assert(std::abs(harvested-w.timber-phys::CampFrame::standardKg-0.65)<1e-9);
     auto& roof=w.camps.front().membrane;
-    for(int i=0;i<20;++i) roof.advance(1.0/60.0,{}, {1,0,-5},0.003);
+    phys::CampFrame::Loads storm;
+    storm.wind={1,0,-5};
+    storm.rainKgM2s=0.003;
+    storm.snowKgM2s=0.001;
+    storm.airTempC=-0.5;
+    for(int i=0;i<20;++i) assert(!w.camps.front().advanceRoof(1.0/60.0,{},storm));
+    assert(w.camps.front().frame.snowKg()>0);
     assert(roof.wetness()>0 && roof.covered(1,1,0));
     phys::PlayerEnvironment weather;
     weather.rain=1; weather.airTempC=0;
@@ -81,6 +131,7 @@ int main(){
     Checkpoint loaded;
     assert(loaded.load("test.sav"));
     assert(loaded.work.camps.at(0).membrane.snapshot()==roof.snapshot());
+    assert(loaded.work.camps.at(0).frame.snapshot()==w.camps[0].frame.snapshot());
     assert(loaded.survival && loaded.seed==999 && loaded.sector==-1 && loaded.items[0].stowed);
     assert(loaded.planet && loaded.river);
     assert(loaded.items[0].surfaceSeed==item.surfaceSeed && loaded.items[0].film==item.film);

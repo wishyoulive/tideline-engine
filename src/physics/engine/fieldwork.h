@@ -1,6 +1,7 @@
 #pragma once
 #include "physics/engine/player.h"
 #include "physics/engine/fabric.h"
+#include "physics/engine/camp_frame.h"
 #include "physics/engine/mechanics.h"
 #include <map>
 
@@ -14,6 +15,39 @@ struct Fieldwork {
         bool roof=false;
         Fabric membrane;
         double powerW=0; // burn rate for this tick, recomputed after loading
+        CampFrame frame;
+        Fabric::Mount mount() const {
+            const auto origin=frame.anchor(0,0);
+            return {rd::Vec3{x,y,z}+origin,frame.anchor(1,0)-origin,frame.anchor(0,1)-origin};
+        }
+        // Integrate both systems on the contact clock. Refresh the carried
+        // water mass and attached area before the next structural solve.
+        bool advanceRoof(double dt,const SceneQuery& scene,CampFrame::Loads q,int solve=8){
+            if(!roof || !(dt>0 && std::isfinite(dt))) return false;
+            q.base={x,y,z};
+            q.gravity=scene.gravity;
+            for(unsigned i=0;i<4;++i){
+                const auto foot=q.base+CampFrame::foot(i);
+                const auto sample=scene.sample(foot.x,foot.z,y);
+                q.bedY[i]=sample.bed;
+                q.soilWet[i]=sample.depth>0.001 ? 1. : sample.wetness;
+            }
+            static_assert(Fabric::interval==CampFrame::interval);
+            const int parts=dt>30*Fabric::interval ? 1 : std::max(1,int(std::ceil(dt/Fabric::interval)));
+            bool fell=false;
+            for(int i=0;i<parts;++i){
+                const auto supported=membrane.supported();
+                q.sheetKg=supported.massKg;
+                q.coverage=supported.fraction;
+                const auto before=mount();
+                const auto report=frame.advance(dt/parts,q);
+                if(!report.accepted) break;
+                fell|=report.failedNow;
+                if(report.ticks) membrane.follow(before,mount());
+                membrane.advance(dt/parts,scene,q.wind,q.rainKgM2s,solve);
+            }
+            return fell;
+        }
     };
     struct Planting { double x,y,z; uint32_t seed; };
     std::map<uint32_t,float> elevation;
@@ -27,6 +61,15 @@ struct Fieldwork {
         if (timber<0.25 || edge>=1) return false;
         timber-=0.25;
         edge=1;
+        return true;
+    }
+    bool mend(Camp& c,bool creator) {
+        const double cost=c.frame.repairKg();
+        if(!c.roof || !(cost>0) || (!creator && timber<cost)) return false;
+        const auto before=c.mount();
+        if(!c.frame.repair()) return false;
+        if(!creator) timber-=cost;
+        c.membrane.follow(before,c.mount());
         return true;
     }
     // A single shovel stroke works on a square metre of the heightfield.
@@ -85,7 +128,7 @@ struct Fieldwork {
     }
 
     bool build(double x,double y,double z,bool roof,bool creator) {
-        double cost=roof ? 3.0 : 0.65;
+        double cost=roof ? CampFrame::standardKg : 0.65;
         if (camps.size()>=64 || (!creator && timber<cost)) return false;
         for (auto& c:camps) {
             const double d=std::hypot(c.x-x,c.z-z);
@@ -112,7 +155,7 @@ struct Fieldwork {
             double range2=(c.x-x)*(c.x-x)+(c.z-z)*(c.z-z);
             if (c.roof) {
                 // An opening can expose a player directly under the frame.
-                if (range2<9 && c.membrane.covered(x,bodyY,z)) sheltered=true;
+                if (!c.frame.failed() && range2<9 && c.membrane.covered(x,bodyY,z)) sheltered=true;
             } else if (c.fuel>0) {
                 // Effective burn rate in kg/s. Rain consumes heat and extinguishes exposed fuel.
                 const double rate=0.00032*(1+0.12*env.windSpeed);

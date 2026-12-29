@@ -111,7 +111,8 @@ void Renderer::rebuildFoliageMesh(){
             }
             if(!structural) collar=0;
         }
-        float radius=p.animal?0.45f:0.0f;
+        // Include the lateral sweep of the longest post if its frame folds.
+        float radius=p.animal?0.45f:(p.construction?6.5f:0.0f);
         for(size_t ni = 0; ni < p.nodes.size(); ++ni){
             const auto& n = p.nodes[ni];
             path[ni]=length(V3{float(n.attach[0]),float(n.attach[1]),float(n.attach[2])});

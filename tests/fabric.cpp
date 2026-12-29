@@ -236,8 +236,41 @@ static void replay(){
     validate(b);
 }
 
+static void movingRim(){
+    Fabric::Material weak;
+    weak.tearStrain=1e-6;
+    weak.tearTime=0.001;
+    Fabric cloth(weak);
+    Fabric::Mount rest{{0,3,0},{1,0,0},{0,0,1}}, raised{{0,4,1},{1,0,0},{0,0.6,0.8}};
+    assert(cloth.grid(rest.corner,rest.u,rest.v,5,5,Fabric::U0));
+    close(cloth.supported().fraction,1);
+    for(int k=0;k<30;++k) cloth.advance(Fabric::interval,{}, {0,40,0});
+    const auto carried=cloth.supported();
+    assert(carried.fraction>0 && carried.fraction<1);
+    close(carried.massKg,carried.fraction*cloth.massKg());
+    const auto original=cloth;
+    cloth.follow(rest,raised);
+    close(original.maxStrain(),cloth.maxStrain());
+    for(size_t i=0;i<cloth.nodes.size();++i){
+        auto& n=cloth.nodes[i];
+        if(n.pinned) close(length(n.pos-raised.point(n.u,n.v)),0);
+        if(!n.attached) close(length(n.pos-original.nodes[i].pos),0);
+    }
+    auto check=original;
+    assert(!check.restore(cloth.snapshot()));
+    assert(check.restore(cloth.snapshot(),&raised));
+    close(check.supported().fraction,carried.fraction);
+    close(check.supported().massKg,carried.massKg);
+    check.follow(raised,rest);
+    for(size_t i=0;i<check.nodes.size();++i){
+        close(length(check.nodes[i].pos-original.nodes[i].pos),0);
+        close(length(check.nodes[i].vel-original.nodes[i].vel),0);
+    }
+}
+
 int main(){
     elasticity();
+    movingRim();
     freeMotion();
     const double dry=sag(8),medium=sag(16),fine=sag(32);
     assert(std::abs(dry-fine)<0.006 && std::abs(medium-fine)<0.002);

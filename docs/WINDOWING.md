@@ -32,7 +32,7 @@ Extra interactive flags: `--frames N` (stop after N frames), `--fixed-dt <sec>`,
 | `F` | switch between walking and flying in Sandbox |
 | `Space` on foot | jump on land. Swimming engages automatically in deep water |
 | `E`, `G`, `T`, `U`, `X` | harvest, lift/drop, throw, stow/retrieve, eat |
-| `Q`, `B`, `M`, `H`, `V` | dig, deposit, strike rock, chop, repair |
+| `Q`, `B`, `M`, `H`, `V` | dig, deposit, strike rock, chop, repair a targeted frame or the tool |
 | `N`, `K`, `J` | plant, light or refuel a fire, build a shelter |
 | `F5`, `F6` | save a checkpoint, export parameters |
 | `1`–`4` | switch camera/light preset (also updates sun + FOV params) |

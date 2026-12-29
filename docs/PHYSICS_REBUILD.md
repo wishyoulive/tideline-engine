@@ -12,7 +12,8 @@ controller from wading to swimming.
 2. Face a shrub or tree and press **H**. Repeated blows in Survival work through
    the stem. A released trunk rotates about a hinge under gravity. A fraction
    of the branch mass becomes carried timber. **V** spends 0.25 kg to repair a tool.
-3. Find dry sand. **J** spends 3 kg of timber on a lean-to. Stand underneath
+3. Find dry sand. **J** spends 12 kg of timber on a [lean-to](CAMP_FRAME.md).
+   **V** repairs a damaged frame after you replace missing sand. Stand underneath
    to reduce exposure to rain and wind. **K** starts a fire with 0.65 kg of
    timber or adds fuel to an existing fire. Radiant heating falls with distance.
 4. **E** detaches a flower, seed head, coconut cluster or cone. Use **G** to

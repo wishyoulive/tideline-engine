@@ -25,6 +25,7 @@ float4 weave_fs_main(WeaveIn i) : SV_Target {
     float dist=length(V);
     V/=max(dist,1e-5);
     float3 N=normalize(i.wn);
+    float upFacing=N.y;
     if(dot(N,V)<0) N=-N;
     float2 uv=i.localQ.xy;
     float wet=saturate(i.localQ.z);
@@ -61,6 +62,16 @@ float4 weave_fs_main(WeaveIn i) : SV_Target {
     float sheen=pow(1.0-saturate(dot(V,n)),4.0);
     float glint=ggxSpec(n,L,V,lerp(0.53,0.23,wet));
     col+=beam*saturate(nl)*(0.035*glint+0.07*sheen*(1-wet));
+    // A thin frost first fills the low spots in the weave. In deep snow
+    // the underside remains cloth and receives less transmitted sunlight.
+    if(i.info.y>0.0){
+        float veil=1.0-exp(-i.info.y*max(0.0,upFacing)*(0.58+1.95*fibres));
+        if(dot(i.wn,V)>0){
+            float3 snowColor=lerp(float3(0.90,0.94,0.98),float3(0.67,0.74,0.80),wet);
+            float3 ice=snowColor*(sky*ambient+beam*saturate(dot(N,L)))/PI;
+            col=lerp(col,ice,veil);
+        }else col-=diffuse*beam*through*veil/PI;
+    }
     if (u.camFwd.w<0.5 && u.p6.w>0.5)
         col=applyUnderwaterFog(col,u.camPosTime.xyz,P,sunLightRadiance(),sky/PI);
     else col=lerp(col,hazeColor(skyTex,sampSky,-V),hazeFadeFactor(dist));

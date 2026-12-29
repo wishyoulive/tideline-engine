@@ -1,6 +1,6 @@
 # Shelter sheets and deformable surfaces
 
-In walk mode use `J` to build a pitched shelter on a clear site.
+In walk mode use `J` to build a [timber shelter](CAMP_FRAME.md) on a clear site.
 The player receives protection only under intact panels above chest height.
 Water loading changes the weight, sag and fibre reflectance. The same mesh
 casts shadows, appears in the water reflection and passes through the
@@ -11,7 +11,7 @@ retaining the same 120 Hz contact and damage clock.
 Saves retain the wet mass, motion and individual seam damage. Checkpoints
 predating the cloth simulation load with an intact sheet. Run
 `python3 tests/shelter_visual.py --out build/shelter` after a Linux
-build to compare four saved conditions. The test also checks a second
+build to compare six saved conditions. The test also checks a second
 write after advancing each scene.
 
 

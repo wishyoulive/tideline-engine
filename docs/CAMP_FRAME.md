@@ -1,5 +1,14 @@
 # Timber frame mechanics
 
+Press **J** on clear ground. In Survival you need 12 kg of timber.
+Digging under the feet with **Q** can topple the frame. Refill the holes
+with **B**, face the damaged shelter and use **V** to replace broken timber
+and reset the stakes. Detached fabric stays on the ground. A torn roof
+may still let rain through after the frame is upright again.
+
+Checkpoint version 16 records both the moving rim and the cloth. Older
+shelters retain the 3 kg of timber spent when they were built.
+
 A `tl::phys::CampFrame` models the eight poles supporting a lean-to.
 The [fabric](FABRIC.md) supplies the weight of the sheet and retained
 water. Both systems run at 120 Hz. Each frame step checks the forces on
@@ -86,7 +95,7 @@ without stretching it in a frame change. The four edges remain a rigid
 rectangle. `snapshot()` saves 26 numbers including timber mass, sub-tick
 time, snow, moisture, motion and irreversible damage. Restoring rejects
 invalid combinations without changing the current frame. The tool code
-can charge `repairKg()` for replacement material before `repair()` resets
+charges `repairKg()` for replacement material before `repair()` resets
 the structure. Repair preserves moisture. Missing ground must be restored
 separately.
 

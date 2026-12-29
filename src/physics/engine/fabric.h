@@ -30,8 +30,13 @@ public:
         double u=0, v=0;
         double area=0;              // tributary rest area in m²
         double water=0;             // kg / m² of rest area
-        bool pinned=false;
+        bool pinned=false, attached=false; // attached by intact panel edges to any pin
     };
+    struct Mount {
+        rd::Vec3 corner,u,v; // world origin and edge vectors of the pinned rectangle
+        rd::Vec3 point(double s,double t) const { return corner+u*s+v*t; }
+    };
+    struct Supported { double massKg=0, fraction=0; };
     enum Support : unsigned { U0=1, U1=2, V0=4, V1=8, Border=15 };
     static constexpr double interval=1.0/120;
 
@@ -43,6 +48,8 @@ public:
     void advance(double elapsed, const SceneQuery& scene, rd::Vec3 wind, double rainKgM2s=0,
                  int substeps=8);
     void translate(rd::Vec3 offset);
+    void follow(const Mount& before,const Mount& after);
+    Supported supported() const;
 
     // Read after advance. A tear can duplicate a vertex, so read both arrays.
     std::vector<Node> nodes;
@@ -58,7 +65,7 @@ public:
 
     // Restore into the same initialized sheet. Invalid input leaves it untouched.
     std::vector<double> snapshot() const;
-    bool restore(std::span<const double> state);
+    bool restore(std::span<const double> state,const Mount* mount=nullptr);
 
 private:
     struct Link { int a,b; double rest,k,scale=0; };

@@ -14,35 +14,31 @@ using namespace phys::fol;
 
 // Buildings use the existing stem mesh pipeline and shadow passes. A frame is
 // a set of tapered timber sections, each oriented between its endpoints.
-Plant structure(const Fieldwork::Camp& c) {
-    Plant p;
-    p.construction=true;
-    p.x=c.x; p.y=c.y; p.z=c.z;
-    auto beam=[&](V3 a,V3 b,double r) {
-        SkeletonNode node;
+void placeStructure(Plant& p,const Fieldwork::Camp& c) {
+    size_t member=0;
+    auto beam=[&](rd::Vec3 a,rd::Vec3 b,double r) {
+        auto& node=p.nodes[member++];
         node.attach[0]=a.x; node.attach[1]=a.y; node.attach[2]=a.z;
-        V3 axis=normalize(b-a);
+        auto axis=rd::normalized(b-a);
         auto q=rd::Quat(axis.y+1,axis.z,0,-axis.x).normalized();
         node.restQuat[0]=q.x; node.restQuat[1]=q.y; node.restQuat[2]=q.z; node.restQuat[3]=q.w;
-        node.radiusBase=r; node.radiusTip=r*0.95; node.length=length(b-a);
-        p.nodes.push_back(node);
+        node.radiusBase=r; node.radiusTip=r*CampFrame::taper; node.length=rd::length(b-a);
     };
     if(c.roof) {
-        for(float x:{-1.04f,1.04f}){
-            beam({x,-0.25f,0.92f},{x,1.22f,0.92f},0.052);
-            beam({x,-0.25f,-0.92f},{x,2.15f,-0.92f},0.052);
-            beam({x,1.22f,0.92f},{x,2.15f,-0.92f},0.048);
-        }
-        for(float z:{-0.92f,0.92f}){
-            float y=1.76f-0.51f*z;
-            beam({-1.14f,y,z},{1.14f,y,z},0.048);
-        }
+        for(const auto& pole:c.frame.pose()) beam(pole.a,pole.b,pole.radius);
     } else for(int k=0;k<8;++k){
         const float a=k*PI/4;
         beam({0.32f*std::cos(a),0.04f,0.32f*std::sin(a)},
              {-0.06f*std::cos(a),0.36f,-0.06f*std::sin(a)},0.046);
     }
     computeTransforms(p);
+}
+Plant structure(const Fieldwork::Camp& c) {
+    Plant p;
+    p.construction=true;
+    p.x=c.x; p.y=c.y; p.z=c.z;
+    p.nodes.resize(8);
+    placeStructure(p,c);
     return p;
 }
 void plantSeed(FoliageSystem& f, const FoliageWeather& weather,const Fieldwork::Planting& s) {
@@ -227,7 +223,11 @@ void Renderer::updateFieldwork(Checkpoint& s,double dt) {
     for(auto& p:foliage.plants) {
         if(p.animal || p.looseOrgan) continue;
         if(p.construction){
-            if(camp<s.work.camps.size()) p.ember=float(std::min(1.0,s.work.camps[camp++].fuel*10));
+            if(camp<s.work.camps.size()){
+                const auto& c=s.work.camps[camp++];
+                p.ember=float(std::min(1.0,c.fuel*10));
+                if(c.roof) placeStructure(p,c);
+            }
             continue;
         }
         auto it=s.work.cuts.find(p.seed);
@@ -373,7 +373,20 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
     const float x=cam.pos.x+1.6f*std::sin(yaw), z=cam.pos.z-1.6f*std::cos(yaw);
     const auto surface=surfaceAt(x,z);
     if(cam.pos.y-surface.bed>3.5 || cam.pos.y<surface.bed) return "Move closer to the ground";
-    if(action=='R') return work.repair() ? "Tool repaired" : "Need timber and a worn tool";
+    if(action=='R'){
+        for(auto& c:work.camps) if(c.roof && std::hypot(x-c.x,z-c.z)<1.45 && c.frame.repairKg()>0){
+            for(unsigned i=0;i<4;++i){
+                const auto foot=CampFrame::foot(i);
+                if(surfaceAt(c.x+foot.x,c.z+foot.z).bed<=c.y-CampFrame::buried)
+                    return "Fill in the missing ground under the posts";
+            }
+            if(!work.mend(c,creator)) return "More timber needed to repair frame";
+            updateFieldwork(s,0);
+            shadowDirty=true;
+            return "Frame repaired";
+        }
+        return work.repair() ? "Tool repaired" : "Need timber and a worn tool";
+    }
     if(action=='Q' || action=='B'){
         const int i=int(std::floor(x-World::HM_MIN)), j=int(std::floor(z-World::HM_MIN));
         if(i<0 || j<0 || i>=World::HM || j>=World::HM) return "Beyond the terrain";
@@ -422,6 +435,7 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         plantSeed(foliage,foliageWeather,work.planted.back());
     } else {
         const size_t before=work.camps.size();
+        if(action=='J' && !creator && work.timber<CampFrame::standardKg) return "Shelter needs 12 kg of timber";
         if(!work.build(x,surface.bed,z,action=='J',creator)) return "Need timber or a clear site";
         if(work.camps.size()==before) return "Fire refuelled";
         foliage.plants.push_back(structure(work.camps.back()));

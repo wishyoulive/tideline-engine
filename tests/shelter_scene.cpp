@@ -23,6 +23,31 @@ int main(int argc,char** argv){
     for(int i=0;i<60;++i) cloth.advance(1.0/60,{}, {0,0,3.5},0);
     assert(session.save(path("dry")));
     auto initial=cloth;
+    auto& camp=session.work.camps[0];
+    const auto built=camp;
+    phys::CampFrame::Loads load;
+    load.snowKgM2s=0.008;
+    load.airTempC=-5;
+    load.base={x,y,z};
+    load.bedY.fill(y);
+    // Accumulate five minutes of still snowfall on the support clock.
+    const auto rest=camp.mount();
+    for(int i=0;i<1200;++i) assert(camp.frame.advance(0.25,load).accepted);
+    camp.membrane.follow(rest,camp.mount());
+    assert(!camp.frame.failed() && camp.frame.snowKg()>8 && session.save(path("snow")));
+    camp=built;
+    phys::SceneQuery pit;
+    double height=y;
+    pit.user=&height;
+    pit.surface=[](void* user,double x,double){
+        phys::Surface sand;
+        sand.bed=*static_cast<double*>(user)-(x<2.5?0.4:0.);
+        return sand;
+    };
+    load.snowKgM2s=0;
+    for(int i=0;i<240;++i) camp.advanceRoof(1./60,pit,load);
+    assert(camp.frame.settled() && session.save(path("folded")));
+    camp=built;
     for(auto& node:cloth.nodes) node.water=0.24;
     for(int i=0;i<120;++i) cloth.advance(1.0/60,{}, {0,0,-4},0.008);
     assert(session.save(path("wet")));

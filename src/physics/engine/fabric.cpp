@@ -117,6 +117,15 @@ void Fabric::rebuild(bool split){
         for(int e:{0,3-k}) bends.push_back({a[e],a[e+k],b[e+k],
             0.5*material.bending*area/(l*l*l*l)});
     }
+    // Components only change on seam rupture. Reuse the weld scratch
+    // space to label every panel still carrying a load to a fixed rim.
+    std::iota(parent.begin(),parent.end(),0);
+    for(const auto& c:cells){
+        const int id=root(c[0]);
+        for(int i:c) parent[root(i)]=id;
+    }
+    for(size_t i=0;i<nodes.size();++i) if(nodes[i].pinned) nodes[root(int(i))].attached=true;
+    for(size_t i=0;i<nodes.size();++i) nodes[i].attached=nodes[root(int(i))].attached;
     normals();
 }
 
@@ -309,6 +318,36 @@ void Fabric::translate(Vec3 offset){
     normals();
 }
 
+void Fabric::follow(const Mount& before,const Mount& after){
+    // Transport the sagged sheet without stretching it or picking up
+    // detached shreds. A stationary support adds no integration error.
+    if(lengthSq(after.corner-before.corner)+lengthSq(after.u-before.u)+lengthSq(after.v-before.v)==0) return;
+    const Vec3 u=normalized(before.u),v=normalized(before.v),w=cross(u,v);
+    const Vec3 a=normalized(after.u),b=normalized(after.v),c=cross(a,b);
+    auto rotate=[&](Vec3 d){return a*dot(u,d)+b*dot(v,d)+c*dot(w,d);};
+    for(auto& n:nodes) if(n.attached){
+        if(n.pinned) n.pos=after.point(n.u,n.v);
+        else {
+            n.pos=after.corner+rotate(n.pos-before.corner);
+            n.vel=rotate(n.vel);
+        }
+    }
+    normals();
+}
+
+Fabric::Supported Fabric::supported() const{
+    Supported load;
+    double area=0,connected=0;
+    for(const auto& n:nodes){
+        area+=n.area;
+        if(!n.attached) continue;
+        connected+=n.area;
+        load.massKg+=n.area*(n.water+material.arealMass);
+    }
+    if(area>0) load.fraction=std::clamp(connected/area,0.,1.);
+    return load;
+}
+
 bool Fabric::covered(double x,double y,double z) const{
     // Intersect the same triangles submitted to the renderer with a vertical
     // half-ray. Folded and torn sheets can expose the nominal footprint.
@@ -374,7 +413,7 @@ std::vector<double> Fabric::snapshot() const{
         state.insert(state.end(),{n.pos.x,n.pos.y,n.pos.z,n.vel.x,n.vel.y,n.vel.z,n.water});
     return state;
 }
-bool Fabric::restore(std::span<const double> state){
+bool Fabric::restore(std::span<const double> state,const Mount* mount){
     if(nodes.empty()) return false;
     const auto tag=header();
     if(state.size()<tag.size()+3+seams.size()+7*size_t((nx+1)*(ny+1)) ||
@@ -404,8 +443,11 @@ bool Fabric::restore(std::span<const double> state){
         Vec3 p{state[i],state[i+1],state[i+2]};
         n.vel={state[i+3],state[i+4],state[i+5]};
         n.water=state[i+6];
-        if(!bounded(p) || !bounded(n.vel,1e5) || n.water<0 || n.water>material.capacity ||
-           (n.pinned && (lengthSq(p-n.pos)>1e-16 || lengthSq(n.vel)>0))) return false;
+        if(!bounded(p) || !bounded(n.vel,1e5) || n.water<0 || n.water>material.capacity) return false;
+        if(n.pinned){
+            const auto pin=mount ? mount->point(n.u,n.v) : n.pos;
+            if(!(lengthSq(p-pin)<=1e-16) || lengthSq(n.vel)>0) return false;
+        }
         n.pos=p;
         i+=7;
     }

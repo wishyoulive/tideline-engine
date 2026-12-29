@@ -102,11 +102,11 @@ phys::Surface Renderer::surfaceAt(double x, double z) const {
 void Renderer::recordProbes(VkCommandBuffer cmd) {
     pendingProbes.clear();
     if (!probeBuffer.mapped) return;
-    auto request = [&](float x,float z) {
+    auto request = [&](float x,float z,int margin=3) {
         float fx,fz;
         if (pendingProbes.size()>=maxPatches || !swashWorldToCell(x,z,fx,fz)) return;
         for (auto p : pendingProbes)
-            if (fx>=p.x+3 && fx<=p.x+patchSide-4 && fz>=p.z+3 && fz<=p.z+patchSide-4) return;
+            if (fx>=p.x+margin && fx<=p.x+patchSide-1-margin && fz>=p.z+margin && fz<=p.z+patchSide-1-margin) return;
         pendingProbes.push_back({std::clamp(int(fx)-patchSide/2,0,SWASH_NX-patchSide),
                                  std::clamp(int(fz)-patchSide/2,0,SWASH_NZ-patchSide)});
     };
@@ -124,6 +124,9 @@ void Renderer::recordProbes(VkCommandBuffer cmd) {
         for(int k=0;k<8;++k)
             request(r.centerRad.x+std::sin(k*PI/4)*d,r.centerRad.z-std::cos(k*PI/4)*d);
     }
+    // Include all four footings of each lean-to in the nearby bed sample.
+    if(!shelterIndices.empty()) for(const auto& p:foliage.plants)
+        if(p.construction) request(float(p.x),float(p.z),5);
     // Use the same wet/dry front for foraging and active contact. Keep
     // body, player and cavity requests ahead of wildlife in a crowded tile.
     for(const auto& c:foliage.crabs) if(c.alive) request(float(c.x),float(c.z));

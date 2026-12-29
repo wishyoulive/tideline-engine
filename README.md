@@ -109,7 +109,8 @@ For an independent headless [orbital survey](docs/MISSION.md), use
 - **T** throws the held item. **U** stows it or retrieves the last stowed item.
 - **Q / B** dig or deposit sand in front of you. **M** strikes a boulder under the crosshair.
 - **H** chops nearby woody plants. **V** repairs a worn tool with timber.
-- **N** plants a shrub. **K** lights or refuels a fire. **J** builds a shelter.
+- **N** plants a shrub. **K** lights or refuels a fire. **J** builds a [timber shelter](docs/CAMP_FRAME.md)
+  with 12 kg of wood. Face a damaged frame and press **V** to repair it.
 - **F5** saves to the `--save` path or `tideline.sav`. **F6** exports `tideline.pack`.
 - **F1** — settings panel · **`~`** — developer console · **F12** — screenshot
 - **Esc** — release mouse (double-tap to quit)
