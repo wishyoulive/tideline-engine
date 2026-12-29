@@ -1,5 +1,6 @@
 #include "sim/checkpoint.h"
 #include "physics/engine/timestep.h"
+#include "physics/engine/succession.h"
 #include "render/renderer.h"
 #include "render/grid_lod.h"
 #include "render/frustum.h"
@@ -1363,6 +1364,11 @@ void Renderer::stepFoliage(double time, float dt){
         const auto precip = precipitationNow();
         localWeather.rainRate = precip.liquid() * Precipitation::maxFlux;
         localWeather.airTempC = precip.airTempC;
+        phys::fol::SuccessionLimits limits;
+        limits.intervalTicks=uint32_t(std::round(P.get("ecology.seedInterval",15)*20));
+        limits.maxPlants=uint32_t(P.get("ecology.plantLimit",384));
+        limits.maxJuveniles=uint32_t(P.get("ecology.youngLimit",32));
+        const bool regenerate=growth>0 && P.get("ecology.succession",1)>0.5;
         for(int tick=0;tick<plantsDue;++tick){
             localWeather.time = time - foliageAccum - (plantsDue-tick-1)*0.05;
             if(catchment.aquifer.enabled()){
@@ -1370,6 +1376,18 @@ void Renderer::stepFoliage(double time, float dt){
                 foliage.stepPlants(0.05,localWeather,growth,&rootWater.locals,&detailView);
                 rootWater.settle(catchment,foliage);
             } else foliage.stepPlants(0.05,localWeather,growth,localsPtr,&detailView);
+            if(regenerate){
+                const phys::fol::SeedHabitat habitat{&catchment,SHORE_X0,SHORE_Z0};
+                if(auto seed=phys::fol::requestSeedling(foliage,localWeather,habitat,limits)){
+                    const size_t slot=phys::fol::insertPlant(foliage,std::move(seed->plant));
+                    if(localsPtr){
+                        phys::fol::FoliageLocalEnv local;
+                        local.soilMoisture=seed->site.moisture;
+                        local.saltMul=std::clamp(0.75+seed->site.salinity/35,0.35,2.2);
+                        foliageLocals.insert(foliageLocals.begin()+slot,local);
+                    }
+                }
+            }
         }
         foliage.updateSnapshot();
     }

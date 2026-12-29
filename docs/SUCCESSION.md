@@ -14,14 +14,15 @@ A default `SeedHabitat{}` uses the scene queries and weather without a grid.
 using namespace tl::phys::fol;
 SeedHabitat habitat{&catchment, x0, z0};
 if (auto recruit=requestSeedling(foliage, weather, habitat)) {
-    foliage.plants.push_back(std::move(recruit->plant));
-    ++foliage.structureVersion;
+    insertPlant(foliage, std::move(recruit->plant));
 }
 ```
 
-The example appends to an unordered canopy. In a scene with reserved slots
-use the renderer's planting path and keep all existing actor references
-valid. Refresh the snapshot, mesh topology and any per-plant input arrays
+The renderer calls this function when growth and `ecology.succession` are
+enabled. Insertion keeps the body, crab, fallen limb and work references
+aligned, including when planting manually. Set `ecology.seedInterval` in
+seconds, `ecology.plantLimit` for the total and `ecology.youngLimit` for
+juveniles. Refresh the snapshot, mesh topology and any per-plant input arrays
 before their next use. A successful request **has already transferred the
 donor stores**. Insert the returned plant exactly once. Failure changes no
 donor, body or catchment state.

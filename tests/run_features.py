@@ -33,6 +33,7 @@ CASES = {
     "branch_fracture": ["tests/branch_fracture.cpp", *PLANTS],
     "branch_tool": ["tests/branch_tool.cpp", *PLANTS],
     "tissue": ["tests/tissue.cpp",*PLANTS],
+    "succession": ["tests/succession.cpp","src/physics/engine/succession.cpp",*PLANTS],
     "canopy_topology": ["tests/canopy_topology.cpp", *PLANTS],
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],
     "column": ["tests/material_column.cpp"],

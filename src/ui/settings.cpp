@@ -121,6 +121,10 @@ const Item kSim[] = {
     {"foliage.growth", "Foliage live growth rate"},
     {"foliage.windResponse", "Foliage wind response"},
     {"foliage.density", "Foliage density (world start)"},
+    {"ecology.succession", "Natural regeneration"},
+    {"ecology.seedInterval", "Seed dispersal interval (s)"},
+    {"ecology.plantLimit", "Recruitment limit"},
+    {"ecology.youngLimit", "Young plant limit"},
     {"fabric.substeps", "Cloth solver substeps"},
     {"rock.pores", "Rock pore flow"},
     {"weather.pressure", "Surface pressure (Pa)"},
@@ -210,7 +214,7 @@ bool isToggle(const Param* p){
     return key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
            key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy" ||
-           key == "surface.groundwater" || key == "surface.chemistry";
+           key == "surface.groundwater" || key == "surface.chemistry" || key=="ecology.succession";
 }
 bool inRect(int x, int y, int rx, int ry, int rw, int rh){
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;

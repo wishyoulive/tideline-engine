@@ -256,9 +256,8 @@ void replay(){
         assert(bool(next)==bool(other));
         if(!next) continue;
         assert(next->source==other->source && next->node==other->node);
-        a.plants.push_back(std::move(next->plant));
-        b.plants.push_back(std::move(other->plant));
-        ++a.structureVersion; ++b.structureVersion;
+        insertPlant(a,std::move(next->plant));
+        insertPlant(b,std::move(other->plant));
         ++count;
         assert(count<=3);
         saved=encodePlants(a);
@@ -278,6 +277,30 @@ void replay(){
     e.sunIntensity=0;
     assert(!requestSeedling(a,e,map(g),limits) && encodePlants(a)==closed);
 }
+void insertion(){
+    FoliageSystem f;
+    f.plants.resize(4);
+    f.plants[2].construction=true;
+    f.plants[3].looseOrgan=true;
+    f.work.resize(4);
+    for(int i=0;i<4;++i){
+        f.plants[i].seed=f.work[i].seed=41+i;
+        f.detached.emplace_back().plant=i;
+        f.branches.emplace_back().plant=i;
+        f.crabs.emplace_back().rig=i;
+    }
+    auto before=f.structureVersion;
+    Plant p;
+    p.seed=92;
+    auto slot=insertPlant(f,std::move(p));
+    assert(slot==2 && f.plants[slot].seed==92 && f.work[slot].seed==0);
+    assert(f.plants.size()==5 && f.work.size()==5 && f.structureVersion==before+1);
+    for(unsigned i=0;i<4;++i){
+        unsigned j=i+(i>=slot);
+        assert(f.detached[i].plant==j && f.branches[i].plant==j && f.crabs[i].rig==j);
+        assert(f.plants[j].seed==41+i && f.work[j].seed==41+i);
+    }
+}
 } // namespace
 
 int main(){
@@ -287,5 +310,6 @@ int main(){
     wind();
     coconut();
     replay();
+    insertion();
     std::puts("PASS four species, wind and stranded fruit, seed mass, roots, aquifer salt, sunlight, competition, limits and replay");
 }

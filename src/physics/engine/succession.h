@@ -7,6 +7,10 @@ namespace tl::phys { struct Hydrology; }
 
 namespace tl::phys::fol {
 
+// Insert before transient construction/transport rigs. Preserve all
+// external actor references and return the new plant's slot.
+size_t insertPlant(FoliageSystem&,Plant&&);
+
 // The grid is read-only. Embryos start with the donor's water. Once the
 // caller inserts the shoot, RootWater accounts for all further uptake.
 struct SeedHabitat {

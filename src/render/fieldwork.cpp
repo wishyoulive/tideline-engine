@@ -2,6 +2,7 @@
 #include "sim/checkpoint.h"
 #include "physics/engine/plant_archive.h"
 #include "physics/engine/branch_tool.h"
+#include "physics/engine/succession.h"
 #include "sim/state_block.h"
 #include "core/params.h"
 #include <cstring>
@@ -47,15 +48,7 @@ Plant structure(const Fieldwork::Camp& c) {
 void plantSeed(FoliageSystem& f, const FoliageWeather& weather,const Fieldwork::Planting& s) {
     Plant p;
     PlantPlacement site{Species::BeachShrub,s.x,s.y,s.z,0,s.seed,30};
-    if(initPlant(p,site,weather)) {
-        auto it=std::find_if(f.plants.begin(),f.plants.end(),[](const Plant& q){return q.construction || q.looseOrgan;});
-        const size_t slot=it-f.plants.begin();
-        for(auto& item:f.detached) if(item.plant>=slot) ++item.plant;
-        for(auto& branch:f.branches) if(branch.plant>=slot) ++branch.plant;
-        for(auto& crab:f.crabs) if(crab.rig>=slot) ++crab.rig;
-        if(slot<f.work.size()) f.work.insert(f.work.begin()+slot,FoliageSystem::PlantWork{});
-        f.plants.insert(it,std::move(p));
-    }
+    if(initPlant(p,site,weather)) insertPlant(f,std::move(p));
 }
 }
 
@@ -369,8 +362,8 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         if(!work.build(x,surface.bed,z,action=='J',creator)) return "Need timber or a clear site";
         if(work.camps.size()==before) return "Fire refuelled";
         foliage.plants.push_back(structure(work.camps.back()));
+        ++foliage.structureVersion;
     }
-    ++foliage.structureVersion;
     foliage.updateSnapshot();
     shadowDirty=true;
     return action=='N' ? "Planted a shrub" : action=='J' ? "Shelter built" : "Fire lit";

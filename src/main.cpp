@@ -103,6 +103,10 @@ static void defineParams(){
     P.define("surface.current", 0.0, "nA/m2", "External vertical electric current density into the land and ocean", -1000.0, 1000.0);
     P.define("surface.heat", 0.0, "W/m2", "Additional heat input to the skin layer", -200.0, 200.0);
     P.define("surface.groundwater", 1.0, "1", "Finite aquifer, spring flow and root competition on world creation", 0, 1);
+    P.define("ecology.succession",1,"1","Allow seeds and stranded fruit to establish new plants",0,1);
+    P.define("ecology.seedInterval",15,"s","Time between natural seed dispersal opportunities",0.5,3600);
+    P.define("ecology.plantLimit",384,"plants","Total canopy slots allowed for natural recruitment",0,4096);
+    P.define("ecology.youngLimit",32,"plants","Maximum living seedlings younger than 30 days",0,512);
     P.define("surface.chemistry",1,"1","Initialise carbonate transport on region creation",0,1);
     P.define("surface.calcite",1000*phys::CarbonateField::beachKgM2,"g/m2","Initially accessible calcium carbonate per square metre of sand",0,500);
     P.define("surface.co2Pa",42,"Pa","Partial pressure of carbon dioxide above the surface film",0,5000);

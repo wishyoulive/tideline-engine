@@ -322,4 +322,16 @@ std::optional<Seedling> requestSeedling(FoliageSystem& f,const FoliageWeather& e
     }
     return {};
 }
+size_t insertPlant(FoliageSystem& f,Plant&& p){
+    auto it=std::find_if(f.plants.begin(),f.plants.end(),[](const Plant& q){return q.construction || q.looseOrgan;});
+    const size_t slot=it-f.plants.begin();
+    for(auto& item:f.detached) if(item.plant>=slot) ++item.plant;
+    for(auto& branch:f.branches) if(branch.plant>=slot) ++branch.plant;
+    for(auto& crab:f.crabs) if(crab.rig>=slot) ++crab.rig;
+    if(slot<f.work.size()) f.work.insert(f.work.begin()+slot,FoliageSystem::PlantWork{});
+    f.plants.insert(it,std::move(p));
+    ++f.structureVersion;
+    return slot;
+}
+
 } // namespace tl::phys::fol
