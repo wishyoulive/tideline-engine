@@ -5,7 +5,7 @@
 
 namespace tl {
 
-// Immutable after mesh upload. Preorder BVH with escape indices lets a ray skip
+// Preorder BVH with escape indices lets a ray skip
 // rejected subtrees without a stack. Triangles keep positions and material/target IDs.
 class RockMesh {
 public:
@@ -21,6 +21,7 @@ public:
                const std::vector<RockRec>& rocks, const std::vector<MaterialRec>& materials) {
         triangles.clear();
         nodes.clear();
+        restY.clear();
         media = materials;
         aggregate = rocks;
         bounds.assign(std::min<size_t>(64,rocks.size()),Bounds{});
@@ -60,6 +61,54 @@ public:
 
     bool intersect(V3 origin, V3 dir, float limit, Hit& hit) const {
         return trace(origin,dir,limit,hit,-1);
+    }
+
+    // Match a vertical translation in the vertex shader. Reference
+    // coordinates are captured only when the first rock moves. Keeping
+    // them avoids drift over thousands of small translations.
+    void refitVertical(const std::vector<RockRec>& rocks,uint64_t mask) {
+        if(!mask || rocks.size()!=aggregate.size() || nodes.empty()) return;
+        if(restY.empty()) {
+            for(size_t i=0;i<bounds.size();++i) restCenter[i]=aggregate[i].centerRad.y;
+            restY.reserve(triangles.size());
+            for(const auto& t:triangles) restY.push_back({t.a.y,t.b.y,t.c.y});
+        }
+        float shift[64]{};
+        for(size_t i=0;i<bounds.size();++i) if(mask&(uint64_t(1)<<i)) {
+            shift[i]=rocks[i].centerRad.y-restCenter[i];
+            aggregate[i]=rocks[i];
+            bounds[i].lo.y=1e30f;
+            bounds[i].hi.y=-1e30f;
+        }
+        // A node's right child starts at its left child's escape index.
+        // Refit bottom up without sorting triangles or changing XZ bins.
+        for(size_t i=nodes.size();i--;) {
+            auto& n=nodes[i];
+            if(n.first==n.end){
+                const auto& left=nodes[i+1];
+                const auto& right=nodes[left.escape];
+                n.lo.y=std::min(left.lo.y,right.lo.y);
+                n.hi.y=std::max(left.hi.y,right.hi.y);
+                continue;
+            }
+            float lo=1e30f,hi=-1e30f;
+            for(uint32_t j=n.first;j<n.end;++j) {
+                auto& t=triangles[j];
+                bool moved=unsigned(t.rock)<bounds.size() && (mask&(uint64_t(1)<<t.rock));
+                if(moved) {
+                    float d=shift[t.rock];
+                    t.a.y=restY[j].x+d; t.b.y=restY[j].y+d; t.c.y=restY[j].z+d;
+                }
+                float y0=std::min({t.a.y,t.b.y,t.c.y}), y1=std::max({t.a.y,t.b.y,t.c.y});
+                if(moved) {
+                    auto& box=bounds[t.rock];
+                    box.lo.y=std::min(box.lo.y,y0);
+                    box.hi.y=std::max(box.hi.y,y1);
+                }
+                lo=std::min(lo,y0); hi=std::max(hi,y1);
+            }
+            n.lo.y=lo-1e-5f; n.hi.y=hi+1e-5f;
+        }
     }
 
 private:
@@ -117,7 +166,7 @@ private:
 
 public:
     // Closest point on the actual triangle surface, including open edges and
-    // cavities. The same immutable BVH serves collision and acoustic rays.
+    // cavities. The same BVH serves collision and acoustic rays.
     bool overlap(V3 center, float radius, Hit& hit) const {
         if (!(radius>0) || nodes.empty() || !std::isfinite(dot(center,center))) return false;
         float best = radius*radius;
@@ -191,6 +240,8 @@ private:
     struct Triangle { V3 a, b, c; int material, rock; };
     struct Node { V3 lo, hi; uint32_t first, end, escape; };
     std::vector<Triangle> triangles;
+    std::vector<V3> restY;
+    std::array<float,64> restCenter{};
     std::vector<Node> nodes;
     std::vector<MaterialRec> media;
     std::vector<RockRec> aggregate;

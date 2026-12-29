@@ -165,8 +165,18 @@ void region(Archive<reading>& a, R& s, uint32_t version){
             }
         }
     });
+    if(version>=15) {
+        a(s.rockMotion.awake,s.rockMotion.elapsed);
+        a.sparse(s.rockMotion.rocks,64,64,[&](auto& m){a(m.depth,m.speed);});
+        a.good &= s.rockMotion.valid();
+    }
+    double lastDepth[64]{};
     a.list(s.strikes,256,[&](auto& hit){
         a(hit.rock,hit.point.x,hit.point.y,hit.point.z,hit.energy);
+        if(version>=15) a(hit.depth);
+        if(hit.rock>=64) { a.good=false; return; }
+        a.good &= hit.depth>=lastDepth[hit.rock] && hit.depth<=s.rockMotion.depth(hit.rock);
+        lastDepth[hit.rock]=hit.depth;
         a.good &= hit.energy>0 && hit.energy<=1e6 && std::abs(hit.point.x)<=2048 &&
                   std::abs(hit.point.z)<=2048 && std::abs(hit.point.y)<=2048;
     });
@@ -287,9 +297,9 @@ void region(Archive<reading>& a, R& s, uint32_t version){
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=14;
+    uint32_t tag=0x45444954, version=15;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>14) return false;
+    if(tag!=0x45444954 || version<1 || version>15) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(version>=11) a(s.river);

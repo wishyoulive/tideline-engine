@@ -45,6 +45,8 @@ CASES = {
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],
     "rock_support": ["tests/rock_support.cpp", "src/world/world.cpp", "src/world/rock_gen.cpp",
                      "src/world/rock_support.cpp"],
+    "rock_dynamics": ["tests/rock_dynamics.cpp", "src/world/world.cpp", "src/world/rock_gen.cpp",
+                      "src/world/rock_support.cpp", "src/world/rock_dynamics.cpp"],
     "column": ["tests/material_column.cpp"],
     "fracture": ["tests/fracture.cpp", *WORLD],
     "fracture_gas": ["tests/fracture_gas.cpp","src/physics/engine/fracture_gas.cpp",*WORLD],

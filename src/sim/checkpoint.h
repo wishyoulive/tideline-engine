@@ -5,16 +5,18 @@
 #include "physics/engine/hydrology.h"
 #include "core/math.h"
 #include "physics/engine/ecology.h"
+#include "world/rock_dynamics.h"
 #include <string>
 
 namespace tl {
 
-struct RockStrike { uint32_t rock=0; V3 point{}; float energy=0; };
+struct RockStrike { uint32_t rock=0; V3 point{}; float energy=0; double depth=0; };
 
 struct Region {
     struct Removed { uint32_t plant, leaf; uint8_t shape; };
     std::vector<Removed> removed;
     std::vector<RockStrike> strikes;
+    RockMotionState rockMotion;
     std::vector<PoreCheckpoint> pores;
     double poreTime=0;
     std::vector<phys::RoundBody> fragments;

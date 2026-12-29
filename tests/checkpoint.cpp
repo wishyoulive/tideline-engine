@@ -57,7 +57,10 @@ int main(){
     item.film=0.78;
     item.shape=uint8_t(phys::fol::LeafShape::PineCone);
     s.removed.push_back({3,22,item.shape});
-    s.strikes.push_back({3,{1,2,3},90});
+    s.strikes.push_back({3,{1,2,3},90,0.2});
+    s.rockMotion.awake=8;
+    s.rockMotion.elapsed=0.002;
+    s.rockMotion.rocks[3]={0.95,1.3};
     auto& crab=s.crabs.emplace_back();
     crab.x=-17.3;
     crab.alert=.75; crab.retreatX=.6; crab.retreatZ=.8; crab.feeding=.3; crab.detour=-.6;
@@ -82,6 +85,8 @@ int main(){
     assert(loaded.planet && loaded.river);
     assert(loaded.items[0].surfaceSeed==item.surfaceSeed && loaded.items[0].film==item.film);
     assert(loaded.strikes.size()==1 && loaded.strikes[0].rock==3 && loaded.strikes[0].energy==90);
+    assert(loaded.strikes[0].depth==0.2 && loaded.rockMotion.rocks.at(3).speed==1.3);
+    assert(loaded.rockMotion.depth(3)==0.95 && loaded.rockMotion.elapsed==0.002 && loaded.rockMotion.awake==8);
     assert(loaded.player.waterKg==1.4 && loaded.crabs[0].x==-17.3);
     assert(loaded.crabs[0].alert==crab.alert && loaded.crabs[0].retreatX==crab.retreatX &&
            loaded.crabs[0].retreatZ==crab.retreatZ && loaded.crabs[0].feeding==crab.feeding &&
@@ -93,6 +98,12 @@ int main(){
     assert(loaded.hydroBudget.jouleJ==650 && loaded.hydroBudget.externalJ==-1300);
     assert(loaded.carbonate.cells.size()==shore.count && loaded.carbonate.cells[123].film.dic>0);
     assert(loaded.save("copy.sav"));
+    loaded.strikes[0].depth=1;
+    assert(!loaded.save("copy.sav"));
+    loaded.strikes=s.strikes;
+    loaded.rockMotion.awake=0;
+    assert(!loaded.save("copy.sav"));
+    loaded.rockMotion=s.rockMotion;
     loaded.crabs[0].retreatZ=0;
     assert(!loaded.save("copy.sav"));
     loaded.crabs[0]=crab;
