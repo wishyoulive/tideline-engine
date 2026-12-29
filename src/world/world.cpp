@@ -246,8 +246,9 @@ float World::rockTopAt(float x, float z) const {
     float best = -1.0e30f;
     for(const auto& r : rocks){
         float dx = x - r.centerRad.x, dz = z - r.centerRad.z;
-        float rx = r.radiiRot.x, rz = r.radiiRot.z;
-        if(std::fabs(dx) > rx * 1.60f || std::fabs(dz) > rz * 1.60f) continue;
+        // A rotated long axis may project onto either world axis.
+        float reach = 1.60f * std::max(r.radiiRot.x,r.radiiRot.z);
+        if(std::fabs(dx)>reach || std::fabs(dz)>reach) continue;
         float top = rockTopAtWorld(r, x, z);
         if(top > best) best = top;
     }

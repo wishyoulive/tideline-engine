@@ -1,0 +1,189 @@
+// Continuous material volume shared with world/rock_aggregate.h. Coordinates
+// q are in the uncut parent frame, even on a chip. All lengths are in metres
+// until converted to coordinates of a grain or a larger cluster of grains.
+#ifdef __cplusplus
+namespace tl::rock {
+using uint = uint32_t;
+using float3 = V3;
+using std::abs;
+using std::clamp;
+using std::floor;
+using std::max;
+using std::min;
+using std::sqrt;
+inline uint hashU(uint x) { return hash32(x); }
+inline float vnoise3(float3 p, uint seed) { return tl::vnoise3(p.x, p.y, p.z, seed); }
+#define TL_ROCK const RockRec&
+#else
+#define TL_ROCK RockRec
+#endif
+
+struct RockBed {
+    float coordinate;
+    float tint;
+    float seam;
+};
+
+inline float rockUnit(uint bits) {
+    return float(bits & 0xffffffu) * (1.0f / 16777216.0f);
+}
+
+// Folded beds run through the whole body. Only a fraction of the contacts
+// are weak, and foliation has much more influence than in massive granite.
+inline RockBed rockBed(TL_ROCK r, float3 q) {
+    uint seed = uint(r.ident.x);
+    float tilt = q.y + q.x * r.strata.x + q.z * r.strata.y;
+    float warp = vnoise3(q * 2.1f + float3(1.7f, -0.8f, 3.1f), seed + 31u) - 0.5f;
+    RockBed b;
+    b.coordinate = tilt * r.strata.z + r.strata.w + 0.52f * warp;
+    float layer = floor(b.coordinate);
+    b.tint = rockUnit(hashU(uint(int(layer)) * 0x9e3779b1u ^ seed));
+    float edge = 0.5f - abs(b.coordinate - layer - 0.5f);
+    b.seam = (1.0f - smoothstep(0.0f, 0.105f, edge)) * r.strataColA.w;
+    return b;
+}
+
+// A cluster is a cemented group of grains or a patch of interlocking
+// crystals. The median individual grain size remains the recorded d50.
+inline float rockClusterPitch(TL_ROCK r) {
+    int mat = int(r.ident.y);
+    float n = mat == MAT_SANDSTONE ? 57.0f : mat == MAT_BASALT ? 29.0f :
+              mat == MAT_GNEISS ? 21.0f : 13.0f;
+    return max(0.0001f, r.clast.x * n * (0.78f + 0.26f * r.clast.y));
+}
+
+// Linear, so a radial ray remains a line in cell space. Flatten lenticular
+// crystals across the bedding rather than stretching them with the boulder.
+inline float3 rockFabric(TL_ROCK r, float3 q) {
+    int mat = int(r.ident.y);
+    float stretch = mat == MAT_GNEISS ? 2.7f : mat == MAT_SANDSTONE ? 1.45f : 1.0f;
+    float x = q.x * r.radiiRot.x;
+    float y = (q.y + q.x * r.strata.x + q.z * r.strata.y) * r.radiiRot.y;
+    float z = q.z * r.radiiRot.z;
+    return float3(0.8f*x - 0.6f*z, y * stretch, 0.6f*x + 0.8f*z);
+}
+
+inline uint rockSite(int x, int y, int z, uint seed) {
+    return hashU(uint(x)*0x9e3779b1u ^ uint(y)*0x85ebca77u ^ uint(z)*0xc2b2ae3du ^ seed);
+}
+
+inline float3 rockJitter(uint id) {
+    float3 bits = float3(float(id & 255u), float((id >> 8) & 255u), float((id >> 16) & 255u));
+    return bits * (0.44f / 255.0f) - float3(0.22f, 0.22f, 0.22f);
+}
+
+struct RockCell {
+    uint id;
+    float3 offset;   // query minus site, measured in lattice spacings
+    float3 contact;  // normal of the bisector with the next closest site
+    float gap;       // perpendicular distance to that plane
+};
+
+inline RockCell rockCell(float3 p, uint seed) {
+    int ix = int(floor(p.x + 0.5f)), iy = int(floor(p.y + 0.5f)), iz = int(floor(p.z + 0.5f));
+    float3 f = p - float3(float(ix), float(iy), float(iz));
+    float d1 = 10.0f, d2 = 10.0f;
+    float3 a = f, b = f;
+    uint winner = 0u;
+    // Jitter <= 0.22 puts both closest sites inside these 27 candidates.
+    // Beyond them the minimum distance is 1.28 spacings. The central site
+    // and a neighbour along the largest offset are both within 1.26.
+    for (int z = -1; z <= 1; ++z) for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        uint id = rockSite(ix+x, iy+y, iz+z, seed);
+        float3 delta = f - float3(float(x), float(y), float(z)) - rockJitter(id);
+        float dist = dot(delta, delta);
+        if (dist < d1) {
+            d2 = d1; b = a;
+            d1 = dist; a = delta; winner = id;
+        } else if (dist < d2) {
+            d2 = dist; b = delta;
+        }
+    }
+    RockCell c;
+    c.id = winner;
+    c.offset = a;
+    float inv = 1.0f / sqrt(max(1e-9f, dot(a-b, a-b)));
+    c.contact = (a-b) * inv;
+    c.gap = (d2-d1) * (0.5f * inv);
+    return c;
+}
+
+inline uint rockClusterSeed(TL_ROCK r) { return hashU(uint(r.ident.x) ^ 0x21c128dbu); }
+
+// Ellipsoidal vesicles are entirely contained in their host cell, so
+// occupancy and erosion queries only need one hash, even on cell edges.
+inline float rockPoreRadius(TL_ROCK r, uint id) {
+    float chance = min(0.62f, r.mass.w * (int(r.ident.y) == MAT_BASALT ? 6.0f : 1.07f));
+    if (float(id >> 24) >= chance * 256.0f) return 0.0f;
+    return 0.12f + 0.15f * rockUnit(hashU(id ^ 0xe00e72e9u));
+}
+
+struct RockAggregate {
+    uint mineral;       // 0 quartz, 1 feldspar, 2 mica, 3 mafic
+    uint host;          // cluster composition if single grains are subpixel
+    float boundary;     // intergranular contact zone
+    float matrix;       // finer binder surrounding grains
+    float inclusion;    // contrasting crystal or enclave
+    float poreRadius;   // zero indicates no resolved pore in this cell
+    float porosity;     // unresolved pore fraction of the host
+    float density;      // local dry density, kg/m^3, zero inside vesicles
+    float strength;     // multiplier on material cohesive work density
+    float roughness;    // offset from lithology-specific surface roughness
+};
+
+inline uint rockMineral(TL_ROCK r, float phase) {
+    return phase < r.mineralMix.x ? 0u :
+           phase < r.mineralMix.x + r.mineralMix.y ? 1u :
+           phase < r.mineralMix.x + r.mineralMix.y + r.mineralMix.z ? 2u : 3u;
+}
+
+// Phase thresholds are stable throughout a crystal. Inclusions have their
+// own core and weaker interfaces. Pores, binder and cement modify the same
+// properties used for fracture, acoustic response and exposed rock shading.
+inline RockAggregate rockConstituents(TL_ROCK r, RockBed bed, RockCell cluster, RockCell grain) {
+    RockAggregate a;
+    float sorting = clamp(r.clast.y, 0.15f, 1.5f);
+    float radius = length(cluster.offset);
+    float zone = 0.018f + 0.022f * r.clast.z;
+    float g = 1.0f - smoothstep(0.0f, zone, grain.gap);
+    float edge = 1.0f - smoothstep(0.0f, zone * 1.6f, cluster.gap);
+    a.boundary = max(edge, g);
+    float cement = r.clast.w;
+    a.matrix = (1.0f - smoothstep(0.0f, r.clast.z * 0.32f + 0.003f, cluster.gap));
+    uint recipe = hashU(cluster.id ^ 0xc935a7c3u);
+    float size = 0.25f + 0.15f * sorting * rockUnit(recipe);
+    float inclusion = float(recipe >> 24) < 32.0f ? 1.0f : 0.0f;
+    a.inclusion = inclusion * (1.0f - smoothstep(size - 0.04f, size, radius));
+    float rim = inclusion * (1.0f - smoothstep(0.0f, 0.045f, abs(radius - size)));
+    float shift = int(r.ident.y) == MAT_GNEISS ? (0.5f-bed.tint)*0.38f : 0.0f;
+    a.host = rockMineral(r,rockUnit(hashU(cluster.id ^ 0x71fee331u)) + shift);
+    a.mineral = a.host;
+    // Fine grains inherit part of their host's composition.
+    if ((grain.id >> 24) < 148u) a.mineral = rockMineral(r,rockUnit(hashU(grain.id ^ 0xe36cd5afu)) + shift);
+    if (a.inclusion > 0.5f) {
+        a.mineral = (recipe & 1u) == 0u ? 0u : 3u;
+        a.host = a.mineral;
+    }
+    a.poreRadius = rockPoreRadius(r, cluster.id);
+    float wall = a.poreRadius > 0.0f ? 1.0f - smoothstep(0.0f, 0.11f, radius - a.poreRadius) : 0.0f;
+    a.porosity = clamp(r.mass.w * (0.88f + 0.38f * a.boundary + 0.36f * a.matrix + 0.72f * wall), 0.0f, 0.65f);
+    float mineralDensity = a.mineral == 0u ? 2650.0f : a.mineral == 1u ? 2590.0f :
+                           a.mineral == 2u ? 2830.0f : 3120.0f;
+    float host = int(r.ident.y) == MAT_BASALT ? 2890.0f : 2650.0f;
+    a.density = (mineralDensity + (host - mineralDensity) * a.matrix) * (1.0f - a.porosity);
+    float bonds = a.mineral == 0u ? 1.29f : a.mineral == 1u ? 1.05f :
+                  a.mineral == 2u ? 0.65f : 1.14f;
+    float flaw = max(max(edge, g * 0.7f), max(rim, wall));
+    a.strength = bonds * (1.0f - (0.62f - 0.44f * cement) * flaw)
+               * (1.0f - 0.62f * bed.seam) * (1.0f - 0.63f * a.porosity)
+               * (1.0f - 0.36f * a.matrix + 0.32f * cement);
+    a.roughness = 0.12f * a.boundary + 0.10f * a.matrix + 0.12f * wall
+                - 0.16f * a.inclusion - (a.mineral == 2u ? 0.15f : 0.03f);
+    if (radius < a.poreRadius) { a.density = 0.0f; a.strength = 0.0f; }
+    return a;
+}
+
+#undef TL_ROCK
+#ifdef __cplusplus
+} // namespace tl::rock
+#endif

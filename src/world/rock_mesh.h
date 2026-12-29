@@ -1,10 +1,12 @@
 #pragma once
-#include "world/shore_state.h"
+#include "world/rock_aggregate.h"
+#include <array>
+#include <bit>
 
 namespace tl {
 
 // Immutable after mesh upload. Preorder BVH with escape indices lets a ray skip
-// rejected subtrees without a stack. Only positions and material/target IDs survive.
+// rejected subtrees without a stack. Triangles keep positions and material/target IDs.
 class RockMesh {
 public:
     struct Hit {
@@ -20,6 +22,9 @@ public:
         triangles.clear();
         nodes.clear();
         media = materials;
+        aggregate = rocks;
+        bounds.assign(std::min<size_t>(64,rocks.size()),Bounds{});
+        columns.fill(0);
         triangles.reserve(indices.size() / 3);
         // generateRockMeshData layout: position, normal, localQ, AO, rock ID, flags.
         auto point = [&](uint32_t i) {
@@ -35,11 +40,31 @@ public:
             if (material < 0 || size_t(material) >= media.size()) continue;
             const int target = vertices[12*a+11] < 0 ? -1 : int(rock);
             triangles.push_back({point(a), point(b), point(c), material, target});
+            if (target>=0 && rock<bounds.size()) {
+                const auto& t=triangles.back();
+                auto& box=bounds[rock];
+                box.lo=vmin(box.lo,vmin(t.a,vmin(t.b,t.c)));
+                box.hi=vmax(box.hi,vmax(t.a,vmax(t.b,t.c)));
+            }
         }
+        // At most 64 boulders. A bit mask per shore column avoids a
+        // full scan of the rock records on the common empty-space path.
+        for (size_t i=0; i<bounds.size(); ++i) {
+            if (rocks[i].mass.x<=0 || rocks[i].clast.x<=0 || bounds[i].lo.x>bounds[i].hi.x) continue;
+            for (int x=column(bounds[i].lo.x); x<=column(bounds[i].hi.x); ++x)
+                columns[x]|=uint64_t(1)<<i;
+        }
+        nodes.reserve(triangles.size()/2);
         if (!triangles.empty()) buildNode(0, uint32_t(triangles.size()));
     }
 
     bool intersect(V3 origin, V3 dir, float limit, Hit& hit) const {
+        return trace(origin,dir,limit,hit,-1);
+    }
+
+private:
+    // With a target ID, search only for an exit from that one closed rock.
+    bool trace(V3 origin, V3 dir, float limit, Hit& hit, int target) const {
         // Parallel axes use a finite reciprocal to keep on-face 0 * inv finite.
         auto inv = [](float d) { return std::fabs(d) < 1e-20f ? std::copysign(1e20f,d) : 1.0f/d; };
         V3 reciprocal{inv(dir.x), inv(dir.y), inv(dir.z)};
@@ -55,9 +80,10 @@ public:
             ++i;
             for (uint32_t j = n.first; j < n.end; ++j) {
                 const Triangle& t = triangles[j];
+                if (target>=0 && t.rock!=target) continue;
                 V3 e = t.b-t.a, f = t.c-t.a, p = cross(dir,f);
                 float det = dot(e,p);
-                if (std::fabs(det) < 1e-10f) continue;
+                if (std::fabs(det)<1e-10f || (target>=0 && det>0)) continue;
                 V3 s = origin-t.a;
                 float u = dot(s,p)/det;
                 if (u < 0 || u > 1) continue;
@@ -65,21 +91,37 @@ public:
                 float v = dot(dir,q)/det;
                 if (v < 0 || u+v > 1) continue;
                 float d = dot(f,q)/det;
-                if (d <= 0.001f || d >= limit) continue;
+                if (d <= (target>=0 ? 0.f : 0.001f) || d >= limit) continue;
                 limit = d;
                 const MaterialRec& m = media[t.material];
                 hit = {d, normalize(det > 0 ? cross(e,f) : cross(f,e)), t.material, m.p[0].w, m.p[5].w, t.rock};
                 found = true;
             }
         }
+        // Only the nearest ray hit needs the local pore structure. Simple
+        // test or imported meshes can supply a uniform material instead.
+        if (found && hit.rock>=0) {
+            const auto& r=aggregate[size_t(hit.rock)];
+            auto a=r.radiiRot;
+            if (r.clast.x>0 && a.x>0 && a.y>0 && a.z>0) {
+                if (target>=0) return !rock::emptyAt(r,rock::localPoint(r,origin));
+                auto local=rock::sample(r,rock::localPoint(r,origin+dir*hit.t));
+                hit.porosity=local.porosity;
+                // More connected pore area offers less resistance to flow.
+                float ratio=r.mass.w/std::max(0.001f,hit.porosity);
+                hit.resistivity*=clampf(ratio*ratio,0.25f,2.f);
+            }
+        }
         return found;
     }
 
+public:
     // Closest point on the actual triangle surface, including open edges and
     // cavities. The same immutable BVH serves collision and acoustic rays.
     bool overlap(V3 center, float radius, Hit& hit) const {
+        if (!(radius>0) || nodes.empty() || !std::isfinite(dot(center,center))) return false;
         float best = radius*radius;
-        bool found = false;
+        bool found = false, backFace = false;
         for (uint32_t i=0; i<nodes.size();) {
             const Node& node = nodes[i];
             V3 d = center-vmin(node.hi,vmax(center,node.lo));
@@ -106,8 +148,39 @@ public:
                 if (distance2>=best) continue;
                 best = distance2;
                 hit = {radius-std::sqrt(best),normalize(best>1e-16f ? d : n),t.material,0,0,t.rock};
+                backFace = t.rock>=0 && best>1e-16f && dot(d,n)<0;
                 found = true;
             }
+        }
+        if (found && !backFace) return true;
+
+        // A sphere wholly inside a boulder touches no triangle. Its radial
+        // escape ray intersects the outer mesh exactly once if the centre
+        // lies inside. The targeted trace rejects actual air pockets and
+        // ignores adjacent rocks, loose gravel and open uniform meshes.
+        uint64_t candidates=columns[column(center.x)];
+        while (candidates) {
+            int i=std::countr_zero(candidates);
+            candidates&=candidates-1;
+            if (found && hit.rock!=i) continue;
+            const auto& box=bounds[i];
+            if (center.x<box.lo.x || center.y<box.lo.y || center.z<box.lo.z ||
+                center.x>box.hi.x || center.y>box.hi.y || center.z>box.hi.z) continue;
+            const auto& r=aggregate[i];
+            V3 dir=normalize(center-V3{r.centerRad.x,r.centerRad.y,r.centerRad.z});
+            float reach=1.4f*std::max({r.radiiRot.x,r.radiiRot.y,r.radiiRot.z});
+            Hit exit;
+            if (!trace(center,dir,reach,exit,int(i))) continue;
+            if (found) {
+                // Use the nearest surface when already touching the shell.
+                hit.normal=-hit.normal;
+                hit.t=radius+std::sqrt(best);
+            } else {
+                hit=exit;
+                hit.normal=dir;
+                hit.t+=radius;
+            }
+            return true;
         }
         return found;
     }
@@ -120,6 +193,13 @@ private:
     std::vector<Triangle> triangles;
     std::vector<Node> nodes;
     std::vector<MaterialRec> media;
+    std::vector<RockRec> aggregate;
+    struct Bounds { V3 lo{1e30f,1e30f,1e30f}, hi{-1e30f,-1e30f,-1e30f}; };
+    std::vector<Bounds> bounds;
+    std::array<uint64_t,64> columns{};
+    static int column(float x) {
+        return int(clampf((x-SHORE_X0)*(64.f/(SHORE_NX*SHORE_CELL)),0.f,63.f));
+    }
 
     void buildNode(uint32_t first, uint32_t end) {
         V3 lo = triangles[first].a, hi = lo;
@@ -136,11 +216,19 @@ private:
             V3 span = hi-lo;
             V3 axis = span.x > span.z ? V3{1,0,0} : V3{0,0,1};
             if (span.y > std::max(span.x,span.z)) axis = {0,1,0};
-            uint32_t mid = first + (end-first)/2;
-            std::nth_element(triangles.begin()+first, triangles.begin()+mid, triangles.begin()+end,
-                [axis](const Triangle& a, const Triangle& b) {
-                    return dot(a.a+a.b+a.c,axis) < dot(b.a+b.b+b.c,axis);
-                });
+            // A spatial midpoint splits regular faces in one scan. Fall
+            // back to the median for skewed or coincident centroids to
+            // bound recursion depth even on mixed gravel and cliff scales.
+            auto key=[axis](const Triangle& t) { return dot(t.a+t.b+t.c,axis); };
+            float pivot=1.5f*dot(lo+hi,axis);
+            auto pos=std::partition(triangles.begin()+first,triangles.begin()+end,
+                [&](const Triangle& t) { return key(t)<pivot; });
+            uint32_t mid=uint32_t(pos-triangles.begin());
+            if (std::min(mid-first,end-mid)<(end-first)/8) {
+                mid=first+(end-first)/2;
+                std::nth_element(triangles.begin()+first,triangles.begin()+mid,triangles.begin()+end,
+                    [&](const Triangle& a,const Triangle& b) { return key(a)<key(b); });
+            }
             buildNode(first, mid);
             buildNode(mid, end);
         }

@@ -91,20 +91,23 @@ struct RockClast {
     V3 center;
     float radius, massKg;
     uint32_t parent;
+    V3 sourceQ{}; // position in the parent aggregate before separation
 };
 struct FractureResult {
     float massKg=0, ventedAirKg=0;
 };
-FractureResult fractureRock(class World& w, uint32_t rock, V3 point, float joules);
+FractureResult fractureRock(struct World& w, uint32_t rock, V3 point, float joules);
 
 void buildMaterialTable(std::vector<MaterialRec>& mats);
-void buildRockSpecs(class World& w);
+void buildRockSpecs(struct World& w);
 void buildMaterialTexture(const World& w, std::vector<uint8_t>& rgbaOut,const RockRec* patch=nullptr);
 
 // Deterministic boulder solid representation shared by mesh, swash obstacle, mass and shading.
 float rockSurfaceRadius(const RockRec& r, V3 dir);
 bool  rockSolidLocal(const RockRec& r, V3 q);
 float rockTopAtWorld(const RockRec& r, float wx, float wz);
-void  generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uint32_t>& idx);
+void  generateRockMeshData(const World& w, std::vector<float>& v, std::vector<uint32_t>& idx, bool includeClasts=true);
+void  generateRockClastMeshData(const World& w, const RockClast& clast,
+                                std::vector<float>& v, std::vector<uint32_t>& idx);
 
 } // namespace tl
