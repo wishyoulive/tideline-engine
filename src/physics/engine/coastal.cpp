@@ -382,8 +382,10 @@ CoastalSim::Cell CoastalSim::mirrorGhost(int i, int j, int di, int dj) const {
     return c;
 }
 
-CoastalSim::Cell CoastalSim::seaGhost(int i, double waveTime) const {
-    const size_t k = static_cast<size_t>(i);
+CoastalSim::Cell CoastalSim::boundaryGhost(int i, int j, int inwardX, int inwardZ, double waveTime) const {
+    if (!waves.enabled || (!params.oceanEdges && inwardZ != 1))
+        return mirrorGhost(i,j,inwardX,inwardZ);
+    const size_t k = static_cast<size_t>(j) * nx + i;
     Cell c;
     c.h = std::max(0.0, grid->h[k]);
     c.qx = grid->qx[k]; c.qy = grid->qy[k];
@@ -394,34 +396,68 @@ CoastalSim::Cell CoastalSim::seaGhost(int i, double waveTime) const {
     const double cInt = std::sqrt(std::max(gravity * hInt, 0.0));
     const double zb = c.z;
     const double depthW = seaLevel + waves.inflowMean - zb;
+    if (params.oceanEdges && (depthW <= params.minDepth || gravity <= 0))
+        return mirrorGhost(i,j,inwardX,inwardZ);
     const double depthEff = std::max(depthW, 0.02);
     const double fade = sstep(0.0, 0.55, std::max(depthW, 0.0)) * sstep(-0.02, 0.22, depthW);
     const double chopA = 0.55 * clampd(waves.chop, 0.0, 2.0);
-    const double x = x0 + (static_cast<double>(i) + 0.5) * cell;
+    // Match the spectral field's phase origin (0, z0) at the actual face.
+    const double x = x0 + (i + 0.5 - 0.5*inwardX) * cell;
+    const double z = (j + 0.5 - 0.5*inwardZ) * cell;
     double etaW = 0.0, sumA = 0.0;
     double domX = 0.0, domZ = 1.0;
-    if (waves.enabled) {
-        for (int ci = 0; ci < waves.count && ci < 10; ++ci) {
-            const auto& A = waves.comp[ci];
-            const double amp = A.amp;
-            if (amp <= 1e-4 || A.flags >= 3.5) continue;
-            double ks = 1.0;
-            const double kl = waveDispersionShoal(A.k0, depthEff, ks);
-            const double aEff = amp * ks * fade;
-            sumA += aEff;
-            const double ph = A.omega * waveTime - kl * (A.kx * x + A.kz * (z0 - z0)) + A.phase;
-            etaW += aEff * std::sin(ph) * (1.0 + chopA * std::cos(ph));
-            domX += A.kx * amp; domZ += A.kz * amp;
+    double incidentX = 0, incidentZ = 0;
+    for (int ci = 0; ci < waves.count && ci < 10; ++ci) {
+        const auto& A = waves.comp[ci];
+        if (A.amp <= 1e-4 || A.flags >= 3.5) continue;
+        if (params.oceanEdges && A.kx*inwardX + A.kz*inwardZ <= 0) continue;
+        double ks = 1.0;
+        const double kl = waveDispersionShoal(A.k0, depthEff, ks);
+        const double aEff = A.amp * ks * fade;
+        sumA += aEff;
+        const double ph = A.omega * waveTime - kl * (A.kx * x + A.kz * z) + A.phase;
+        const double harmonic = aEff * std::sin(ph);
+        etaW += harmonic * (1.0 + chopA * std::cos(ph));
+        if (params.oceanEdges) {
+            const double speed = harmonic * A.omega / (std::max(kl,1e-5) * std::max(depthW,0.2));
+            incidentX += speed * A.kx;
+            incidentZ += speed * A.kz;
+        } else {
+            domX += A.kx * A.amp;
+            domZ += A.kz * A.amp;
         }
     }
     const double lim = 0.78 * std::max(depthW, 0.05);
     const double cap = (sumA > lim) ? lim / std::max(sumA, 1e-4) : 1.0;
     etaW *= cap;
-    double dl = std::hypot(domX, domZ);
-    if (dl > 1e-4) { domX /= dl; domZ /= dl; } else { domX = 0.0; domZ = 1.0; }
     const double eta = seaLevel + waves.inflowMean + etaW;
     const double hg = std::max(0.0, eta - zb);
     const double cg = std::sqrt(std::max(gravity * hg, 0.0));
+    if (params.oceanEdges) {
+        // Leave the outgoing Riemann invariant unforced. Use the exterior
+        // state for incoming information and upwind the tangential velocity.
+        const double un = inwardX*uInt + inwardZ*vInt;
+        const double incoming = cap*(inwardX*incidentX + inwardZ*incidentZ);
+        double h = hInt, speed = un;
+        if (un >= cInt) { h = hg; speed = incoming; }
+        else if (un > -cInt) {
+            const double dc = 0.25 * (incoming-un + 2*(cg-cInt));
+            speed += 2*dc;
+            // Difference of squares avoids rounding a lake at rest.
+            h = dc < -cInt ? 0 : std::max(0.,hInt + dc*(2*cInt+dc)/gravity);
+        }
+        const double tangent = speed > 0 ? cap*(inwardX*incidentZ - inwardZ*incidentX)
+                                         : inwardX*vInt - inwardZ*uInt;
+        c.u = h > params.minDepth ? speed*inwardX - tangent*inwardZ : 0;
+        c.v = h > params.minDepth ? speed*inwardZ + tangent*inwardX : 0;
+        c.h = h;
+        c.qx = h*c.u;
+        c.qy = h*c.v;
+        c.eta = zb+h;
+        return c;
+    }
+    double dl = std::hypot(domX, domZ);
+    if (dl > 1e-4) { domX /= dl; domZ /= dl; } else { domX = 0.0; domZ = 1.0; }
     const double unInt = uInt * domX + vInt * domZ;
     const double utInt = uInt * domZ - vInt * domX;
     const double unB = unInt + 2.0 * (cg - cInt);
@@ -434,22 +470,21 @@ CoastalSim::Cell CoastalSim::seaGhost(int i, double waveTime) const {
     return c;
 }
 
-CoastalSim::Slope CoastalSim::slopeAt(int i, int j) const {
+CoastalSim::Slope CoastalSim::slopeAt(int i, int j, int stride) const {
     Slope s;
     if (i <= 0 || i >= nx - 1 || j <= 0 || j >= ny - 1) return s;
     const double hmin = params.minDepth;
     const size_t k = static_cast<size_t>(j) * nx + i;
     if (!(grid->h[k] > hmin)) return s;
-    const size_t kL = k - 1, kR = k + 1, kD = k - nx, kU = k + nx;
-    if (!(grid->h[kL] > hmin && grid->h[kR] > hmin && grid->h[kD] > hmin && grid->h[kU] > hmin)) return s;
-    const double hC = grid->h[k], hL = grid->h[kL], hR = grid->h[kR], hD = grid->h[kD], hU = grid->h[kU];
-    const double eC = grid->bed[k] + hC, eL = grid->bed[kL] + hL, eR = grid->bed[kR] + hR, eD = grid->bed[kD] + hD, eU = grid->bed[kU] + hU;
-    const double uC = grid->qx[k] / hC, uL = grid->qx[kL] / hL, uR = grid->qx[kR] / hR, uD = grid->qx[kD] / hD, uU = grid->qx[kU] / hU;
-    const double vC = grid->qy[k] / hC, vL = grid->qy[kL] / hL, vR = grid->qy[kR] / hR, vD = grid->qy[kD] / hD, vU = grid->qy[kU] / hU;
+    if (!(grid->h[k-1] > hmin && grid->h[k+1] > hmin && grid->h[k-nx] > hmin && grid->h[k+nx] > hmin)) return s;
+    const size_t kL = k - stride, kR = k + stride;
+    const double hC = grid->h[k], hL = grid->h[kL], hR = grid->h[kR];
+    const double eC = grid->bed[k] + hC, eL = grid->bed[kL] + hL, eR = grid->bed[kR] + hR;
+    const double uC = grid->qx[k] / hC, uL = grid->qx[kL] / hL, uR = grid->qx[kR] / hR;
+    const double vC = grid->qy[k] / hC, vL = grid->qy[kL] / hL, vR = grid->qy[kR] / hR;
     s.de = mcLimiter(eR - eC, eC - eL);
     s.du = mcLimiter(uR - uC, uC - uL);
     s.dv = mcLimiter(vR - vC, vC - vL);
-    (void)eD; (void)eU; (void)uD; (void)uU; (void)vD; (void)vU;
     return s;
 }
 
@@ -486,17 +521,18 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
     const auto& mat = material;
 
     // 0) slopes (MC limiter, first-order at dry/thin/boundary cells)
-    pool_->parallelFor(NY, [&](int j0, int j1) {
-        for (int j = j0; j < j1; ++j) {
-            for (int i = 0; i < NX; ++i) {
+    auto reconstruct = [&](int stride) {
+        pool_->parallelFor(NY, [&](int j0, int j1) {
+            for (int j = j0; j < j1; ++j) for (int i = 0; i < NX; ++i) {
                 const size_t k = static_cast<size_t>(j) * NX + i;
-                Slope s = slopeAt(i, j);
+                Slope s = slopeAt(i, j, stride);
                 slopeEta[k] = s.de; slopeU[k] = s.du; slopeV[k] = s.dv;
             }
-        }
-    });
+        });
+    };
+    reconstruct(1);
 
-    // 1) x-faces (face f between cells f-1 and f; f=0 and f=NX are reflective walls)
+    // 1) x-faces (face f between cells f-1 and f)
     pool_->parallelFor(NY, [&](int j0, int j1) {
         for (int j = j0; j < j1; ++j) {
             for (int f = 0; f <= NX; ++f) {
@@ -511,9 +547,9 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 }
                 Cell L, R; Slope sL{}, sR{};
                 if (f == 0) {
-                    L = mirrorGhost(0, j, -1, 0); R = cellAt(0, j, time);
+                    L = boundaryGhost(0, j, 1, 0, time); R = cellAt(0, j, time);
                 } else if (f == NX) {
-                    L = cellAt(NX - 1, j, time); R = mirrorGhost(NX - 1, j, 1, 0);
+                    L = cellAt(NX - 1, j, time); R = boundaryGhost(NX - 1, j, -1, 0, time);
                 } else {
                     L = cellAt(f - 1, j, time); R = cellAt(f, j, time);
                     const size_t kl = static_cast<size_t>(j) * NX + (f - 1);
@@ -533,7 +569,9 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
         }
     });
 
-    // 2) z-faces. The landward wall opens only over a prescribed inlet.
+    // 2) z-faces. Reuse the scratch buffers for the other direction
+    // on free charts. The coastal strip retains its original reconstruction.
+    if (params.oceanEdges) reconstruct(NX);
     auto swapCell = [](Cell c, Slope s) -> std::pair<Cell, Slope> {
         std::swap(c.u, c.v); std::swap(c.qx, c.qy);
         std::swap(s.du, s.dv);
@@ -553,11 +591,10 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 }
                 Cell L, R; Slope sL{}, sR{};
                 if (f == 0) {
-                    if (waves.enabled) L = seaGhost(i, time);
-                    else L = mirrorGhost(i, 0, 0, -1);
+                    L = boundaryGhost(i, 0, 0, 1, time);
                     R = cellAt(i, 0, time);
                 } else if (f == NY) {
-                    L = cellAt(i, NY - 1, time); R = mirrorGhost(i, NY - 1, 0, 1);
+                    L = cellAt(i, NY - 1, time); R = boundaryGhost(i, NY - 1, 0, -1, time);
                     const auto& river=params.river;
                     const double q=river.meanFlux(x0+i*cell,cell);
                     if(q>0){
@@ -612,13 +649,14 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
 
                 // suspended sediment: upwind concentration from old state
                 auto conc = [&](int ii, int jj) {
+                    if (params.oceanEdges && (ii < 0 || ii >= NX || jj < 0 || jj >= NY)) return 0.0;
                     ii = std::clamp(ii, 0, NX - 1); jj = std::clamp(jj, 0, NY - 1);
                     const size_t kk = static_cast<size_t>(jj) * NX + ii;
                     return h[kk] > params.minDepth ? sed[kk] / std::max(h[kk], 1e-6) : 0.0;
                 };
                 const double fhR = fhx[fxR], fhL = fhx[fxL];
                 const double fzRt = fhz[fzR], fzLt = fhz[fzL];
-                const double cR = fhR >= 0.0 ? conc(i, j) : (i + 1 < NX ? conc(i + 1, j) : conc(i, j));
+                const double cR = fhR >= 0.0 ? conc(i, j) : conc(i + 1, j);
                 const double cL = fhL >= 0.0 ? conc(i - 1, j) : conc(i, j);
                 const double cU = fzRt >= 0.0 ? conc(i, j) : (j + 1 < NY ? conc(i, j + 1) : 0.0);
                 const double cD = fzLt >= 0.0 ? conc(i, j - 1) : conc(i, j);

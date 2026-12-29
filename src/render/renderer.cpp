@@ -969,6 +969,12 @@ void Renderer::generateMeshes(bool rocksOnly){
     if(!rocksOnly){
         std::vector<float> xs = buildAxis(-300.0f, 300.0f, -136.0f, 136.0f, 0.50f, 1.16f, 8.0f);
         std::vector<float> zs = buildAxis(-140.0f, 300.0f, -28.0f, 48.0f, 0.55f, 1.17f, 8.0f);
+        if(world->surfaceMode()){
+            // A chart may face inland in any direction. Cover all of its
+            // heightfield and retain sub-metre spacing around the player.
+            xs=buildAxis(-511.5f,511.5f,-83.0f,83.0f,0.72f,1.15f,9.f);
+            zs=xs;
+        }
         int NX = (int)xs.size(), NZ = (int)zs.size();
         std::vector<float> v; v.reserve((size_t)NX*NZ*2);
         for(int j=0;j<NZ;j++) for(int i=0;i<NX;i++){ v.push_back(xs[i]); v.push_back(zs[j]); }
@@ -983,6 +989,8 @@ void Renderer::generateMeshes(bool rocksOnly){
     if(!rocksOnly){
         std::vector<float> xs = buildAxis(-20000.0f, 20000.0f, -140.0f, 140.0f, 1.00f, 1.07f, 1500.0f);
         std::vector<float> zs = buildAxis(-20000.0f, 300.0f, -72.0f, 20.0f, 0.70f, 1.075f, 1500.0f);
+        if(world->surfaceMode())
+            zs=buildAxis(-20000.f,20000.f,-78.f,92.f,0.85f,1.075f,1500.f);
         int NX=(int)xs.size(), NZ=(int)zs.size();
         std::vector<float> v; v.reserve(NX*NZ*2);
         for(int j=0;j<NZ;j++) for(int i=0;i<NX;i++){ v.push_back(xs[i]); v.push_back(zs[j]); }
@@ -1028,7 +1036,9 @@ void Renderer::generateMeshes(bool rocksOnly){
             first += count;
         }
         rockIndexCount=(uint32_t)idx.size();
-        uploadMesh(rockVB, rockIB, v, idx);
+        // Rock-free charts have no vertex input, including on the first
+        // load in open ocean. Never allocate, copy or bind a zero-byte mesh.
+        if(!idx.empty()) uploadMesh(rockVB, rockIB, v, idx);
         fprintf(stderr, "[tideline] meshes: terrain %u tris, ocean %u tris, rocks %u tris\n",
                 terrainIndexCount/3, oceanIndexCount/3, rockIndexCount/3);
     }
@@ -1140,6 +1150,7 @@ void Renderer::prepareDetail(const CameraState& cam) {
 }
 
 void Renderer::stepFoliage(double time, float dt){
+    waterClock=float(time);
     reactions.clear();
     foliage.motion.strongest = {};
     if(!gpu || !world) return;
@@ -1894,7 +1905,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     set4(d, U_P2, (float)P.get("ocean.swell", 1.0), (float)P.get("ocean.choppiness", 0.6), (float)P.get("ocean.foam", 0.85), (float)P.get("ocean.roughness", 0.09));
     set4(d, U_P3, (float)P.get("sand.wetness", 1.0), (float)P.get("sand.ripples", 1.0), (float)P.get("sky.haze", 1.0), (float)P.get("sky.clouds", 0.16));
     set4(d, U_P4, (float)P.get("post.exposure", 1.0), (float)P.get("post.bloom", 0.65), (float)P.get("post.grain", 0.0), (float)P.get("post.vignette", 1.0));
-    set4(d, U_P5, (float)passMode, (float)time, (float)P.get("shore.capillary", 0.20), (float)P.get("shadow.strength", 1.0));
+    set4(d, U_P5, (float)passMode, openOcean ? 1.f : 0.f, (float)P.get("shore.capillary", 0.20), (float)P.get("shadow.strength", 1.0));
     float camUnderFlag = 0.0f;
     float tideNow = (float)P.get("ocean.tide", 0.0);
     float camBed = world ? world->heightAt(cam.pos.x, cam.pos.z) : -5.0f;
@@ -2577,9 +2588,11 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                 drawVisible(terrainBatches,2+k);
             }
             vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeDepth);
-            vkCmdBindVertexBuffers(cmd,0,1,&rockVB.handle,&off);
-            vkCmdBindIndexBuffer(cmd,rockIB.handle,0,VK_INDEX_TYPE_UINT32);
-            drawVisible(rockBatches,2+k);
+            if(rockIndexCount){
+                vkCmdBindVertexBuffers(cmd,0,1,&rockVB.handle,&off);
+                vkCmdBindIndexBuffer(cmd,rockIB.handle,0,VK_INDEX_TYPE_UINT32);
+                drawVisible(rockBatches,2+k);
+            }
             drawClasts(cmd);
             drawActors(cmd,true);
             if(shadowCasters&1) drawFoliagePass(cmd,2+k,pipeFoliageDepth,dsetShadow[k]);
@@ -2589,6 +2602,8 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         shadowDirty=false;
     }
     bool skyOnly = (int)Params::I().get("debug.view", 0.0) == 7;
+    const bool inland = world->surfaceMode() && swashInitMode==SwashInitMode::Beach &&
+                        minimumTerrain>seaLevel+10.f && params.get("debug.view",0)==0;
     const bool fixedTerrain = params.get("render.terrainVariants",1)>0.5 &&
                               params.get("debug.view",0)==0 && params.get("debug.surface",0)==0;
     // ---- reflection pass (planar mirror): sky + terrain + rocks with mirrored clip matrix
@@ -2601,7 +2616,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         VkViewport vp{0,0,(float)RW,(float)RH,0,1}; vkCmdSetViewport(cmd,0,1,&vp);
         VkRect2D sc{{0,0},{(uint32_t)RW,(uint32_t)RH}}; vkCmdSetScissor(cmd,0,1,&sc);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetReflect, 0, nullptr);
-        if(!skyOnly && Params::I().get("refl.enabled", 1.0) > 0.0){
+        if(!skyOnly && !inland && Params::I().get("refl.enabled", 1.0) > 0.0){
             VkDeviceSize off=0;
             // terrain (sheet/water overlay is guarded off for passMode>0.5 in terrain.slang)
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fixedTerrain ? pipeTerrainMirror : pipeTerrain);
@@ -2610,9 +2625,11 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             drawVisible(terrainBatches,1);
             // rocks
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeRock);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
-            vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
-            drawVisible(rockBatches,1);
+            if(rockIndexCount){
+                vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
+                vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
+                drawVisible(rockBatches,1);
+            }
             drawClasts(cmd);
             drawActors(cmd,false);
             if(params.get("foliage.enabled",1)>0.5) drawFoliagePass(cmd,1,pipeFoliage,dsetReflect);
@@ -2640,6 +2657,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         if(!skyOnly){
             VkDeviceSize off=0;
             const auto drawWater=[&](bool cover){
+                if(inland) return;
                 vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,cover?pipeOceanCover:pipeOcean);
                 vkCmdBindVertexBuffers(cmd,0,1,&oceanVB.handle,&off);
                 vkCmdBindIndexBuffer(cmd,oceanIB.handle,0,VK_INDEX_TYPE_UINT32);
@@ -2657,9 +2675,11 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             drawVisible(terrainBatches);
             // rocks
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeRock);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
-            vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
-            drawVisible(rockBatches);
+            if(rockIndexCount){
+                vkCmdBindVertexBuffers(cmd, 0, 1, &rockVB.handle, &off);
+                vkCmdBindIndexBuffer(cmd, rockIB.handle, 0, VK_INDEX_TYPE_UINT32);
+                drawVisible(rockBatches);
+            }
             drawClasts(cmd);
             drawActors(cmd,false);
             // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
@@ -2931,6 +2951,7 @@ void Renderer::startCpuFallback(const char* reason){
     uploadCoastSnapshotImmediate();
     simInitVolume = coast->initialVolume;
     simMinBed = coast->initialMinBed;
+    openOcean=world->surfaceMode() && swashInitMode==SwashInitMode::Beach && coast->initialMaxBed<-40;
     simFrame = 0;
     swashInited = true;
     swashSubstepWarned = 0;
@@ -2939,6 +2960,7 @@ void Renderer::startCpuFallback(const char* reason){
 
 void Renderer::initSwash(const std::string& mode, float seaLevel){
     waveStep = {};
+    openOcean = false;
     shoreMirrored=false;
     probes.clear(); pendingProbes.clear();
     swTileWater.clear(); swTileShoreValid = false; swTilePending = -1;
@@ -3057,6 +3079,7 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
     swashCur = 0;
     simInitVolume = r.volumeM3;
     simMinBed = r.minBed;
+    openOcean=world->surfaceMode() && m==SwashInitMode::Beach && r.maxBed<-40;
     simFrame = 0;
     swashInited = true;
     swashSubstepWarned = 0;
@@ -3071,6 +3094,14 @@ int Renderer::swashSubstepsFor(float dt){
     if(P.get("swash.enabled", 1.0) < 0.5) return 0;
     if(!swashInited) initSwash("beach", (float)P.get("ocean.tide", 0.0));
     if(!(dt > 0.0f)) return 0;
+    if(openOcean || !(P.get("core.gravity",9.81)>0)){
+        // Shallow water is invalid at oceanic depths. Its gravity-wave
+        // speed would also exceed the available substep budget. The
+        // dispersive spectrum and catchment continue at their own clocks.
+        reactions.clear();
+        waveStep={};
+        return 0;
+    }
     if(coastBackend == 0) return 1;
     SwashParams sp = readSwashParams();
     int requested = std::max(1, (int)std::lround(sp.substeps));
@@ -3245,7 +3276,12 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
     int cur = swashCur;
     for(int s=0; s<nsub; ++s){
         SwashUB ub;
-        fillSwashUB(ub, sp, s, simFrame, (float)(time + (s + 1) * (double)dtSub), dtSub);
+        // On planetary charts time is the end of the frame, matching the
+        // CPU ocean boundary and the spectral waves just outside the patch.
+        const bool oceanEdges=world->surfaceMode() && swashInitMode==SwashInitMode::Beach;
+        const float subTime=float(time+(s+1-(oceanEdges?nsub:0))*double(dtSub));
+        fillSwashUB(ub, sp, s, simFrame, subTime, dtSub);
+        ub.u[6][2] = oceanEdges ? 1.0f : 0.0f;
         ub.u[9][3] = footprintStamps>0 ? 1.0f : 0.0f;
         bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
         ub.u[10][0] = playerFeet.x; ub.u[10][1] = playerFeet.z; ub.u[10][2] = 0.36f; ub.u[10][3] = wading ? 1.0f : 0.0f;
@@ -3263,7 +3299,7 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
             sh.u[0][0]=(float)SWASH_NX; sh.u[0][1]=(float)SWASH_NZ; sh.u[0][2]=(float)s;
             sh.u[0][3]=(s==nsub-1 && waveStep.pending) ? 1.0f : 0.0f;
             sh.u[1][0]=SWASH_X0; sh.u[1][1]=SWASH_Z0; sh.u[1][2]=SWASH_CELL; sh.u[1][3]=dtSub;
-            sh.u[2][0]=(float)(time + (s + 1) * (double)dtSub); sh.u[2][1]=sp.seaLevel; sh.u[2][2]=sp.gravity; sh.u[2][3]=sp.friction;
+            sh.u[2][0]=subTime; sh.u[2][1]=sp.seaLevel; sh.u[2][2]=sp.gravity; sh.u[2][3]=sp.friction;
             sh.u[3][0]=sp.capillary; sh.u[3][1]=sp.exnerErode; sh.u[3][2]=sp.exnerDeposit; sh.u[3][3]=sp.rhoBulk;
             sh.u[4][0]=sp.mobileDepth; sh.u[4][1]=sp.armourRate; sh.u[4][2]=sp.compactRate; sh.u[4][3]=sp.maxDz;
             sh.u[5][0]=sp.windSpeed; sh.u[5][1]=sp.windAngle; sh.u[5][2]=sp.windDrag; sh.u[5][3]=ub.u[9][3];
@@ -3345,6 +3381,7 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
 }
 
 void Renderer::stepSwash(double time, float dt){
+    waterClock=float(time);
     advanceAtmosphere(dt);
     if(!gpu || !world) return;
     refreshWaveField();

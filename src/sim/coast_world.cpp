@@ -146,6 +146,7 @@ bool CoastWorldSim::init(const World& world, const std::string& mode, float seaL
         return false;
     }
     readParams();
+    sim.params.oceanEdges = world.surfaceMode() && m==SwashInitMode::Beach;
     sim.setInitialState(initMode, seaLevel, capillary);
     applyRiverCurrent();
     initialVolume = sim.volume();

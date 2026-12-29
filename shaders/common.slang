@@ -38,7 +38,7 @@ struct FrameUB {
     float4 p2;           // x=swell, y=choppiness, z=foamAmount, w=roughness
     float4 p3;           // x=wetness, y=rippleScale, z=skyHaze, w=cloudCover
     float4 p4;           // x=exposure, y=bloom, z=grain, w=vignette
-    float4 p5;           // x=passMode, y=time, z=shore.capillary [m], w=shadowStrength
+    float4 p5;           // x=passMode, y=open ocean, z=shore.capillary [m], w=shadowStrength
     float4 p6;           // x=near, y=far, z=?, w=?
     float4 p7;           // x=shadowBias, y=inverse atlas width, z=near texel depth, w=foam population
     float4 p8;           // x=particles.dust, y=particles.spray, z=?, w=?
@@ -289,12 +289,14 @@ float simFoamOpacity(float F) {
     return smoothstep(0.10, 0.36, F);
 }
 float swashInside(float2 xz) {
+    if (u.p5.y > 0.5) return 0.0;
     float2 s0 = step(float2(SWASH_X0, SWASH_Z0), xz);
     float2 s1 = step(xz, float2(SWASH_X1, SWASH_Z1));
     return s0.x * s0.y * s1.x * s1.y;
 }
 // 1 well inside the sim rect, fading to 0 across `band` metres at the boundary; 0 outside.
 float swashDomainWeight(float2 xz, float band) {
+    if (u.p5.y > 0.5) return 0.0;
     float2 d0 = (xz - float2(SWASH_X0, SWASH_Z0)) / max(band, 1e-3);
     float2 d1 = (float2(SWASH_X1, SWASH_Z1) - xz) / max(band, 1e-3);
     float2 d = min(d0, d1);

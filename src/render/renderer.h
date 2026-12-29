@@ -414,6 +414,10 @@ private:
     // swash sim state
     int swashCur = 0;
     bool swashInited = false;
+    // Far offshore the spectral surface owns buoyancy and displacement.
+    // Tide can vary by five metres, so leave a full shelf transition zone.
+    bool openOcean = false;
+    float waterClock = 0, minimumTerrain = 0;
     bool shoreMirrored = false;
     SwashInitMode swashInitMode = SwashInitMode::Beach;
     double simInitVolume = 0.0;

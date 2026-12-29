@@ -446,11 +446,13 @@ Buf Gpu::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VmaMemoryUsag
 }
 void Gpu::destroyBuffer(Buf& b){ if(b.handle){ vmaDestroyBuffer(allocator, b.handle, b.alloc); b = Buf(); } }
 void Gpu::writeBuffer(const Buf& b, const void* data, size_t bytes, size_t offset){
+    if(!bytes) return;
     if(!b.mapped){ fprintf(stderr,"[vk] writeBuffer: not mapped\n"); return; }
     memcpy((uint8_t*)b.mapped + offset, data, bytes);
     vmaFlushAllocation(allocator, b.alloc, offset, bytes);
 }
 void Gpu::uploadToBuffer(Buf& b, const void* data, size_t bytes, size_t offset){
+    if(!bytes) return;
     if(b.mapped){ writeBuffer(b, data, bytes, offset); return; }
     Buf staging = createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
     writeBuffer(staging, data, bytes, 0);

@@ -7,6 +7,12 @@ namespace tl {
 // geometric error as well as visibility when a height sample changes.
 // A one-texel tool edit influences only tiles within a bilinear footprint.
 void Renderer::updateTerrainErrors(int changed) {
+    if(world->surfaceMode() && !world->heights.empty()){
+        // Excavation can expose the water plane. A stale lower bound after
+        // backfilling is conservative and avoids scanning a million cells.
+        minimumTerrain=changed<0 ? *std::min_element(world->heights.begin(),world->heights.end())
+                                 : std::min(minimumTerrain,world->heights[size_t(changed)]);
+    }
     if(terrainBatches.empty()) return;
     const float cx=World::HM_MIN+(changed%World::HM+0.5f)*World::HM_SPAN/World::HM;
     const float cz=World::HM_MIN+(changed/World::HM+0.5f)*World::HM_SPAN/World::HM;

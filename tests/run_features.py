@@ -95,6 +95,7 @@ CASES = {
     "weather": ["tools/audio/weather_test.cpp", *AUDIO],
     "audio": ["tools/audio/audio_test.cpp", *AUDIO],
     "coast": ["tools/physics/coastal_test.cpp", *COAST],
+    "ocean_edges": ["tests/ocean_edges.cpp", *COAST],
     "rock_wake": ["tests/rock_wake.cpp", *COAST],
     "river_inlet": ["tests/river_inlet.cpp", *COAST],
     "cpu_coast_archive": ["tests/cpu_coast_archive.cpp", *COAST],

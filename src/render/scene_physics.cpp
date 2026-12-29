@@ -65,6 +65,12 @@ phys::Surface Renderer::surfaceAt(double x, double z) const {
             if (speed>20) s.current *= 20/speed;
         }
     };
+    if(openOcean){
+        const double h=Params::I().get("ocean.tide",0)-s.bed;
+        s.depth=std::max(0.,h+evalWaveHeightCpu(float(x),float(z),waterClock,float(h)));
+        if(s.depth>0) s.wetness=1;
+        return s;
+    }
     if (coastBackend==0 && coast && coast->sim.grid && coast->sim.grid->inDomain(x,z)) {
         const auto& sim = coast->sim;
         const auto& grid = *sim.grid;

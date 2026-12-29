@@ -119,6 +119,8 @@ struct CoastalParams {
     // World-space drag reaction, consumed once per frame. Units are metres and N s.
     using Reaction = WaterImpulse;
     std::vector<Reaction> reactions;
+    // On a planetary chart, seawater can cross any submerged perimeter face.
+    bool oceanEdges = false;
 };
 
 struct CoastalThreadPool;
@@ -189,8 +191,8 @@ private:
 
     Cell cellAt(int i, int j, double waveTime) const;
     Cell mirrorGhost(int i, int j, int di, int dj) const;
-    Cell seaGhost(int i, double waveTime) const;
-    Slope slopeAt(int i, int j) const;
+    Cell boundaryGhost(int i, int j, int inwardX, int inwardZ, double waveTime) const;
+    Slope slopeAt(int i, int j, int stride) const;
     Face hllcFace(const Cell& L, const Slope& sL, const Cell& R, const Slope& sR) const;
     void substep(double dt, double time, int substepIndex, double dtSub);
     void updateFoamAndStranding(double dt);

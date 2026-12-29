@@ -13,9 +13,9 @@
 //   - HLLC approximate Riemann solver with Davis wave-speed bounds and contact speed sM.
 //   - Semi-implicit Manning bottom friction, surface wind stress, Smagorinsky eddy viscosity
 //     (depth-averaged turbulent Reynolds stress), velocity cap.
-//   - Seaward boundary: two-component linear-shallow-water swell elevation with characteristic
-//     inflow velocity (generic elevation-forced boundary; no shoreline geometry in the kernel).
-//     Landward/lateral boundaries: free-slip reflective walls.
+//   - Planetary charts exchange water at submerged perimeter faces using the
+//     wave spectrum and outgoing Riemann invariant. Coastal strips retain
+//     their seaward elevation boundary and three free-slip walls.
 //   - Coupled closures: Darcy infiltration <-> substrate wetness, drainage/evaporation, TKE
 //     production from shear + breaking, advected foam with breaking generation / decay /
 //     stranding / re-entrainment, Shields-parameter sediment resuspension + settling.
@@ -25,7 +25,7 @@
 //   u[3]=(infiltration,evaporation,drainage,foamGen)
 //   u[4]=(foamDecay,foamStrand,foamMinDepth,foamMax)
 //   u[5]=(riverCenter,riverHalfWidth,inflowMean,riverPeakDischargePerMetre)
-//   u[6]=(riverVx,riverVz,reserved,minDepth)
+//   u[6]=(riverVx,riverVz,oceanEdges,minDepth)
 //   u[7]=(sedimentErode,sedimentDeposit,maxSpeed,pad)
 //   u[8]=(turbCs,turbDamp,shieldsCrit,settling) u[9]=(windDrag,windSpeed,windAngle,hasFootprints)
 //   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,hasBodyImpulses)
@@ -192,16 +192,13 @@ float canonicalBedElev(int ii, int jj) {
     return e;
 }
 
-// Loads a cell with boundary ghost conditions applied. Out-of-range indices are clamped for
-// the read and then transformed (mirror walls laterally/landward; elevation-forced swell ghost
-// on the seaward boundary j < 0).
+// Match CoastalSim::boundaryGhost. The cardinal stencil never needs a
+// diagonal ghost. At a corner each face gets its own inward unit normal.
 Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, float time,
               float seaLevel, float gravity, float minDepth, float inflowMean) {
     Cell c;
     int ii = clamp(i, 0, NX - 1);
     int jj = clamp(j, 0, NZ - 1);
-    float x = x0 + (float(ii) + 0.5) * cell;
-    float z = z0 + (float(jj) + 0.5) * cell;
     float4 s = stateIn.Load(int3(ii, jj, 0));
     float h = max(0.0, safeVal(s.x));
     c.h = h; c.qx = safeVal(s.y); c.qy = safeVal(s.z); c.foam = max(0.0, safeVal(s.w));
@@ -210,33 +207,30 @@ Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, floa
     float invh = (h > minDepth * 0.1) ? (1.0 / max(h, 1e-6)) : 0.0;
     c.u = c.qx * invh; c.v = c.qy * invh;
 
-    if (i < 0 || i >= NX) {
-        // lateral free-slip reflective wall: mirror normal velocity
-        c.u = -c.u;
-    }
-    if (j >= NZ) {
-        // landward free-slip reflective wall: mirror normal (z) velocity
-        c.v = -c.v;
-    }
-    if (j < 0) {
-        // Seaward boundary ghost (Flather characteristic open boundary): free-surface elevation
-        // prescribed by the SAME shared WaveUB spectral field as ocean.slang/common.slang, so
-        // simulated and analytic surfaces join continuously at z = Z0 = -72 (no swell rotation
-        // mismatch; shoaling/breaking cap evaluated identically).
+    if (i != ii || j != jj) {
+        float2 inward = sign(float2(ii-i,jj-j));
+        bool oceanEdges = ub.u[6].z > 0.5;
+        float depthW = seaLevel + inflowMean - c.z;
+        if (oceanEdges ? depthW <= minDepth : j >= 0) {
+            if (i != ii) { c.u = -c.u; c.qx = -c.qx; }
+            if (j != jj) { c.v = -c.v; c.qy = -c.qy; }
+            c.eta = c.z + h;
+            return c;
+        }
         float uInt = c.u;
         float vInt = c.v;
         float hInt = c.h;
         float cInt = sqrt(max(gravity * hInt, 0.0));
-        float xg = x0 + (float(ii) + 0.5) * cell;
-        // ghost bed equals the boundary cell bed so a calm sea is an exact lake-at-rest state
+        // Coordinates at the boundary face relative to the spectral origin (0, z0).
+        float2 face = float2(x0,0) + (float2(ii,jj) + 0.5 - 0.5*inward) * cell;
         float zb = c.z;
-        float depthW = seaLevel + inflowMean - zb;
         float depthEff = max(depthW, 0.02);
         float fade = sstep(0.0, 0.55, max(depthW, 0.0)) * sstep(-0.02, 0.22, depthW);
         float chopA = 0.55 * min(max(wv.hdr[2].w, 0.0), 2.0);
         int nComp = int(wv.hdr[0].x + 0.5);
         float etaW = 0.0;
         float sumA = 0.0;
+        float2 incident = 0;
         float2 domDir = float2(0.0, 1.0);
         for (int ci = 0; ci < 10; ci++) {
             if (ci >= nComp) break;
@@ -245,26 +239,51 @@ Cell loadCell(int i, int j, int NX, int NZ, float x0, float z0, float cell, floa
             if (amp <= 1e-4) continue;
             float4 B = wv.compB[ci];
             if (B.w >= 3.5) continue; // normal-only short wave: not part of boundary elevation
+            if (oceanEdges && dot(A.xy,inward) <= 0) continue;
             float ks;
             float kl = swWaveDispersionShoal(A.z, depthEff, ks);
             float aEff = amp * ks * fade;
             sumA += aEff;
-            // boundary plane z = WAVE_Z0 = -72 => (p.y - Z0) = 0
-            float ph = B.x * time - kl * (A.x * xg) + B.y;
+            float ph = B.x * time - kl * dot(A.xy,face) + B.y;
             float s = sin(ph), cs = cos(ph);
             etaW += aEff * s * (1.0 + chopA * cs);
-            domDir += float2(A.x, A.y) * amp;
+            if (oceanEdges)
+                incident += A.xy * (aEff*s*B.x / (max(kl,1e-5)*max(depthW,0.2)));
+            else domDir += A.xy * amp;
         }
         float lim = 0.78 * max(depthW, 0.05);
         float cap = (sumA > lim) ? lim / max(sumA, 1e-4) : 1.0;
         etaW *= cap;
+        float eta = seaLevel + inflowMean + etaW;
+        float hg = max(0.0, eta - zb);
+        float cg = sqrt(max(gravity * hg, 0.0));
+        if (oceanEdges) {
+            // Retain u-2c from the interior and take u+2c from the ocean.
+            // For a supercritical flow all characteristics have one sign.
+            float2 velocity = float2(uInt,vInt);
+            incident *= cap;
+            float un = dot(inward,velocity), incoming = dot(inward,incident);
+            float speed = un;
+            if (un >= cInt) { c.h = hg; speed = incoming; }
+            else if (un > -cInt) {
+                float dc = 0.25 * (incoming-un + 2*(cg-cInt));
+                speed += 2*dc;
+                c.h = dc < -cInt ? 0 : max(0.0,hInt + dc*(2*cInt+dc)/gravity);
+            }
+            float2 tangent = float2(-inward.y,inward.x);
+            float2 v = inward*speed + tangent*dot(tangent,speed>0 ? incident : velocity);
+            c.u = c.h > minDepth ? v.x : 0;
+            c.v = c.h > minDepth ? v.y : 0;
+            c.qx = c.u*c.h;
+            c.qy = c.v*c.h;
+            c.eta = zb+c.h;
+            c.foam = 0;
+            return c;
+        }
         float dl = length(domDir);
         if (dl > 1e-4) domDir /= dl; else domDir = float2(0.0, 1.0);
         float st = domDir.x;
         float ct = domDir.y;
-        float eta = seaLevel + inflowMean + etaW;
-        float hg = max(0.0, eta - zb);
-        float cg = sqrt(max(gravity * hg, 0.0));
         // decompose interior velocity along dominant wave normal d=(st,ct) and tangent
         float unInt = uInt * st + vInt * ct;
         float utInt = uInt * ct - vInt * st;
@@ -973,9 +992,11 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     // Slopes inside a wall need not match a clamped ghost's slopes.
     // Enforce no mass or tangential transport even during rapid drawdown.
     // Retain the impinging wave pressure normal to each wall.
-    if (i == 0) { fLx.fh = 0; fLx.fy = 0; }
-    if (i == NX - 1) { fRx.fh = 0; fRx.fy = 0; }
-    if (j == NZ - 1) { fRz.fh = 0; fRz.fx = 0; }
+    bool oceanEdges = ub.u[6].z > 0.5;
+    bool openFace = oceanEdges && seaLevel + inflowMean - cM.z > minDepth;
+    if (i == 0 && !openFace) { fLx.fh = 0; fLx.fy = 0; }
+    if (i == NX - 1 && !openFace) { fRx.fh = 0; fRx.fy = 0; }
+    if (j == NZ - 1 && !openFace) { fRz.fh = 0; fRz.fx = 0; }
     // Integrate a parabolic inflow over the part of this face inside
     // the upstream channel. Retain the cell's hydrostatic pressure.
     bool fresh = false;
@@ -1007,6 +1028,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         fLz.fh = nbF.x; fLz.fx = nbF.z; fLz.fy = nbF.y + corrR;
     }
 
+    if (j == 0 && oceanEdges && !openFace) { fLz.fh = 0; fLz.fx = 0; }
     float invDx = 1.0 / cell;
     float h = cM.h - dt * invDx * ((fRx.fh - fLx.fh) + (fRz.fh - fLz.fh));
     float qx = cM.qx - dt * invDx * ((fRx.fx - fLx.fx) + (fRz.fx - fLz.fx));
@@ -1027,6 +1049,12 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     cR1.sed = clamp(safeVal(bedIn.Load(int3(clamp(i + 1, 0, NX - 1), j, 0)).y), 0.0, SED_CAP);
     cU1.sed = clamp(safeVal(bedIn.Load(int3(i, clamp(j + 1, 0, NZ - 1), 0)).y), 0.0, SED_CAP);
     cD1.sed = clamp(safeVal(bedIn.Load(int3(i, clamp(j - 1, 0, NZ - 1), 0)).y), 0.0, SED_CAP);
+    if (oceanEdges) {
+        if (i == 0) cL1.sed = 0;
+        if (i == NX - 1) cR1.sed = 0;
+        if (j == 0) cD1.sed = 0;
+        if (j == NZ - 1) cU1.sed = 0;
+    }
     float cCc = (cM.h > minDepth) ? (sedC / max(cM.h, 1e-6)) : 0.0;
     float cL1c = (cL1.h > minDepth) ? (cL1.sed / cL1.h) : 0.0;
     float cR1c = (cR1.h > minDepth) ? (cR1.sed / cR1.h) : 0.0;
