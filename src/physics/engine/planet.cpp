@@ -1793,9 +1793,11 @@ bool PlanetTerrain::deserialize(const std::vector<uint8_t>& bytes, PlanetTerrain
     p.quantileSeaLevel = (qz != 0);
     if (!getPOD(bytes, off, p.seaLevelOffsetM)) return false;
     int32_t tmp32 = 0;
-    if (!getPOD(bytes, off, tmp32)) return false; p.continentMaxDegree = tmp32;
+    if (!getPOD(bytes, off, tmp32)) return false;
+    p.continentMaxDegree = tmp32;
     if (!getPOD(bytes, off, p.continentSpectralSlope)) return false;
-    if (!getPOD(bytes, off, tmp32)) return false; p.plateCount = tmp32;
+    if (!getPOD(bytes, off, tmp32)) return false;
+    p.plateCount = tmp32;
     if (!getPOD(bytes, off, p.plateSpeedRadPerMyr)) return false;
     if (!getPOD(bytes, off, p.plateBoundaryWidthRad)) return false;
     if (!getPOD(bytes, off, p.collisionCrustGainKm)) return false;

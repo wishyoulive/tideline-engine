@@ -833,15 +833,18 @@ void buildMaterialTexture(const World& w, std::vector<uint8_t>& out,const RockRe
             }
             // Coarse lag fringes boulders and the steeper submerged shelf.
             // Most sand cells need neither a slope nor a patch evaluation.
+            // Keep material variation fixed on the planet when the local
+            // terrain origin moves. Rock and elevation queries remain local.
+            const float chartX=w.isPlanet ? float(w.planetSector*double(World::sectorWidth)+x) : x;
             int matId=MAT_SAND;
             if (fringe) matId=MAT_GRAVEL;
             else if (h<-0.4f && h>-4.5f && w.slope(x,z)>0.17f) {
-                float patch=0.5f+0.5f*std::sin(x*0.071f+z*0.053f+1.7f)*std::sin(x*0.113f-z*0.087f);
+                float patch=0.5f+0.5f*std::sin(chartX*0.071f+z*0.053f+1.7f)*std::sin(chartX*0.113f-z*0.087f);
                 if (patch>0.35f) matId=MAT_GRAVEL;
             } else if (h>0.6f) {
                 float slope=w.slope(x,z), s=z-shoreline[i];
                 if (slope>0.26f || (slope>0.17f && h>3.5f) ||
-                    (h>1.4f && s>16.f && slope>0.12f && (x<-34.f || x>42.f)))
+                    (h>1.4f && s>16.f && slope>0.12f && (chartX<-34.f || chartX>42.f)))
                     matId=MAT_CLIFF;
                 else if (h>1.2f && s>20.f) matId=MAT_DUNE_SAND;
             }

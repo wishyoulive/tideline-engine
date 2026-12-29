@@ -28,11 +28,26 @@ struct CameraPreset {
 };
 
 struct PlanetStream;
+// Coordinates are local metres in the currently loaded sector. Positive
+// discharge enters at the inland (+Z) grid edge and flows seaward (-Z).
+struct RiverChart {
+    int outlet = -1, order = 0;
+    double mouthLat = 0, mouthLon = 0, catchmentM2 = 0, dischargeM3s = 0;
+    double mouthX = 0, sourceX = 0, sourceZ = 0, widthM = 0, depthM = 0;
+    double velocityMps = 0, slope = 0, sourceDxDz = 0, phaseRad = 0;
+    double centerX(double z) const;              // local channel centre
+    double widthAt(double z) const;              // water surface width
+    double depthAt(double x) const;              // depth at sourceZ
+    double fluxM2s(double x) const;              // volume rate per metre
+    double fluxM3s(double x0,double x1) const;   // integrated boundary flow
+};
+
 struct PlanetSite {
     double coastLat = 0, coastLon = 0;
     double annualTempC = 0, annualRainM = 0, gravity = 9.81;
     double convergencePerMyr = 0, sandFraction = 0, peakRunoffM3Yr = 0;
     std::string biome, soil;
+    RiverChart river;
 };
 
 struct World {
@@ -61,7 +76,9 @@ struct World {
     PlanetSite site;
     std::shared_ptr<PlanetStream> planetStream;
     std::vector<float> shoreSamples;
-    bool generatePlanet(uint32_t s, double latitudeDeg, double longitudeDeg, int64_t sector = 0);
+    bool generatePlanet(uint32_t s, double latitudeDeg, double longitudeDeg,
+                        int64_t sector = 0, bool river = false);
+    bool riverMode() const { return isPlanet && site.river.outlet>=0; }
     bool loadSector(int64_t sector);
     void finishTerrain();
     float heightAt(float x, float z) const;
