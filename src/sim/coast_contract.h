@@ -15,6 +15,8 @@ static constexpr float SWASH_CELL = 0.25f;
 static constexpr int   SWASH_SUB_MAX = 64;
 
 static_assert(SHORE_NX == SWASH_NX && SHORE_NZ == SWASH_NZ, "coast grid must match shore/material texture grid");
+static_assert(SWASH_NX % 8 == 0 && SWASH_NZ % 8 == 0, "coast workgroups must be complete for barriers");
+static constexpr int COAST_SIGNAL_TILES = (SWASH_NX/8) * (SWASH_NZ/8);
 
 // CPU fallback engine grid (upsampled into the full-resolution GPU snapshot textures).
 static constexpr int   COAST_CPU_NX   = 384;

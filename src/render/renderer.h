@@ -5,6 +5,7 @@
 #include "world/world.h"
 #include "core/math.h"
 #include "sim/coast_contract.h"
+#include "sim/wave_timestep.h"
 #include "sim/surf_water.h"
 #include "sim/coast_world.h"
 #include "sim/coast_gpu_support.h"
@@ -92,6 +93,7 @@ public:
     bool dumpSim(const std::string& prefix);
     bool swashReady() const { return swashInited; }
     double swashInitialVolume() const { return simInitVolume; }
+    const WaveTimestep& waveTimestep() const { return waveStep; }
     AcousticRockMesh rockAudioMesh;
     phys::Hydrology& hydrologyState() { return catchment; }
     const phys::Hydrology& hydrologyState() const { return catchment; }
@@ -190,6 +192,8 @@ private:
     std::vector<Probe> probes, pendingProbes;
     std::vector<F4> probeData;
     Buf probeBuffer;
+    Buf waveSignals;
+    WaveTimestep waveStep;
     void recordProbes(VkCommandBuffer cmd);
     void consumeProbes();
     Buf swTileReadBuf[3];

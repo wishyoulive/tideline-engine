@@ -29,7 +29,7 @@ int main(){
         settingsDraw(ui, gui);
     };
     for(int i = 0; i < (int)resolutions.size(); ++i){
-        click(426 + i * 53, 143);
+        click(414 + (2*i+1)*265/(2*int(resolutions.size())), 143);
         assert(gui.requestedPreset == i);
         gui.requestedPreset = -1;
     }

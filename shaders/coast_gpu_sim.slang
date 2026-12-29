@@ -27,7 +27,7 @@
 //   u[5]=(inflowAmp,inflowPeriod,inflowMean,inflowAngle)
 //   u[6]=(inflowAmp2,inflowPeriod2,inflowPhase,minDepth)
 //   u[7]=(sedimentErode,sedimentDeposit,maxSpeed,pad)
-//   u[8]=(turbCs,turbDamp,shieldsCrit,settling) u[9]=(windDrag,windSpeed,windAngle,pad)
+//   u[8]=(turbCs,turbDamp,shieldsCrit,settling) u[9]=(windDrag,windSpeed,windAngle,hasFootprints)
 //   u[10]=(playerX,playerZ,bodyRadius,wadeStrength) u[11]=(playerVelX,playerVelZ,footstepImpulse,count)
 //   u[12..19]=(cellX,cellZ,deltaQx,deltaQz) for body drag impulses
 //   u[20..21]=outward discharge per neighbour at water entry
@@ -185,7 +185,9 @@ float canonicalBedElev(int ii, int jj) {
         float4 sh = shoreTexIn.Load(int3(ii, jj, 0));
         float x = ub.u[1].x + ((float)ii + 0.5) * ub.u[1].z;
         float z = ub.u[1].y + ((float)jj + 0.5) * ub.u[1].z;
-        e += sh.g + footprintDepSwash(float2(x, z));
+        float dep = 0.0;
+        if (ub.u[9].w > 0.5) dep = footprintDepSwash(float2(x, z));
+        e += sh.g + dep;
     }
     return e;
 }
@@ -712,10 +714,12 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float k
 // Shared-memory face cache: each cell computes only its +x and +z face HLLC fluxes; the
 // left/down faces come from the neighbouring thread's shared result (only workgroup-edge
 // columns/rows recompute the full face). Cuts HLLC work ~44% with identical conservation.
+// The two-cell cardinal halo covers the entire MUSCL stencil. Each lane loads
+// one interior sample and one halo sample, including the original ghost rules.
+// The four unused 2x2 corners are never referenced.
+groupshared Cell stencil[12][12];
 groupshared float4 shFluxX[8][8];
-groupshared float2 shHydroX[8][8];
 groupshared float4 shFluxZ[8][8];
-groupshared float2 shHydroZ[8][8];
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -724,7 +728,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     int NZ = int(ub.u[0].y + 0.5);
     int i = int(id.x);
     int j = int(id.y);
-    if (i >= NX || j >= NZ) return;
+    // The host grid is a multiple of the workgroup on both axes.
 
     float x0 = ub.u[1].x;
     float z0 = ub.u[1].y;
@@ -787,59 +791,46 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         infiltrationCell = infiltration * infScale;
     }
 
-    // Center state/bed first (needed for both the dry-flat fast path and wet update).
-    float4 sC = stateIn.Load(int3(i, j, 0));
+    int lx = i & 7, lz = j & 7;
+    int cx = lx + 2, cz = lz + 2;
+    int edge = (lz & 1) + (((lz & 2) != 0) ? 10 : 0);
+    int2 halo = lz < 4 ? int2(lx + 2, edge) : int2(edge, lx + 2);
+    [loop] for (int pass = 0; pass < 2; ++pass) {
+        int2 tile = pass == 0 ? int2(cx, cz) : halo;
+        stencil[tile.y][tile.x] = loadCell(i + tile.x - cx, j + tile.y - cz,
+            NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
+            inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+    }
+    GroupMemoryBarrierWithGroupSync();
     float4 bC = bedIn.Load(int3(i, j, 0));
     float wetC = clamp(safeVal(bC.x), 0.0, 1.0);
     float sedC = clamp(safeVal(bC.y), 0.0, SED_CAP);
     float strandC = max(0.0, safeVal(bC.z));
     float tkeC = clamp(safeVal(bC.w), 0.0, 8.0);
 
-    bool dryFlat = false;
-    if (i >= 2 && i < NX - 2 && j >= 2 && j < NZ - 2) {
-        float hCheck = max(max(max(max(0.0, safeVal(sC.x)), max(0.0, safeVal(stateIn.Load(int3(i - 1, j, 0)).x))),
-                                    max(0.0, safeVal(stateIn.Load(int3(i + 1, j, 0)).x))),
-                            max(max(0.0, safeVal(stateIn.Load(int3(i, j - 1, 0)).x)),
-                                max(0.0, safeVal(stateIn.Load(int3(i, j + 1, 0)).x))));
-        dryFlat = (hCheck <= minDepth);
-    }
-
-    Cell cM = loadCell(i, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-    Cell cL1 = cM, cR1 = cM, cL2 = cM, cR2 = cM, cD1 = cM, cU1 = cM, cD2 = cM, cU2 = cM;
-    Slope sCx, sRx, sLx, sCz, sUz, sDz;
+    Cell cM = stencil[cz][cx];
+    Cell cL1 = stencil[cz][cx-1], cR1 = stencil[cz][cx+1];
+    Cell cD1 = stencil[cz-1][cx], cU1 = stencil[cz+1][cx];
+    float hCheck = max(cM.h, max(max(cL1.h, cR1.h), max(cD1.h, cU1.h)));
+    bool dryFlat = hCheck <= minDepth && i >= 2 && i < NX-2 && j >= 2 && j < NZ-2;
+    Slope sCx = {0.0, 0.0, 0.0};
+    Slope sCz = sCx, sLx = sCx, sDz = sCx;
     FaceBase bx; bx.flux = float4(0.0, 0.0, 0.0, 0.0); bx.hydro = float2(0.0, 0.0);
     FaceBase bz = bx;
     if (!dryFlat) {
-        cL1 = loadCell(i - 1, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-        cR1 = loadCell(i + 1, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-        cL2 = loadCell(i - 2, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-        cR2 = loadCell(i + 2, j, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-        cD1 = loadCell(i, j - 1, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-        cU1 = loadCell(i, j + 1, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-        cD2 = loadCell(i, j - 2, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
-        cU2 = loadCell(i, j + 2, NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean,
-                       inflowAmp, inflowPeriod, inflowAmp2, inflowPeriod2, inflowPhase, inflowAngle);
+        Cell cL2 = stencil[cz][cx-2], cR2 = stencil[cz][cx+2];
+        Cell cD2 = stencil[cz-2][cx], cU2 = stencil[cz+2][cx];
         sCx = slopeFor(cL1, cM, cR1, minDepth);
-        sRx = slopeFor(cM, cR1, cR2, minDepth);
+        Slope sRx = slopeFor(cM, cR1, cR2, minDepth);
         sLx = slopeFor(cL2, cL1, cM, minDepth);
         sCz = slopeFor(cD1, cM, cU1, minDepth);
-        sUz = slopeFor(cM, cU1, cU2, minDepth);
+        Slope sUz = slopeFor(cM, cU1, cU2, minDepth);
         sDz = slopeFor(cD2, cD1, cM, minDepth);
         bx = evalXFaceBase(cM, sCx, cR1, sRx, maxSpeed, g);
         bz = evalZFaceBase(cM, sCz, cU1, sUz, maxSpeed, g);
     }
-    uint lx = id.x & 7u;
-    uint lz = id.y & 7u;
-    shFluxX[lz][lx] = bx.flux; shHydroX[lz][lx] = bx.hydro;
-    shFluxZ[lz][lx] = bz.flux; shHydroZ[lz][lx] = bz.hydro;
+    shFluxX[lz][lx] = bx.flux;
+    shFluxZ[lz][lx] = bz.flux;
     GroupMemoryBarrierWithGroupSync();
 
     if (dryFlat) {
@@ -883,7 +874,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         return;
     }
 
-    float foamC = max(0.0, safeVal(sC.w));
+    float foamC = cM.foam;
     bool usePop = fub.f[6].z > 0.5;
     FoamCell fC, fL, fR, fD, fU;
     fC.q = float4(0.0, 0.0, 0.0, 0.0); fC.aux = float4(0.0, 0.0, 0.0, 0.0);
@@ -905,7 +896,6 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         fLx = evalXFace(cL1, sLx, cM, sCx, maxSpeed, g, minDepth, true);
     } else {
         float4 nbF = shFluxX[lz][lx - 1u];
-        float2 nbH = shHydroX[lz][lx - 1u];
         float etaR = cM.eta - 0.5 * sCx.de;
         float hRf = max(0.0, etaR - cM.z);
         float hRs = max(0.0, etaR - nbF.w);
@@ -920,7 +910,6 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         fLz = evalZFace(cD1, sDz, cM, sCz, maxSpeed, g, minDepth, true);
     } else {
         float4 nbF = shFluxZ[lz - 1u][lx];
-        float2 nbH = shHydroZ[lz - 1u][lx];
         float etaR = cM.eta - 0.5 * sCz.de;
         float hRf = max(0.0, etaR - cM.z);
         float hRs = max(0.0, etaR - nbF.w);

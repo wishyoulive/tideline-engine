@@ -294,7 +294,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
+        .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT).b);
     tileLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -407,6 +408,7 @@ void Renderer::destroyImages(){
     g.destroyBuffer(footprintStaging);
     g.destroyBuffer(swReadBuf);
     g.destroyBuffer(probeBuffer);
+    g.destroyBuffer(waveSignals);
     for(int k=0;k<3;k++){ g.destroyBuffer(swTileReadBuf[k]); g.destroyBuffer(swTileShoreBuf[k]); }
     di(swashTilesImg);
     di(swashTilesShoreImg);
@@ -595,6 +597,8 @@ void Renderer::createImages(int width, int height){
                                  VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     swReadBuf = g.createBuffer((VkDeviceSize)SWASH_NX * SWASH_NZ * 16ull, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
     probeBuffer = g.createBuffer(sizeof(F4)*2*patchCells*maxPatches,VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                 VMA_MEMORY_USAGE_GPU_TO_CPU,true);
+    waveSignals = g.createBuffer(sizeof(float)*COAST_SIGNAL_TILES,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                  VMA_MEMORY_USAGE_GPU_TO_CPU,true);
     swashTilesImg = g.createImage(64, 20, VK_FORMAT_R32G32B32A32_SFLOAT,
                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -1870,6 +1874,7 @@ void Renderer::writeShoreDescriptors(){
         writeImg(g, ds, 6, shoreTex[p].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 7, shoreTex[1-p].view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
         writeImg(g, ds, 8, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeSsbo(g, ds, 9, waveSignals, VK_WHOLE_SIZE);
     }
 }
 
@@ -2370,9 +2375,9 @@ void Renderer::tsReadback(){
     lastGpuMs = lastPassMs[6];
     bool logIt = Params::I().get("perf.log", 1.0) > 0.5 && (headless || (++perfFrameCounter % 120 == 0));
     if(logIt){
-        fprintf(stderr, "[perf] gpu_total=%.2f ms swash=%.2f sky=%.2f refl=%.2f main=%.2f bloom=%.2f post=%.2f quality=%d\n",
+        fprintf(stderr, "[perf] gpu_total=%.2f ms swash=%.2f sky=%.2f refl=%.2f main=%.2f bloom=%.2f post=%.2f quality=%d wave_steps=%d signal_mps=%.3f\n",
                 lastPassMs[6], lastPassMs[0], lastPassMs[1], lastPassMs[2], lastPassMs[3],
-                lastPassMs[4], lastPassMs[5], resolvedQuality());
+                lastPassMs[4], lastPassMs[5], resolvedQuality(), waveStep.substeps, waveStep.measured);
     }
 }
 
@@ -3259,6 +3264,7 @@ void Renderer::startCpuFallback(const char* reason){
 }
 
 void Renderer::initSwash(const std::string& mode, float seaLevel){
+    waveStep = {};
     probes.clear(); pendingProbes.clear();
     swTileWater.clear(); swTileShoreValid = false; swTilePending = -1;
     swAudio = {}; swTileAccum = 0;
@@ -3382,7 +3388,20 @@ int Renderer::swashSubstepsFor(float dt){
     float hBound = std::max(1.0f, sp.seaLevel + std::fabs(sp.inflowMean) + std::fabs(sp.inflowAmp) + std::fabs(sp.inflowAmp2)
                                  - (float)simMinBed + 0.5f);
     float vAdvect = sp.maxSpeed;
+    const bool forecast = sp.canonical > 0.5f && waveSignals.mapped &&
+                          P.get("lod.enabled",1)>0.5 && P.get("lod.waveCfl",1)>0.5;
+    if(waveStep.pending){
+        if(forecast && vmaInvalidateAllocation(gpu->allocator,waveSignals.alloc,0,VK_WHOLE_SIZE)==VK_SUCCESS)
+            waveStep.observe(static_cast<const float*>(waveSignals.mapped),COAST_SIGNAL_TILES);
+        else waveStep.measured=0;
+        waveStep.pending=false;
+    }
+    if(forecast){
+        vAdvect = waveStep.advectiveBound(dt,sp.gravity,hBound,sp.maxSpeed,sp.seaLevel+sp.inflowMean,
+            sp.windSpeed,P.getf("ocean.swell",1),!reactions.empty() || playerFootImpulse>0 || playerSpeed>0.02f);
+    }
     int nsub = swashSubstepCount(dt, requested, sp.gravity, vAdvect, hBound, SWASH_CELL);
+    waveStep.substeps = nsub;
     if(nsub >= SWASH_SUB_MAX && !swashSubstepWarned){
         fprintf(stderr,"[sim] warning: CFL substep count capped at %d (frameDt=%.4f hBound=%.2f gravity=%.2f vAdvect=%.2f)\n", SWASH_SUB_MAX, dt, hBound, sp.gravity, vAdvect);
         swashSubstepWarned = 1;
@@ -3433,12 +3452,21 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
     { FoamUB fub; fillFoamUB(fub, sp); g.writeBuffer(uboFoam, &fub, sizeof(fub), 0); }
     float dtSub = dt / (float)nsub;
     bool canonical = sp.canonical > 0.5f;
+    const auto& params = Params::I();
+    waveStep.pending = canonical && waveSignals.mapped && params.get("lod.enabled",1)>0.5 &&
+                       params.get("lod.waveCfl",1)>0.5;
+    if(!waveStep.pending) waveStep.measured=0;
+    waveStep.gravity=sp.gravity;
+    waveStep.wind=sp.windSpeed;
+    waveStep.tide=sp.seaLevel+sp.inflowMean;
+    waveStep.swell=params.getf("ocean.swell",1);
     const double rainFlux = scenePrecipitation(foliageWeather).liquid() * Precipitation::maxFlux;
     const auto film = phys::shoreFilmStep(dtSub, sp.dryTau, rainFlux);
     int cur = swashCur;
     for(int s=0; s<nsub; ++s){
         SwashUB ub;
         fillSwashUB(ub, sp, s, simFrame, (float)(time + (s + 1) * (double)dtSub), dtSub);
+        ub.u[9][3] = footprintStamps>0 ? 1.0f : 0.0f;
         bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
         ub.u[10][0] = playerFeet.x; ub.u[10][1] = playerFeet.z; ub.u[10][2] = 0.36f; ub.u[10][3] = wading ? 1.0f : 0.0f;
         ub.u[11][0] = playerVel.x; ub.u[11][1] = playerVel.z; ub.u[11][2] = playerFootImpulse; ub.u[11][3] = 0.0f;
@@ -3462,12 +3490,13 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
         g.writeBuffer(uboSwash, &ub, sizeof(ub), (size_t)s * (size_t)swashUboStride);
         if(canonical){
             ShoreUB sh{};
-            sh.u[0][0]=(float)SWASH_NX; sh.u[0][1]=(float)SWASH_NZ; sh.u[0][2]=(float)s; sh.u[0][3]=1.0f;
+            sh.u[0][0]=(float)SWASH_NX; sh.u[0][1]=(float)SWASH_NZ; sh.u[0][2]=(float)s;
+            sh.u[0][3]=(s==nsub-1 && waveStep.pending) ? 1.0f : 0.0f;
             sh.u[1][0]=SWASH_X0; sh.u[1][1]=SWASH_Z0; sh.u[1][2]=SWASH_CELL; sh.u[1][3]=dtSub;
             sh.u[2][0]=(float)(time + (s + 1) * (double)dtSub); sh.u[2][1]=sp.seaLevel; sh.u[2][2]=sp.gravity; sh.u[2][3]=sp.friction;
             sh.u[3][0]=sp.capillary; sh.u[3][1]=sp.exnerErode; sh.u[3][2]=sp.exnerDeposit; sh.u[3][3]=sp.rhoBulk;
             sh.u[4][0]=sp.mobileDepth; sh.u[4][1]=sp.armourRate; sh.u[4][2]=sp.compactRate; sh.u[4][3]=sp.maxDz;
-            sh.u[5][0]=sp.windSpeed; sh.u[5][1]=sp.windAngle; sh.u[5][2]=sp.windDrag; sh.u[5][3]=1.0f;
+            sh.u[5][0]=sp.windSpeed; sh.u[5][1]=sp.windAngle; sh.u[5][2]=sp.windDrag; sh.u[5][3]=ub.u[9][3];
             sh.u[6][0]=sp.sedimentErode; sh.u[6][1]=sp.sedimentDeposit; sh.u[6][2]=sp.shoreShieldsCrit; sh.u[6][3]=sp.settling;
             sh.u[7][0]=sp.dryTau; sh.u[7][1]=(float)film.retention; sh.u[7][2]=(float)film.gain;
             sh.u[7][3]=(s==nsub-1 && catchment.hasRunoff()) ? 1.0f : 0.0f;

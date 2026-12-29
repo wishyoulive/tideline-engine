@@ -62,6 +62,8 @@ static void defineParams(){
     P.define("render.sharpness", 0.35, "1", "Local contrast recovery when upscaling the scene (0 = off)", 0.0, 1.0);
     P.define("render.textureMiB", 0.0, "MiB", "Soft texture budget, 0 uses the GPU heap budget", 0.0, 8192.0);
     P.define("render.targetFps", 0.0, "fps", "Interactive GPU frame target, 0 disables adaptive resolution", 0.0, 144.0);
+    P.define("lod.enabled", 1.0, "1", "Adaptive detail for the active scene and its simulations", 0.0, 1.0);
+    P.define("lod.waveCfl", 1.0, "1", "Plan coastal steps from measured wave speeds with a safety margin", 0.0, 1.0);
     P.define("refl.scale", 0.5, "1", "Reflection width and height relative to scene", 0.25, 0.5);
     P.define("post.bloomScale", 0.5, "1", "Bloom width and height relative to scene", 0.25, 0.5);
     P.define("render.scale", 1.0, "1", "3D scene render resolution scale (0.25..1.0); post/UI stay at full output resolution", 0.25, 1.0);
@@ -211,7 +213,7 @@ static void printHelp(){
     printf("  --export-pack FILE     write current parameters after --exec\n");
     printf("  --preset <1..4>        camera/light preset\n");
     printf("  --seed N               generate a repeatable shoreline (uint32, default 1337)\n");
-    printf("  --resolution PRESET    540p, 720p, 1080p, 1440p or 2160p (16:9)\n");
+    printf("  --resolution PRESET    540p, 720p, 1080p, 1440p, 2160p or 4320p (16:9)\n");
     printf("  --width W --height H   window / output resolution (default 3840x2160)\n");
     printf("  --warmup N             warmup steps at 1/30 s for particles AND swash sim (default 100)\n");
     printf("  --sim-init <mode>      swash initial state: beach|dry|bowl|channel (default beach)\n");
@@ -312,7 +314,7 @@ int main(int argc, char** argv){
             auto it = std::find_if(resolutions.begin(), resolutions.end(),
                 [value](const Resolution& r){ return !strcmp(value, r.name); });
             if(it == resolutions.end()){
-                fprintf(stderr, "Invalid --resolution '%s'. Expected 540p, 720p, 1080p, 1440p or 2160p.\n", value);
+                fprintf(stderr, "Invalid --resolution '%s'. Expected 540p, 720p, 1080p, 1440p, 2160p or 4320p.\n", value);
                 return 1;
             }
             width = it->width; height = it->height;

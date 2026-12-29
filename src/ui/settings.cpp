@@ -40,6 +40,8 @@ const Item kGraphics[] = {
     {"shadow.size", "Shadow map size (px)"},
     {"render.textureMiB", "Texture budget (0 auto)"},
     {"render.targetFps", "Adaptive FPS (0 off)"},
+    {"lod.enabled", "Adaptive detail"},
+    {"lod.waveCfl", "Wave speed stepping"},
     {"refl.scale", "Reflection scale"},
     {"post.bloomScale", "Bloom scale"},
     {"sky.clouds", "Cloud cover"},
@@ -176,7 +178,7 @@ bool isToggle(const Param* p){
     const auto& key = p->path;
     return key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
-           key == "camera.walkMode";
+           key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl";
 }
 bool inRect(int x, int y, int rx, int ry, int rw, int rh){
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;

@@ -22,6 +22,8 @@ struct ShoreUB {
 [[vk::binding(7, 0)]] RWTexture2D<float4> shoreOut;  // next canonical shoreTex parity
 
 [[vk::binding(8, 0)]] Texture2D<float4> catchmentTex; // snow, surface film, salt crust, delivered runoff
+[[vk::binding(9, 0)]] RWStructuredBuffer<float> tileSignals;
+groupshared uint peakSignal;
 
 static const float SH_SPEC_GRAV_MINUS1 = 1.65;
 static const float SH_SED_CAP = 0.20;
@@ -52,7 +54,8 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
     int NZ = int(ub.u[0].y + 0.5);
     int i = int(id.x);
     int j = int(id.y);
-    if (i >= NX || j >= NZ) return;
+    // NX and NZ are multiples of 8 (checked by the host). Every lane must
+    // reach both barriers below, including completely dry tiles.
 
     float x0 = ub.u[1].x, z0 = ub.u[1].y;
     float cell = ub.u[1].z, dt = ub.u[1].w;
@@ -80,7 +83,8 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
 
     float x = x0 + ((float)i + 0.5) * cell;
     float z = z0 + ((float)j + 0.5) * cell;
-    float4 fp = footprintSample(float2(x, z));
+    float4 fp = 0.0;
+    if (ub.u[5].w > 0.5) fp = footprintSample(float2(x, z));
     float footDep = -0.026 * fp.r + 0.007 * fp.a;
 
     float h = max(0.0, shorelineSafe(st.x));
@@ -149,7 +153,9 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
         // If the safety clamp truncates the bed change, move the difference back into suspension
         // so rho_bulk*dz + sed stays conserved within a cell.
         float massDelta = (dzRaw - dzClamped) * rhoBulk;
-        sedNew = clamp(sedNew - massDelta, 0.0, SH_SED_CAP);
+        sedNew = clamp(sedNew + massDelta, 0.0, SH_SED_CAP);
+        if (massDelta < 0.0) eroDepth = max(0.0, eroDepth + massDelta / rhoBulk);
+        if (massDelta > 0.0) depMass = max(0.0, depMass - massDelta);
         dzNew = dzClamped;
     } else {
         // dry cells: suspended sediment settles out quickly and feeds the bed (mass conserving)
@@ -159,7 +165,8 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
         float dzRaw = dz + depMass / rhoBulk;
         float dzClamped = clamp(dzRaw, -maxDz, maxDz);
         float massDelta = (dzRaw - dzClamped) * rhoBulk;
-        sedNew = clamp(sedNew - massDelta, 0.0, SH_SED_CAP);
+        sedNew = clamp(sedNew + massDelta, 0.0, SH_SED_CAP);
+        if (massDelta > 0.0) depMass = max(0.0, depMass - massDelta);
         dzNew = dzClamped;
     }
 
@@ -219,4 +226,19 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
     }
     shoreOut[ip] = float4(wet, dzNew, compNew, armourNew);
     bedRW[ip] = float4(bd.r, sedNew, bd.b, bd.a);
+
+    // Last substep only. Reduce the positive characteristic speed over
+    // every cell including shore fronts. The next frame consumes 40 KiB
+    // after its normal fence, without downloading any full-resolution grid.
+    if (ub.u[0].w > 0.5) {
+        bool leader = ((i | j) & 7) == 0;
+        if (leader) peakSignal = 0;
+        GroupMemoryBarrierWithGroupSync();
+        float depth = max(st.x, 0.0);
+        float signal = sqrt(depth * max(ub.u[2].z, 0.0));
+        if (depth > 0.0) signal += length(st.yz) / max(depth, 1e-6);
+        InterlockedMax(peakSignal, asuint(isfinite(signal) ? signal : 1e30));
+        GroupMemoryBarrierWithGroupSync();
+        if (leader) tileSignals[(j >> 3) * (NX >> 3) + (i >> 3)] = asfloat(peakSignal);
+    }
 }
