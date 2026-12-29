@@ -1,6 +1,7 @@
 #pragma once
 #include "physics/engine/fieldwork.h"
 #include "sim/pore_state.h"
+#include "sim/coast_checkpoint.h"
 #include "physics/engine/hydrology.h"
 #include "core/math.h"
 #include "physics/engine/ecology.h"
@@ -27,6 +28,7 @@ struct Region {
     phys::Groundwater::State groundwater;
 
     std::vector<phys::fol::Crab> crabs;
+    CoastCheckpoint coast;
     std::vector<uint8_t> canopy;
     double plantTime=0,contactTime=0;
     uint64_t contactTicks=0,contactDropped=0;
@@ -39,6 +41,11 @@ struct Checkpoint : Region {
     double latitude=0, longitude=0, time=0, density=1;
     V3 eye{};
     float yaw=0, pitch=0;
+    float fov=56;
+    struct Setting { std::string path; double value=0; };
+    std::vector<Setting> settings;
+    void captureSettings();
+    bool applySettings() const;
     bool walking=false, wildlife=true;
     phys::Player player;
     std::map<int64_t,Region> sectors;

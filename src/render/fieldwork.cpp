@@ -55,7 +55,8 @@ void plantSeed(FoliageSystem& f, const FoliageWeather& weather,const Fieldwork::
 }
 }
 
-bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) const {
+bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) {
+    if(!captureCoast(s.coast)) return false;
     if(foliageReady){
         auto bytes=encodePlants(foliage);
         if(bytes.empty()) return false;
@@ -70,6 +71,8 @@ bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     s.seed=world->seed; s.planet=world->isPlanet;
     s.latitude=world->latitude; s.longitude=world->longitude; s.sector=world->planetSector;
     s.eye=cam.pos; s.yaw=cam.yawDeg; s.pitch=cam.pitchDeg;
+    s.fov=cam.fovDeg;
+    s.captureSettings();
     s.time=time;
     s.density=Params::I().get("foliage.density",1);
     s.walking=Params::I().get("camera.walkMode",0)>0.5;
@@ -111,6 +114,7 @@ bool Renderer::restoreSession(Checkpoint& s) {
     if(!foliage.motion.restoreClock(s.contactTime,s.contactTicks,s.contactDropped)) return false;
     if(!s.strikes.empty()) restoreRockStrikes(s);
     initPores(&s);
+    if(!restoreCoast(s.coast)) return false;
     for(auto [i,px]:s.footprints) std::memcpy(footprintCpu.data()+4*i,&px,4);
     if(!s.footprints.empty()){
         footprintDirty={0,0,FOOTPRINT_RES-1,FOOTPRINT_RES-1};

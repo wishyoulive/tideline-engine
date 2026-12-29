@@ -420,6 +420,14 @@ int main(int argc, char** argv){
     auto& P = Params::I();
     P.set("sun.elevation", pre.sunElDeg, false);
     P.set("sun.azimuth", pre.sunAzDeg, false);
+    if(!session.applySettings()){
+        fprintf(stderr,"The saved simulation uses incompatible parameters.\n");
+        return 1;
+    }
+    if(session.coast.active()){
+        warmup=0;
+        simInit=swashInitModeName(SwashInitMode(session.coast.mode));
+    }
     if(!packPath.empty() && !loadPack(packPath,P)){
         fprintf(stderr,"Invalid parameter pack %s\n",packPath.c_str()); return 1;
     }
@@ -441,6 +449,7 @@ int main(int argc, char** argv){
     cam.pos = V3{ pre.x, world.heightAt(pre.x, pre.z) + pre.eyeHeight, pre.z };
     cam.yawDeg = pre.yawDeg; cam.pitchDeg = pre.pitchDeg; cam.fovDeg = pre.fovDeg;
     if(camOverride){ cam.pos = camPos; cam.yawDeg = camYaw; cam.pitchDeg = camPitch; }
+    if(session.coast.active()) cam.fovDeg=session.fov;
 
 #ifndef TL_HEADLESS
     if(shot.empty() && !benchFrames){
@@ -500,8 +509,9 @@ int main(int argc, char** argv){
     double totalMs = 0;
     for(int frame = 0; frame <= benchFrames; ++frame){
         auto start = Clock::now();
-        if(!session.work.camps.empty() || !session.work.cuts.empty()) renderer.updateFieldwork(session,1.0/60.0);
-        if(!renderer.renderFrame(cam, tFinal + frame / 60.0, 1.0f/60.0f, true)){
+        bool advance=frame!=0 || !session.coast.active();
+        if(advance && (!session.work.camps.empty() || !session.work.cuts.empty())) renderer.updateFieldwork(session,1.0/60.0);
+        if(!renderer.renderFrame(cam, tFinal + frame / 60.0, advance ? 1.0f/60.0f : 0, advance)){
             renderer.shutdown();
             gpu.shutdown();
             return 3;

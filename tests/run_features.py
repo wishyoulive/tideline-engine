@@ -59,6 +59,7 @@ CASES = {
     "coast": ["tools/physics/coastal_test.cpp", *COAST],
     "rock_wake": ["tests/rock_wake.cpp", *COAST],
     "cpu_coast_archive": ["tests/cpu_coast_archive.cpp", *COAST],
+    "coast_remap": ["tests/coast_remap.cpp", *COAST],
 }
 
 

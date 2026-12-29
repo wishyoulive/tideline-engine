@@ -237,6 +237,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     P.set("sun.azimuth",initialAzimuth);
     if(opt.camOverride){
         cam.pos = opt.camPos; cam.yawDeg = opt.camYaw; cam.pitchDeg = opt.camPitch;
+        if(session.coast.active()) cam.fovDeg=session.fov;
     }
 
     InputState in;

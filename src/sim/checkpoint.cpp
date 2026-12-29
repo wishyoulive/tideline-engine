@@ -1,5 +1,8 @@
 #include "sim/checkpoint.h"
+#include "core/params.h"
 #include "sim/state_block.h"
+#include "sim/coast_archive.h"
+#include "sim/cpu_coast_archive.h"
 #include "physics/engine/plant_archive.h"
 #include <bit>
 #include <filesystem>
@@ -12,6 +15,15 @@ namespace {
 // Little-endian fields have no struct padding or process-local addresses.
 // The original checksum is maintained across chunks for save compatibility.
 constexpr uint64_t fileLimit=2ull<<30;
+bool simulationSetting(const std::string& path){
+    // Keep quality, resolution, audio volume and input preferences local
+    // to this machine. Restore the forcing used to advance saved fields.
+    for(auto prefix:{"core.","ecology.","fabric.","foliage.","lod.","ocean.","particles.",
+                     "physics.","player.","rock.","sand.","shore.","sim.","sky.","sun.",
+                     "surface.","swash.","terrain.","weather.","wind."})
+        if(path.starts_with(prefix)) return true;
+    return false;
+}
 template<bool reading>
 struct Archive {
     std::conditional_t<reading,std::ifstream,std::ofstream>& file;
@@ -75,6 +87,49 @@ struct Archive {
         }
     }
 };
+
+template<bool reading,class S>
+void coastState(Archive<reading>& a,S& s){
+    using State=CoastCheckpoint;
+    a(s.backend);
+    if(!a.good || s.backend==-1) return;
+    auto& w=s.step;
+    auto& sound=s.sound;
+    a(s.mode,s.frame,s.initialVolume,s.minBed,s.tileTime,w.measured,w.gravity,w.tide,
+      w.wind,w.swell,w.substeps,sound.waveEnergy,sound.shoreFlow,sound.foam,sound.valid,s.shoreValid);
+    a.good &= (s.backend==0 || s.backend==1) && s.mode>=0 && s.mode<=int(SwashInitMode::Channel) &&
+              s.initialVolume>=0 && s.tileTime>=0 && s.tileTime<0.05 && w.measured>=0 &&
+              w.substeps>=0 && w.substeps<=SWASH_SUB_MAX && !w.pending;
+    a.list(s.probes,State::maxPatches,[&](auto& p){
+        a(p.x,p.z);
+        a.good &= p.x>=0 && p.x<=SWASH_NX-State::patchSide && p.z>=0 && p.z<=SWASH_NZ-State::patchSide;
+    });
+    a.list(s.samples,2*State::maxPatches*State::patchCells,[&](auto& p){a(p.x,p.y,p.z,p.w);});
+    a.good &= s.samples.size()==2*State::patchCells*s.probes.size();
+    constexpr size_t tiles=(SWASH_NX/32)*(SWASH_NZ/32);
+    a.list(s.water,tiles,[&](auto& t){
+        a(t.cells,t.wet,t.surface,t.submerged,t.gas,t.tke,t.depth);
+        a.good &= t.cells==1024 && t.mean().valid();
+    });
+    a.list(s.shore,4*tiles,[&](auto& f){a(f);});
+    a.good &= (s.water.empty() || s.water.size()==tiles) &&
+              (s.shoreValid ? s.shore.size()==4*tiles : s.shore.empty());
+    if(!a.good) return;
+    std::vector<uint8_t> raw;
+    a.block(s.particles,State::particleBytes+32);
+    if(a.good) a.good=unpackParticles(s.particles,raw);
+    if(s.backend==0){
+        a.block(s.cpu,65u<<20);
+        if(a.good) a.good=validCpuCoast(s.cpu,COAST_CPU_NX,COAST_CPU_NZ);
+        for(const auto& plane:s.planes) a.good &= plane.empty();
+    } else {
+        a.good &= s.cpu.empty();
+        for(int i=0;i<5 && a.good;++i){
+            a.block(s.planes[i],State::planeBytes+State::planeBytes/state_block::block+16);
+            if(a.good) a.good=unpackPlane(s.planes[i],i,raw);
+        }
+    }
+}
 
 template<bool reading,class R>
 void region(Archive<reading>& a, R& s, uint32_t version){
@@ -204,13 +259,14 @@ void region(Archive<reading>& a, R& s, uint32_t version){
                    phys::fol::validPlantArchive(bytes,s.crabs,s.items);
         }
     }
+    if(version>=8) coastState(a,s.coast);
 }
 
 template<bool reading,class C>
 bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=7;
+    uint32_t tag=0x45444954, version=8;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>7) return false;
+    if(tag!=0x45444954 || version<1 || version>8) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(std::abs(s.latitude)>90 || std::abs(s.longitude)>180 || s.density<0 || s.density>3 ||
@@ -219,6 +275,17 @@ bool encode(Archive<reading>& a, C& s) {
     auto& p=s.player;
     a(p.waterKg,p.energyJ,p.stomachWaterKg,p.stomachFoodKg,p.stomachSaltKg,
       p.fatigue,p.wetness,p.chill,p.biteCooldown);
+    if(version>=8){
+        a(s.fov);
+        a.good &= s.fov>0 && s.fov<180;
+        std::string last;
+        a.list(s.settings,2048,[&](auto& p){
+            a.block(p.path,128);
+            a(p.value);
+            a.good &= p.path>last && simulationSetting(p.path);
+            last=p.path;
+        });
+    }
     region(a,s,version);
     uint32_t count=uint32_t(s.sectors.size());
     a(count);
@@ -237,6 +304,22 @@ bool encode(Archive<reading>& a, C& s) {
     return a.good;
 }
 } // namespace
+
+void Checkpoint::captureSettings(){
+    settings.clear();
+    for(auto p:Params::I().list()) if(simulationSetting(p->path))
+        settings.push_back({p->path,p->value});
+}
+
+bool Checkpoint::applySettings() const {
+    auto& parameters=Params::I();
+    for(const auto& p:settings){
+        const auto* spec=parameters.find(p.path);
+        if(!spec || !std::isfinite(p.value) || !simulationSetting(p.path)) return false;
+    }
+    for(const auto& p:settings) parameters.set(p.path,p.value,true);
+    return true;
+}
 
 bool Checkpoint::save(const std::string& path) const {
     const auto tmp=path+".tmp";

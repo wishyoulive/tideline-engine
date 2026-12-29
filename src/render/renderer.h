@@ -7,6 +7,7 @@
 #include "core/math.h"
 #include "core/detail.h"
 #include "sim/coast_contract.h"
+#include "sim/coast_checkpoint.h"
 #include "sim/pore_state.h"
 #include "sim/impulse_tiles.h"
 #include "sim/wave_timestep.h"
@@ -38,14 +39,6 @@ struct CameraState {
 struct UiImage;
 struct Checkpoint;
 
-// Low-rate physical summary of the live swash solver for the audio pillar.
-struct SwashAudioStats {
-    float waveEnergy = 0.25f;   // ~0.05 calm .. ~1.5 storm
-    float shoreFlow = 0.0f;     // mean wet-cell speed [m/s]
-    float foam = 0.0f;          // foam/turbulence proxy [0..1]
-    bool  valid = false;
-};
-
 class Renderer {
 public:
     Gpu* gpu = nullptr;
@@ -56,7 +49,7 @@ public:
     int BW = 0, BH = 0;      // bloom target size
     int requestedShadow = 0;  // remember failed requests so a fallback is stable
     int SH = 2048;           // shadow map size
-    int particleCount = 160000;
+    int particleCount = sceneParticles;
 
     // public state for main / console
     bool skyDirty = true;
@@ -120,7 +113,7 @@ public:
     bool saveReflDebugPng(const std::string& path);
     void regenerateSky();
     bool streamPlanet(CameraState& cam, Checkpoint* session=nullptr);
-    bool captureSession(Checkpoint&, const CameraState&, double time) const;
+    bool captureSession(Checkpoint&, const CameraState&, double time);
     bool restoreSession(Checkpoint&);
     const char* strikeRock(Checkpoint&, const CameraState&);
     std::span<const PoreSite> rockPores() const {return pores;}
@@ -222,15 +215,13 @@ private:
     std::unique_ptr<CoastWorldSim> coast;
     int coastBackend = 0;          // 0 = CPU CoastalSim fallback, 1 = GPU compute backend
     bool gpuCoastReady = false;
-    Buf swReadBuf;                 // (legacy full-state readback buffer; retained unused)
-    bool swReadPending = false;
-    int swReadCounter = 0;
     // GPU tile reduction for audio: 32x20 RGBA32F tiles, triple-buffered 10 KB readback (~20 Hz)
     Img swashTilesImg;
     Img swashTilesShoreImg;
     // Sparse copies of the actual conserved fields at the player and loose bodies.
-    static constexpr int patchSide = 12, patchCells = patchSide*patchSide, maxPatches = 64;
-    struct Probe { int x, z; };
+    static constexpr int patchSide=CoastCheckpoint::patchSide, patchCells=CoastCheckpoint::patchCells,
+                         maxPatches=CoastCheckpoint::maxPatches;
+    using Probe=CoastCheckpoint::Probe;
     std::vector<Probe> probes, pendingProbes;
     std::vector<F4> probeData;
     Buf probeBuffer;
@@ -353,6 +344,7 @@ private:
     // swash sim state
     int swashCur = 0;
     bool swashInited = false;
+    bool shoreMirrored = false;
     SwashInitMode swashInitMode = SwashInitMode::Beach;
     double simInitVolume = 0.0;
     double simMinBed = 0.0;
@@ -415,8 +407,10 @@ private:
     void refreshWaveField();
     void writeWaveUbo();
     float evalWaveHeightCpu(float x, float z, float t, float depth) const;
-    void cmdSwashReadback(VkCommandBuffer cmd);
-    void consumeSwashReadback();
+    bool captureCoast(CoastCheckpoint&);
+    bool restoreCoast(const CoastCheckpoint&);
+    bool ensureCoastStage();
+    void releaseCoastStage();
     void recordCoastTiles(VkCommandBuffer cmd, double time, float dt);
     void consumeCoastTiles();
     void cmdGenerateSky(VkCommandBuffer cmd);
