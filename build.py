@@ -82,16 +82,24 @@ def up_to_date(target, command):
         with open(target + ".cmd", encoding="utf-8") as fp:
             if fp.read() != "\n".join(command):
                 return False
-        stamp = os.stat(target).st_mtime_ns
+        # An included file can change *during* compilation. Compare against
+        # the start time persisted with the invocation, not the link time.
+        stamp = min(os.stat(target).st_mtime_ns, os.stat(target + ".cmd").st_mtime_ns)
         inputs = dependencies(target + ".d")
-        return bool(inputs) and all(os.stat(src).st_mtime_ns <= stamp
-                                    for src in [__file__, *inputs])
+        if not inputs:
+            return False
+        compiler = shutil.which(command[0])
+        if compiler:
+            inputs.append(compiler)
+        return all(os.stat(src).st_mtime_ns <= stamp for src in inputs)
     except (OSError, UnicodeError):
         return False
 
-def write_command(target, command):
+def write_command(target, command, started=None):
     with open(target + ".cmd", "w", encoding="utf-8") as fp:
         fp.write("\n".join(command))
+    if started is not None:
+        os.utime(target + ".cmd", ns=(started, started))
 
 def write_changed(path, contents):
     if os.path.isfile(path):
@@ -120,12 +128,13 @@ def compile_shaders(force=False):
                "-depfile", outp + ".d"]
         if not force and up_to_date(outp, cmd):
             continue
+        started = time.time_ns()
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             print(f"SHADER FAIL {name} ({src}:{entry}):\n{r.stdout}\n{r.stderr}")
             sys.exit(1)
         if r.stdout.strip(): print(r.stdout.strip())
-        write_command(outp, cmd)
+        write_command(outp, cmd, started)
         any_changed = True
         print(f"  compiled {name} ({entry}/{stage})")
     # Regenerate embedded arrays if any spv changed or data missing
@@ -193,10 +202,11 @@ def compile_cpp(force=False):
         cmd += ["-MD", "-MF", o + ".d"]
         if not force and up_to_date(o, cmd):
             return o
+        started = time.time_ns()
         r = subprocess.run(cmd)
         if r.returncode != 0:
             print("COMPILE FAILED:", s); sys.exit(1)
-        write_command(o, cmd)
+        write_command(o, cmd, started)
         print(f"  cc {os.path.basename(s)} ({time.time()-t0:.1f}s)")
         return o
     jobs = max(1, int(os.environ.get("TIDELINE_JOBS", min(4, os.cpu_count() or 1))))

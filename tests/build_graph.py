@@ -33,6 +33,10 @@ def main():
         stamp = obj.stat().st_mtime_ns
         write_changed(obj,"module")
         assert obj.stat().st_mtime_ns == stamp
+        write_command(target,command,header.stat().st_mtime_ns-1_000_000)
+        assert not up_to_date(target,command)
+        write_command(target,command)
+        assert up_to_date(target,command)
         os.utime(header,ns=(stamp,stamp+2_000_000_000))
         assert not up_to_date(target,command)
         header.unlink()
