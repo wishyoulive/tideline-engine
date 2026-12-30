@@ -9,6 +9,12 @@
   `TriangleScene` acceleration structures exist and are tested, but active lighting still uses the
   raster path. Wire `TriangleScene` into lighting/shadows, add an RT on/off setting + console/F1
   toggle, and document the fallback.
+- [ ] **Performance: 4–30 fps on RTX 2050 at default settings.** Default output is 4K
+  (`3840x2160`, `render.scale 1.0`, `render.targetFps 0`) with full clouds/shadows/reflections and
+  currently runs at roughly 4–30 fps on an RTX 2050. Profile GPU/CPU frame time (coast sim, shadow
+  pages/clipmaps, clouds, reflections, main/foliage passes), remove the bottleneck and make defaults
+  hit playable frame time / the 4K60 target while keeping quality available (e.g. sensible default
+  adaptive scene scale or preset) — record measurements in `RENDER_BUDGET.md`.
 - [ ] **Native Windows / release verification.** Run the full feature + physics suites on native
   Windows with real audio playback, verify 4K60 (and 4320p / 16K–32K shadow atlas memory + thermals),
   test more GPUs, then refresh `releases/tideline.exe` + `releases/README.txt` (currently still the

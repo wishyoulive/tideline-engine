@@ -223,6 +223,11 @@ version.
   grain/salt shading, restore close-up detail and add a repeatable boulder capture/test.
 - [ ] Wire the negotiated optional Vulkan ray-query path (`TriangleScene` + budgeted acceleration
   structures) into active lighting and add an RT toggle; the default frame is still rasterized.
+- [ ] **Fix performance:** default settings currently run at roughly **4–30 fps on an RTX 2050**
+  (default 4K output, `render.scale 1.0`, `render.targetFps 0`). Profile coast sim, shadow
+  pages/clipmaps, clouds, reflections and main/foliage passes, remove bottlenecks and make defaults
+  playable near the 4K60 target while keeping full quality selectable; record measurements in
+  `docs/RENDER_BUDGET.md`.
 - [ ] Verify sustained 4K60 and full suites on native Windows with real audio playback and on
   more GPUs; measure 4320p/shadow-atlas memory limits and thermals, then refresh
   `releases/tideline.exe` + `releases/README.txt` (release binary is still the older build).
