@@ -1,5 +1,27 @@
 # Tideline Engine — TODO / Roadmap
 
+## Priority fixes / open items (read this first)
+- [ ] **Rock surface detail regression.** The refreshed `a27ea8e` golden-shore capture showed the
+  large boulder looking smoother/flatter than the previous pass. Audit rock mesh/triangulation,
+  vertex normals, strata/cavity/AO and grain/salt shaders and restore close-up rock detail; add a
+  repeatable boulder close-up capture/test so this cannot silently regress again.
+- [ ] **Ray tracing is infrastructure only.** Optional Vulkan ray-query negotiation and budgeted
+  `TriangleScene` acceleration structures exist and are tested, but active lighting still uses the
+  raster path. Wire `TriangleScene` into lighting/shadows, add an RT on/off setting + console/F1
+  toggle, and document the fallback.
+- [ ] **Native Windows / release verification.** Run the full feature + physics suites on native
+  Windows with real audio playback, verify 4K60 (and 4320p / 16K–32K shadow atlas memory + thermals),
+  test more GPUs, then refresh `releases/tideline.exe` + `releases/README.txt` (currently still the
+  older `94c3206` 4.8 MB build; latest source builds 6.11 MB at `a27ea8e`).
+- [ ] **Refresh verification docs.** Re-run suites after the latest pass and update the numbers in
+  `docs/PHYSICS_REBUILD.md` / `docs/SHORELINE.md`; the recorded 18 feature + 27 physics suite pass
+  counts predate the newest commits.
+- [ ] **Known scope limits to extend:** coupled chemistry/weather is a real but limited slice
+  (heat/brine/carbonate/calcite/air/gas, Kessler/droplet weather — not general multi-species
+  chemistry or a global climate model); planetary charts are bounded local streaming, not yet
+  arbitrary-length nested-resolution continuity; hands/crabs/shelter fabric are simple single-model
+  implementations.
+
 ## DONE — Physics engine overhaul started (backup + engine core)
 - Backup tag backup-physics-pre-overhaul / branch legacy-physics-pass3 + tar archive.
 - New independent physics engine core src/physics/engine (fixed-step real-time loop, material-derived
@@ -48,7 +70,11 @@
 
 - Implemented F1 output presets, render scale, contrast recovery, cloud quality, reflections,
   post settings, shadow resolution with VRAM estimates, fallback and live resize.
-- Remaining work includes a real hardware ray tracing path, cascades and tiled shadow pages.
+- Done: four budgeted light-space shadow clipmaps and receiver-selected 16K/32K paged sun shadows
+  with guttered filtering + clipmap fallback (`SUN_PAGES.md`); optional ray-query TriangleScene
+  infrastructure (not yet wired into active lighting).
+- Remaining: wire the ray-query/TriangleScene path into active lighting with an RT toggle, restore
+  rock close-up detail (see Priority fixes) and profile native Windows 4K60.
 
 ## DONE — Pass 3 merge/fixes (committed on main)
 - W1 optics/wind WaveUB, W2 shore state/rocks, W3 foam population, W4 acoustics, W5 clouds/terrain/post merged.
@@ -70,25 +96,67 @@ The older milestone notes below are historical. The universe section is a resear
 - [x] [Scene budgets and instancing](RENDER_BUDGET.md), [underwater lighting](COAST_OPTICS.md)
   and [storm, checkerboard and shoreline tests](SEAM_TESTS.md).
 
+## DONE — latest physics rebuild pass (88a9b48..a27ea8e)
+- **Audio:** contact sounds synthesized from impact work (`docs/CONTACT_SOUND.md`): sand blade/drop,
+  wood chop/prune, rock strike, settling boulder, shelter timber/roof impacts; surf plume/aeration
+  tracing and blended coastal-solver acoustic boundary; solver-resolution coast snapshot/backend
+  switching; 32x20 tile readback preserved.
+- **Clouds/weather:** advected cloud water/ice rendered continuously across sky/sea/shadow/aerial
+  passes (`docs/LIVE_CLOUDS.md`, `CLOUD_TRANSPORT.md`); droplet size/rain/radiative extinction
+  (`DROPLETS.md`); restartable density-weighted atmosphere coupled to coastal heat/water/optics
+  (`COAST_WEATHER.md`); cloud shadows retained.
+- **Water/foam/optics:** advected foam material displacement/age with anchored microstructure and wet
+  rims (`FOAM_MATERIAL.md`); breaker-driven wind whitecaps; filtered short waves and dispersive
+  capillary variance; spectral ocean scattering, refracted light, aerial scattering; open coastal
+  boundaries on planetary charts and spectral deep ocean on both backends (`OCEAN_EDGES.md`);
+  water appearance pre-pass and CPU/GPU display remap tests.
+- **Planet/surface:** deterministic Earth-centred surface charts and seam/pole transport
+  (`SURFACE_ROUTE.md`); off-coast relief and boulder windows (`SURFACE_RELIEF.md`,
+  `SURFACE_PLANTS.md`); geodesic river mouths and connected-basin runoff/erosion (`RIVER_CHART.md`,
+  `DRAINAGE.md`); chart travel preserving regional physics/carried objects (`--surface`,
+  `--river`, `--travel`).
+- **Coupled solids/chemistry:** heat, brine, carbonate/calcite, dissolution energy advected through
+  sand/roots/aquifer (`CARBONATE.md`, `CAPILLARY_WATER.md`, `MATERIAL_COLUMN.md`); fractured rock
+  pores hold compressible air/brine/heat and pressure-driven vents (`FRACTURE_GAS.md`); moving
+  spinning mineral fragments; undermined boulders settle at 120 Hz with buoyancy/drag/impact work
+  (`ROCK_SUPPORT.md`, `ROCK_WAKE.md`).
+- **Life/gameplay:** shoot/root junction integrity, root/crown exposure, seed dispersal and bounded
+  recruitment (`SUCCESSION.md`, `ROOT_GEOMETRY.md`); tissue water/salt/carbon balance and wind
+  torque; leaf veins/cuticle and organ optics (`FOLIAGE_OPTICS.md`, `TISSUE.md`); shore crab
+  foraging/evasion and persistent poses (`ECOLOGY.md`, `FORAGING.md`); jointed hands/grip/load
+  transfer (`GRIP.md`); food composition/digestion/salt/hydration across saves (`NUTRITION.md`);
+  deformable shelter panels with rain/snow/wind/footings/progressive failure (`FABRIC.md`,
+  `CAMP_FRAME.md`).
+- **Rendering/persistence/tooling:** four budgeted light-space shadow clipmaps plus
+  receiver-selected 32K sun shadow pages with guttered filtering and clipmap fallback
+  (`SUN_PAGES.md`, `RENDER_BUDGET.md`); grain-scale mineral/moisture detail; foliage pose delta
+  upload; lossless sparse state blocks (`STATE_BLOCK.md`), regional saves and exact coast backend
+  resume (`CPU_COAST_ARCHIVE.md`, `COAST_REMAP.md`, `PLANT_ARCHIVE.md`); optional Vulkan ray-query
+  negotiation and budgeted triangle acceleration structures (`TriangleScene`, not yet wired into
+  the active lighting pass); incremental build dependency tracking.
+
 ## Remaining engineering work
-- **Audio.** Ray tests now use the renderer's rock mesh and materials, including reflected
-  paths. A reduced 32×20 shore readback informs local sounds. Emitter-local bubble counts, depth
-  and turbulent kinetic energy are available. Finer plume tracking and a continuous
-  boundary between offshore and near-shore acoustic sources remain open.
-- **Clouds and weather.** Live weather drives rain, snow and plant responses. Heavy rain
-  under dense cloud can trigger optional lightning and delayed thunder.
-  - Currently: precomputed tileable 3D noise + weather map + Beer-Powder/self-shadow march + HG phase +
-    calibrated sun/sky ambient; in-cloud post overlay/whiteout tuned with partial neutral lighting.
-  - Added: weather3d precipitation -> `LivePhysicsRuntime::rainIntensity` (surface precipitation
-    accumulation + column rain mixing ratio) -> AudioParams rain synth feed.
-  - Added: cloud shadows on terrain/ocean/rocks (`shaders/cloud_shadow.slang`) sampling the same
-    cloud slab/weather map along the sun ray, projecting cloud cores onto the scene and modulating
-    direct sun/specular/Fresnel light.
-  - The local catchment stores snow and dissolved salts. Extend this to coupled groundwater
-    and ocean salinity, droplet spectra, full weather thermodynamics and radiative transfer.
-- **Planetary terrain**. The streamed coast derives its elevation, drainage and soils from
-  the seeded planet. Extend the local chart to free planetary traversal, global river networks,
-  nested simulation resolution and continuous atmospheric and water state across sectors.
+- **Audio.** Contact-work synthesis, plume/aeration tracing and solver boundary blending are in.
+  Still open: native Windows playback-device verification, broader material/contact catalogues,
+  and exact occlusion for moving canopy/debris.
+- **Clouds and weather.** Moving volumetric clouds, droplet spectra, radiative extinction,
+  restartable moist atmosphere and cloud shadows are in. Still open: exact multiple scattering,
+  aerosol/precipitation chemistry beyond the Kessler/droplet slice, and long-run weather validation
+  against measurements.
+- **Coupled water/chemistry.** Coastal heat/brine/carbon/carbonate, shallow aquifer/springs, root
+  uptake and rock-pore gas/heat are coupled and persisted. Still open: full reactive multi-species
+  chemistry, quantitative conservation audits across every transition, and oceanic-scale coupling.
+- **Planetary terrain.** Surface charts, poles/seams, off-coast relief/boulders, routed rivers and
+  connected-basin runoff/erosion are in. Still open: arbitrary-length nested-resolution routes and
+  continuous evolving water/vegetation/atmosphere state across many chart transitions.
+- **Rendering.** 32K paged shadows, clipmaps, grain detail, moving clouds and scene-resolution
+  colour/lighting are in. Still open: wire optional ray-query TriangleScene into active lighting
+  with an RT toggle, deeper GPU profiling on native Windows, larger forest workloads and sustained
+  4K60.
+- **DONE — extreme-state verification retained:** `tests/extreme_state.py` (4/4), swash T0/T2,
+  selftest and the expanded feature/physics suites listed in `PHYSICS_REBUILD.md` (friend's release
+  notes report 18 feature + 27 standalone physics suites passing on Linux/Radeon RX 640; native
+  Windows real-audio and other-GPU coverage still open).
 - **DONE this pass — extreme-state robustness tests:** `tests/extreme_state.py` exercises hurricane
   wind 1000 / sea 5 m / max foam entrainment / extreme aerial camera; 4/4 pass with finite sim stats,
   clean exit, no validation/NaN lines.
@@ -101,15 +169,18 @@ The older milestone notes below are historical. The universe section is a resear
   - Generalize rigid contacts to deformable bodies, continuous erosion, moving clasts,
     gas flow through cavities, and coupled heat, reaction and seepage fields.
   - Expand the seam suite across drivers, viewing angles, long integrations and changing tides.
-- **Verification.** Test on more devices, including native Windows and thermally stable 4K targets.
-- **Remaining visual polish:** cloud crispness/above-deck structure, rock geometry/material look closer to
-  old, water dark-blue/clear banding/seam continuity, underwater/refraction/caustics, wind whitecap density.
+- **Verification.** Test on more drivers/devices, native Windows real audio, multi-GPU and
+  thermally stable 4K targets; run all new feature/physics suites on Windows.
+- **Remaining visual polish:** exact wide-angle cloud multiple scattering, close-up material fidelity
+  (roots/rock pores/aged foam), biome variety and large-forest LOD performance.
 
 ## LATER — Game/content tier (user will direct tiers after physics core; reference benchmark gap)
 - Harvest and gusts can detach plant parts. Walkers can carry/drop an object and consume
   part of its stored food. Energy, hydration, wetness and fatigue feed back into movement.
-- Open items include articulated hand mechanics, branch-by-branch structural fracture,
-  nutrition and toxicity beyond salt and spoilage, and ecosystem succession.
+- Done since this note: jointed hands/grip, branch-by-branch fracture, food composition/digestion/
+  salt/hydration, seed dispersal/recruitment, crab foraging and shelter fabric failure.
+- Open items include crafting tiers, settlement/economy, more wildlife and ecosystem succession
+  beyond the current bounded recruitment and one crab species.
 
 ## DONE — Procedural cellular foliage / vegetation system
 - Engine module `src/physics/engine/foliage.{h,cpp}` (STL-only, no renderer deps):
@@ -166,9 +237,11 @@ The older milestone notes below are historical. The universe section is a resear
   visual secondary growth rings.
 
 ## SOON AFTER — Visual/world fidelity
-- Extend the existing cellular plants and intertidal ecology to additional species and biomes.
-- Improve shoreline, roots, rock close-ups, volumetric clouds, sun/flare, terrain detail, underwater.
-- RT on/off toggle; texture/shadow sizes up to 32K with warnings; quality tiers.
+- Done: 32K paged sun shadows + clipmaps, grain-scale terrain detail, spectral water/underwater,
+  moving volumetric clouds, foliage organ optics, shoreline/foam advection and quality/render scale.
+- Extend cellular plants and intertidal ecology to additional species and biomes.
+- Wire optional ray-query TriangleScene into lighting with an RT on/off toggle; profile 4K60 on
+  native Windows and multi-GPU; tree/forest LOD and large-workload budgets.
 
 ## POTENTIAL IDEAS - Whole-universe engine architecture (expanded)
 

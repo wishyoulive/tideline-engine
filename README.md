@@ -5,6 +5,7 @@ waves, sand, sky and synthesized audio respond to shared environmental condition
 beach, follow a seed-generated coast, or travel the seeded planet's surface charts and river mouths.
 Dig, plant, harvest, carry with jointed hands, eat, throw objects into the surf and build a camp.
 [Checkpoints](docs/PHYSICS_REBUILD.md) store the player, local changes and carried objects.
+Open fixes and remaining work are tracked in [`docs/TODO.md`](docs/TODO.md).
 
 ## A look at what's there
 
@@ -217,16 +218,23 @@ version.
 
 ### Still to do
 
+- [ ] **Fix rock surface detail regression** seen in the latest golden-shore capture (large boulder
+  appeared smoother/flatter than the previous pass): audit rock mesh/normals/strata/cavity/AO and
+  grain/salt shading, restore close-up detail and add a repeatable boulder capture/test.
+- [ ] Wire the negotiated optional Vulkan ray-query path (`TriangleScene` + budgeted acceleration
+  structures) into active lighting and add an RT toggle; the default frame is still rasterized.
 - [ ] Verify sustained 4K60 and full suites on native Windows with real audio playback and on
-  more GPUs; measure 4320p/shadow-atlas memory limits and thermals.
-- [ ] Wire the negotiated optional Vulkan ray-query path into active lighting (TriangleScene and
-  budgeted acceleration structures exist; the default frame stays rasterized) and add an RT toggle.
+  more GPUs; measure 4320p/shadow-atlas memory limits and thermals, then refresh
+  `releases/tideline.exe` + `releases/README.txt` (release binary is still the older build).
+- [ ] Re-run the suites and refresh verification numbers in `docs/PHYSICS_REBUILD.md` and
+  `docs/SHORELINE.md`.
 - [ ] Extend coupled atmosphere/water/chemistry toward full multiple scattering and droplet
   spectra, arbitrary-length planetary routes, nested resolutions and more biomes/species.
 - [ ] Broaden crafting, settlement/economy, animal interactions, ecosystem succession, diseases
   and the whole-universe research backlog.
 
-See [scope and open work](docs/PHYSICS_REBUILD.md) for limits by subsystem.
+See the full [TODO / priority fixes](docs/TODO.md) and [scope and open work](docs/PHYSICS_REBUILD.md)
+for limits by subsystem.
 
 ### Potential ideas — the whole-universe engine
 
