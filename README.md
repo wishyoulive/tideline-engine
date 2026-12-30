@@ -2,8 +2,9 @@
 
 Tideline is a native C++20 and Vulkan coastal sandbox. A procedural heightfield, plant tissues,
 waves, sand, sky and synthesized audio respond to shared environmental conditions. Explore the original
-beach or follow a seed-generated coast. Dig, plant, harvest, throw objects into the surf and
-build a camp. [Checkpoints](docs/PHYSICS_REBUILD.md) store the player and local changes.
+beach, follow a seed-generated coast, or travel the seeded planet's surface charts and river mouths.
+Dig, plant, harvest, carry with jointed hands, eat, throw objects into the surf and build a camp.
+[Checkpoints](docs/PHYSICS_REBUILD.md) store the player, local changes and carried objects.
 
 ## A look at what's there
 
@@ -31,19 +32,37 @@ and root cells, with leaves/fronds shaped by turgor, light, wind and salt.*
 - **Live coastal simulation** (`coastal.h/cpp`): well-balanced HLLC shallow water + Manning friction +
   Smagorinsky/TKE + sediment/Exner morphodynamics + canonical shore state + foam population; GPU
   compute backend with validated asynchronous tile readback and automatic CPU fallback.
-- **Live physics runtime** feeds the sky, wind, waves, rain audio, water optics and foliage.
-  Several research modules still run as small independent experiments.
+- **Live physics runtime** feeds the sky, wind, waves, clouds, rain audio, water optics, foliage,
+  shore crabs, food/water budgets and camps. Several research modules still run as small independent
+  experiments.
 - **Foliage generator with real plant physiology**: grass, shrubs, palms and pines built from cells;
   water/turgor, photosynthesis/respiration, carbon allocation, phototropism, geotropism, wind
   biomechanics with breakage, salt spray/rain wash-off, frost/heat stress, sand burial/erosion,
-  flowers, seed heads, coconuts and pine cones. Press **E** near a ripe organ to harvest it as a
-  rigid ballistic body.
-- **Rendered world**: procedural terrain and granular sand, pebble geometry, shared ocean/swash water
-  shader with reflection/turbidity/scattering, sky + volumetric clouds + cloud shadows, foam and wet
-  sand, GPU-skinned foliage with shadows, procedural bark/leaf/flower/coconut shading.
+  lateral roots and crown exposure, seed dispersal/recruitment, tissue water/salt/carbon balance,
+  detailed leaf veins/cuticle, flowers, seed heads, coconuts and pine cones. Press **E** near a ripe
+  organ to harvest it as a rigid ballistic body.
+- **Hands, food and shelters**: joint-limited hands pick up, carry and throw bodies with load
+  transfer and slip; food composition, digestion, salt burden and hydration persist. Timber shelters
+  load posts from ground and weather, move roof panels, tear and fail progressively under rain, snow
+  and wind, and can be repaired.
+- **Coupled water, rock and climate physics**: coastal and planetary basis exchanges heat, brine,
+  dissolved carbon/carbonate/calcite, shallow groundwater and spring flow; roots compete for pore
+  water and salt; fractured rock pores hold compressible air, brine, heat and pressure-driven gas
+  vents; undermined boulders settle at 120 Hz and mineral fragments carry spin and mass.
+- **Planetary surface travel**: seeded ellipsoid surface charts follow arbitrary coastlines, poles
+  and seams; off-coast relief and boulder windows stream in, routed rivers/drainage cut deterministic
+  banks and materials, and regional physics and carried objects move between charts. See
+  `--surface`, `--river`, `--travel` and the [surface notes](docs/SURFACE_ROUTE.md).
+- **Rendered world**: procedural terrain with grain-scale mineral/moisture detail, pebble geometry,
+  shared ocean/swash water with spectral scattering and planar reflections, moving volumetric clouds
+  shared by sky/sea/shadow, four budgeted shadow clipmaps plus receiver-selected 32K shadow pages
+  with clipmap fallback, foam material advection/age and wet rims, wet sand, GPU-skinned foliage,
+  procedural bark/leaf/flower/coconut shading and scene-resolution colour with pixel-accurate UI.
 - **Audio without samples**: procedural surf, foam pops, wind, rain hiss, footsteps on granular
-  media, thunder and forest echo. Acoustic rays intersect the same triangles used to draw the rocks.
-  Local foam, wetness and inundation influence shoreline sounds.
+  media, thunder, forest echo and contact sounds synthesized from actual impact work (sand blade,
+  wood chop, rock strike, settling boulder, shelter roof/frame). Acoustic rays intersect the same
+  triangles used to draw the rocks. Local foam, wetness, inundation and aeration drive shoreline and
+  surf sounds, with a blended solver boundary.
 - **In-game tooling**: F1 settings panel (graphics, water/sky, simulation, camera), `~` console for
   live parameter edits, debug views, headless screenshots and deterministic state dumps.
 
@@ -72,12 +91,15 @@ On Linux, use `python3` and `build/tideline`. The same headless options work on 
 build/tideline --shot shore.png --resolution 1080p --preset 1
 build/tideline --seed 7 --shot rain.png --resolution 720p --preset 3 --exec "set weather.precipitation 1; set weather.airTempC 12; set sky.clouds 0.96"
 build/tideline --resolution 720p --warmup 8 --bench 60 --preset 1
+build/tideline --surface 19.5 -154.9 --seed 1337 --shot coast.png
+build/tideline --river 19.5 -154.9 --seed 1337 --travel 19.7 -154.7 --save route.sav
 ```
 
 `--seed` accepts integers from 0 through 4294967295. The default, 1337, preserves the original
 beach layout. New seeds vary the bay, dunes, substrate, boulder clusters, pebble distribution and
-plant placement. `--resolution` accepts 540p, 720p, 1080p, 1440p and 2160p. Custom dimensions
-are available with `--width` and `--height`. For build parallelism set `TIDELINE_JOBS`.
+plant placement. `--resolution` accepts 540p, 720p, 1080p, 1440p and 2160p (4320p renders as a
+custom dimension). Custom dimensions are available with `--width` and `--height`. `--live` steps the
+coupled 3D atmosphere in headless captures. For build parallelism set `TIDELINE_JOBS`.
 
 ### Start a persistent game
 
@@ -104,7 +126,7 @@ For an independent headless [orbital survey](docs/MISSION.md), use
 - **WASD** moves, **F** switches walk/fly in Sandbox, **Shift** runs, **Space** jumps on land. Deep water triggers swimming. Fly up/down with **Space/Ctrl**.
 - **1–4** — camera presets (Golden shore, Wet sand, Swash close, Dune overlook)
 - **E** — harvest nearby reproductive parts. Strong gusts can also detach them.
-- **G** in walk mode — pick up or drop a nearby detached part. Flying releases it.
+- **G** in walk mode — pick up or drop a nearby detached part with the joint-limited hands. Flying releases it.
 - **X** in walk mode — eat a portion of a held edible part. Rest to recover from exertion.
 - **T** throws the held item. **U** stows it or retrieves the last stowed item.
 - **Q / B** dig or deposit sand in front of you. **M** strikes a boulder under the crosshair.
@@ -156,6 +178,22 @@ version.
   live shadow-map resize, rain audio driven by weather, cloud shadows, extreme-state test suite,
   selftests modernised.
 
+### Latest planetary / physics rebuild pass (through `a27ea8e`)
+
+- Foam material/age advection, wind whitecaps driven by breakers, moving volumetric clouds shared
+  across sky/sea/shadow/aerial passes, spectral ocean scattering and capillary ripple variance.
+- Grain-scale mineral/moisture detail, four shadow clipmaps and receiver-selected 32K paged sun
+  shadows with guttered filtering and clipmap fallback.
+- Heat/brine/carbonate/calcite exchange, shallow aquifer and springs, root water/salt/carbon
+  budgets, fracture gas/rock pores, moving mineral fragments and 120 Hz undermined-boulder settling.
+- Planetary surface charts with poles/seam transport, off-coast relief and boulder windows, routed
+  geodesic rivers/drainage, open chart coasts and regional saves preserving canopy/wildlife/carried
+  objects; lossless state blocks and exact coast backend switching.
+- Jointed hands/grip, food composition/digestion/salt/hydration, deformable shelter panels and
+  progressive rain/snow/wind failure, shore crab foraging/evasion and persistence.
+- Contact sounds synthesized from impact work, solver-boundary surf aeration audio, tissue/canopy
+  optics and wind torque, incremental build dependency tracking and optional ray-query negotiation.
+
 ### Completed on the shoreline branch
 
 - [x] Mesh and material based acoustic obstruction and reflection, with local solver inputs for surf,
@@ -179,14 +217,14 @@ version.
 
 ### Still to do
 
-- [ ] Extend the shared contact and coastal state to deformable bodies, moving rock fragments,
-  fracture gas flow, fully coupled chemistry, radiative transfer and cloud microphysics.
-- [ ] Stream arbitrary planetary routes and retain exact evolving water, vegetation and atmosphere
-  state across windows. Add global rivers, drainage and more biomes.
-- [ ] Broaden nutrition, crafting, structural damage, ecosystem succession and animal interactions.
-  Improve root detail, close-up materials, foam and lighting across quality settings.
-- [ ] Measure sustained 4K60 across devices and native Windows. Add tiled 32K shadows,
-  hardware ray tracing and larger forest workloads.
+- [ ] Verify sustained 4K60 and full suites on native Windows with real audio playback and on
+  more GPUs; measure 4320p/shadow-atlas memory limits and thermals.
+- [ ] Wire the negotiated optional Vulkan ray-query path into active lighting (TriangleScene and
+  budgeted acceleration structures exist; the default frame stays rasterized) and add an RT toggle.
+- [ ] Extend coupled atmosphere/water/chemistry toward full multiple scattering and droplet
+  spectra, arbitrary-length planetary routes, nested resolutions and more biomes/species.
+- [ ] Broaden crafting, settlement/economy, animal interactions, ecosystem succession, diseases
+  and the whole-universe research backlog.
 
 See [scope and open work](docs/PHYSICS_REBUILD.md) for limits by subsystem.
 
