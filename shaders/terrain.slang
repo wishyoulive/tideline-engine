@@ -355,7 +355,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float3 skyAmb = skyIrradiance(skyTex, sampSky, L) / PI;
     float3 amb = skyAmb + sunRad * saturate(L.y) * float3(0.020, 0.014, 0.008);
     if (camUnder) {
-        float wpSurf = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
+        float wpSurf = u.p6.y>sea ? u.p6.y :
+            waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
         float wDepth = max(wpSurf - wp.y, 0.0);
         // Account for the air-to-water cosine change in the beam. A low
         // sun has much less energy per square metre, even after refraction.

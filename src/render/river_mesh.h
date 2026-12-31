@@ -8,10 +8,12 @@ struct SurfaceRiverStrip;
 
 struct RiverVertex {
     float x,stage,z;                    // local position, stage above mean sea level (m)
-    float station,across,halfWidth;     // downstream and signed right (m), bank at |across|=halfWidth
+    float station,across,halfWidth;     // downstream offset and signed right (m), bank at |across|=halfWidth
     float velocityX,velocityZ,oceanBlend; // local flow (m/s), 1 at a true sea outlet
+    float stationBase=0; // whole 256 m blocks, identical for every vertex of one strip
+    double stationM() const { return double(stationBase)+station; }
 };
-static_assert(sizeof(RiverVertex)==9*sizeof(float));
+static_assert(sizeof(RiverVertex)==10*sizeof(float));
 
 struct RiverMesh {
     std::vector<RiverVertex> vertices;

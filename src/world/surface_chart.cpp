@@ -182,8 +182,8 @@ bool buildSurfaceChart(World& world,const phys::PlanetTerrain& planet,int64_t re
         }else c.name=k==1?"Low traverse":k==2?"Ground detail":"Surface overview";
         const float h=world.heightAt(c.x,c.z);
         float floor=std::max({h,world.rockTopAt(c.x,c.z),0.0f});
-        if(world.rivers() && h>0){
-            auto channel=world.rivers()->sample(c.x,c.z);
+        if(world.rivers()){
+            auto channel=world.rivers()->water(c.x,c.z,h,0);
             if(channel.depthM>0) floor=std::max(floor,float(channel.stageM));
         }
         c.eyeHeight+=floor-h+(k==3?35.0f:0.0f);

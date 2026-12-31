@@ -265,6 +265,13 @@ bool SurfaceRivers::build(const phys::PlanetTerrain& planet,const SurfaceFrame& 
     return true;
 }
 
+double SurfaceRiverStrip::mouthWeight(double station) const {
+    if(!outlet || points.empty()) return 0;
+    const double reach=std::clamp(0.5*points.back().widthM,32.,160.);
+    const double u=std::clamp(1-(lengthM-station)/reach,0.,1.);
+    return u*u*(3-2*u);
+}
+
 SurfaceRiverSample SurfaceRiverStrip::section(double x,double z,double& bankGrade) const {
     const double side=axisZ*x-axisX*z;
     if(side<sideMin-1.2*gradeLimit || side>sideMax+1.2*gradeLimit) return {};
@@ -305,7 +312,7 @@ SurfaceRiverSample SurfaceRiverStrip::section(double x,double z,double& bankGrad
     const double shape=depth*(1+mix(a.skew,b.skew)*r);
     bankGrade=width>0 ? 4*shape/width : 0;
     return {cell,mix(a.stageM,b.stageM),shape*(1-r*r),width,across,d,vx,vz,
-            d<0 ? mix(a.velocityMps,b.velocityMps) : 0};
+            d<0 ? mix(a.velocityMps,b.velocityMps) : 0,mix(mouthWeight(a.stationM),mouthWeight(b.stationM))};
 }
 
 SurfaceRiverSample SurfaceRivers::sample(double x,double z) const {
@@ -317,6 +324,33 @@ SurfaceRiverSample SurfaceRivers::sample(double x,double z) const {
         if(s.bankM<=8+0.22*s.widthM && prefer(s,best)) best=s;
     }
     return best;
+}
+
+SurfaceRiverSample SurfaceRivers::water(double x,double z,double bed,double tide) const {
+    auto s=sample(x,z);
+    s.stageM+=tide*s.oceanBlend;
+    if(s.cell<0 || !(s.bankM<0 && s.stageM>tide && s.stageM>bed)) return {};
+    s.depthM=s.stageM-bed;
+    return s;
+}
+
+double SurfaceRivers::mirrorStage(double x,double z,double tide) const {
+    // The projected mirror is exact at the nearest section. The shader
+    // fades back to the sky as the channel departs from the tangent plane.
+    double best=1e30,level=tide;
+    for(const auto& strip:strips_) for(size_t i=1;i<strip.points.size();++i){
+        const auto& a=strip.points[i-1];
+        const auto& b=strip.points[i];
+        double dx=b.x-a.x,dz=b.z-a.z;
+        double t=std::clamp(((x-a.x)*dx+(z-a.z)*dz)/std::max(dx*dx+dz*dz,1e-16),0.,1.);
+        double px=a.x+t*dx-x,pz=a.z+t*dz-z;
+        double d=px*px+pz*pz;
+        if(d>=best) continue;
+        best=d;
+        level=std::lerp(a.stageM+strip.mouthWeight(a.stationM)*tide,
+                        b.stageM+strip.mouthWeight(b.stationM)*tide,t);
+    }
+    return std::max(level,tide);
 }
 
 bool SurfaceRivers::carve(double x0,double z0,int nx,int nz,std::span<float> heights) const {

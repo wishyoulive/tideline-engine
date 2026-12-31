@@ -173,6 +173,19 @@ void nodes(const PlanetTerrain& planet) {
         const auto& p=strip.points.back();
         CHECK(p.stationM==strip.lengthM && p.stageM==0 && std::hypot(p.x,p.z)<0.02);
         CHECK(rivers.sample(p.x+p.dirX,p.z+p.dirZ).cell<0);
+        CHECK(strip.mouthWeight(p.stationM)==1 && strip.mouthWeight(p.stationM-170)==0);
+        bool mixing=false;
+        for(const auto& q:strip.points) {
+            double blend=strip.mouthWeight(q.stationM);
+            if(blend<0.01 || blend>0.99) continue;
+            auto w=rivers.water(q.x,q.z,-5,-1);
+            CHECK(w.depthM>0 && std::abs(w.oceanBlend-blend)<1.e-6);
+            CHECK(std::abs(w.stageM-(q.stageM-blend))<1.e-6);
+            CHECK(!rivers.water(q.x,q.z,q.stageM+1,-1).depthM);
+            CHECK(!rivers.water(q.x,q.z,-1,q.stageM/(1-blend)+2).depthM);
+            mixing=true;
+        }
+        CHECK(mixing);
     }
     CHECK(rivers.build(planet,{cells[5586].center,42}));
     CHECK(rivers.sample(0,0).depthM>0 && cells[5586].center.latDeg<-80);

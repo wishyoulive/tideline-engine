@@ -465,7 +465,12 @@ private:
     void configureSunPages(int requested);
     int shadowCasters=-1;
     unsigned shadowMask=0;
-    float seaLevel = 0.0f;
+    float seaLevel = 0.0f, mirrorHeight = 0.0f;
+    Buf riverVB{}, riverIB{};
+    uint32_t riverIndexCount = 0;
+    VkPipeline pipeRiver = VK_NULL_HANDLE;
+    bool rebuildRiver();
+    void drawRiver(VkCommandBuffer cmd) const;
 
     // swash sim state
     int swashCur = 0;

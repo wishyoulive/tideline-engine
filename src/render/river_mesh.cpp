@@ -107,15 +107,13 @@ struct Segment {
         auto half=Point{mix(a->halfX,b->halfX),mix(a->halfZ,b->halfZ)};
         auto v=flow*mix(a->velocityMps,b->velocityMps);
         double station=mix(a->stationM,b->stationM);
-        double blend=0;
-        if(strip.outlet){
-            double reach=std::clamp(0.5*strip.points.back().widthM,32.,160.);
-            double u=std::clamp(1-(strip.lengthM-station)/reach,0.,1.);
-            blend=u*u*(3-2*u);
-        }
+        // A full reach can be hundreds of kilometres long. Split off a
+        // common block before rounding so millimetre ripples still move.
+        double base=256*std::floor(strip.points.front().stationM/256);
+        double blend=mix(strip.mouthWeight(a->stationM),strip.mouthWeight(b->stationM));
         return {float(p.x),float(mix(a->stageM,b->stageM)),float(p.z),
-                float(station),float(cross(p-centre,flow)),float(cross(half,flow)),
-                float(v.x),float(v.z),float(blend)};
+                float(station-base),float(cross(p-centre,flow)),float(cross(half,flow)),
+                float(v.x),float(v.z),float(blend),float(base)};
     }
 };
 

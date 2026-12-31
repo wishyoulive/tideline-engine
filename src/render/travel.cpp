@@ -1,5 +1,6 @@
 #include "render/renderer.h"
 #include "world/surface_chart.h"
+#include "world/surface_river.h"
 #include "sim/checkpoint.h"
 #include "core/params.h"
 #include <algorithm>
@@ -58,15 +59,22 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
     const auto destination=route.destination;
     const float tide=Params::I().getf("ocean.tide",0);
     const double oldG=world->site.gravity;
-    const float clearance=cam.pos.y-std::max(tide,world->heightAt(cam.pos.x,cam.pos.z));
+    auto groundAt=[&](float x,float z){
+        float bed=world->heightAt(x,z);
+        if(auto* rivers=world->rivers();rivers && swashInitMode==SwashInitMode::Beach){
+            auto channel=rivers->water(x,z,bed,tide);
+            if(channel.depthM>0) return float(channel.stageM);
+        }
+        return std::max(tide,bed);
+    };
+    const float clearance=cam.pos.y-groundAt(cam.pos.x,cam.pos.z);
     auto position=[&](){
         const float oldY=cam.pos.y;
         cam.pos.x=float(route.to.x);
         cam.pos.z=float(route.to.z);
         cam.yawDeg=float(route.yawDeg);
         if(relocate){
-            const float ground=std::max({world->heightAt(cam.pos.x,cam.pos.z),
-                                         world->rockTopAt(cam.pos.x,cam.pos.z),tide});
+            const float ground=std::max(groundAt(cam.pos.x,cam.pos.z),world->rockTopAt(cam.pos.x,cam.pos.z));
             cam.pos.y=ground+std::max(0.15f,clearance);
         }
         if(session){
@@ -110,13 +118,14 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
     }
     reorient(route.turnDeg);
     uploadWorldData();
-    // Terrain and ocean share their existing grid buffers. Only rock geometry
-    // and its collision BVH change with the resident procedural records.
+    // Terrain and ocean share grid buffers. Rebuild chart-specific channels,
+    // rock geometry and its collision BVH from the resident records.
     g.destroyBuffer(rockVB);
     g.destroyBuffer(rockIB);
     clasts.clear();
     rebuildClasts();
     generateMeshes(true);
+    if(!rebuildRiver()) return false;
     foliageAccum = 0;
     foliageRanges.clear();
     foliagePlantRange.clear();

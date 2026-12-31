@@ -39,7 +39,7 @@ struct FrameUB {
     float4 p3;           // x=wetness, y=rippleScale, z=skyHaze, w=cloudCover
     float4 p4;           // x=exposure, y=bloom, z=grain, w=vignette
     float4 p5;           // x=passMode, y=open ocean, z=shore.capillary [m], w=shadowStrength
-    float4 p6;           // x=near, y=far, z=?, w=?
+    float4 p6;           // x=near, y=channel stage at eye or tide, z=debug view, w=submerged
     float4 p7;           // x=shadowBias, y=inverse atlas width, z=sun page pitch or zero, w=foam population
     float4 p8;           // x=particles.dust, y=particles.spray, z=?, w=?
     float4 p9;           // scene xy=strike XZ, z=mirrorY; post and compute reuse this slot
@@ -776,7 +776,7 @@ float3 waterBodyRadiance(float3 dir, float3 sunRad, float3 skyAmb) {
     float3 L = (Ed * lerp(1.0,phase,0.10) + E_sky * 0.92) * WATER_RRS;
     // Depth of the eye controls ambient illumination of the whole volume.
     // Every background and surface must approach this same directional limit.
-    float eyeDepth = max(0.0, u.p1.z - u.camPosTime.y);
+    float eyeDepth = max(0.0, u.p6.y - u.camPosTime.y);
     return L * (UW_READ_GAIN * (0.45 + 1.15 * up * up)) * exp(-WATER_KD * eyeDepth);
 }
 float3 skyAmbientUp(Texture2D<float4> skyTex, SamplerState smp) {
@@ -891,7 +891,7 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     float3 skyRefl = sampleSky(skyTex,sampSky,R);
     float3 refl = skyRefl;
     if (u.p18.y>0.0 && planarStrength>0.0) {
-        float tPlane = (u.p1.z-wp.y)/max(R.y,0.03);
+        float tPlane = (u.p9.z-wp.y)/max(R.y,0.03);
         float3 flatR = float3(-V.x,V.y,-V.z);
         float offset = dist * lerp(0.36,0.94,smoothstep(7.0,85.0,dist));
         float3 hit = wp + R*clamp(tPlane,-0.16*dist,0.16*dist) + (R-flatR)*offset;

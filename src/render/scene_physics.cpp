@@ -1,5 +1,6 @@
 #include "render/renderer.h"
 #include "core/params.h"
+#include "world/surface_river.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -65,6 +66,19 @@ phys::Surface Renderer::surfaceAt(double x, double z) const {
             if (speed>20) s.current *= 20/speed;
         }
     };
+    if(const auto* rivers=world->rivers();rivers && swashInitMode==SwashInitMode::Beach){
+        const auto& p=Params::I();
+        auto r=rivers->water(x,z,s.bed,p.get("ocean.tide",0));
+        if(r.depthM>0){
+            s.depth=r.depthM;
+            s.wetness=1;
+            s.current={r.velocityMps*r.dirX,0,r.velocityMps*r.dirZ};
+            s.salinity=std::clamp(p.get("ocean.salinity",35)*r.oceanBlend,0.,265.);
+            s.surfaceC=std::lerp(std::clamp(s.surfaceC,0.,40.),p.get("ocean.temperatureC",18),r.oceanBlend);
+            s.conductivitySm=phys::column_detail::liquidSigma(s.salinity,s.surfaceC);
+            return s;
+        }
+    }
     if(openOcean){
         const double h=Params::I().get("ocean.tide",0)-s.bed;
         s.depth=std::max(0.,h+evalWaveHeightCpu(float(x),float(z),waterClock,float(h)));

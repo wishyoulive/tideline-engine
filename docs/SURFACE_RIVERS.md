@@ -21,7 +21,11 @@ A valid chart can contain no reaches. For a wet sample, the mean water level in 
 above sea level is `water.stageM`, the bed is `water.stageM - water.depthM` and the local
 horizontal current in metres per second is `water.velocityMps * (water.dirX, water.dirZ)`.
 Dry points in the bank have zero depth and velocity. `cell == -1` denotes a point beyond the
-sampled reach and its near bank.
+sampled reach and its near bank. For a gameplay contact use
+`rivers.water(x, z, bedM, tideM)` to intersect the stage with the current edited bed.
+The returned depth is zero if the bed is above the free surface or a higher tide has
+submerged the reach. At a sea outlet the channel stage follows the tide over the
+final 32–160 m. The same smooth weight blends freshwater and seawater salinity.
 
 Every strip in `rivers.strips()` lists successive cross sections. For each point, connect
 `point.edge(-1)` and `point.edge(+1)` at `point.stageM`. The offset sign follows the geographic
@@ -30,6 +34,28 @@ triangles around bends. Their projected distance normal to flow is the physical 
 The strips include a grading margin outside the chart. Clip to the local terrain and handle
 overlap at confluences. The point sampler chooses the higher water surface on overlap and the
 deeper channel in a tie.
+
+## Rendering and contact
+
+`buildRiverMesh` resolves overlapping reaches by stage and clips the result to the
+active terrain. A bounded fallback uses the depth buffer for unusually complex
+junctions. Each strip carries a shared station origin in whole 256 m blocks.
+This keeps ripple motion smooth even hundreds of kilometres downstream. The shader
+uses finite-depth gravity and surface tension for wave speeds, advects eddies
+with the current and adds white water where the flow becomes supercritical.
+Inland mirrors use the nearest section level. The reflection blends back to sky
+over a large change in elevation. On coastal charts the ocean keeps its mirror.
+
+The renderer uses the same channel in buoyancy, player immersion, waypoint
+clearance, current, conductivity and water temperature queries. A camera below
+the stage sees refracted sky and attenuation. `debug.view 4` shows water depth
+and `debug.view 11` shows speed in red with the X/Z direction in green and blue.
+Both diagnostics use the scene depth buffer.
+
+Run `python3 tests/run_features.py surface_river river_mesh` for sampling, tidal
+mixing, banks and geometry. After a Linux build, `python3 tests/run_water_contact.py`
+visits a channel on each coastal backend and checks the same current and immersion
+depth before and after a round trip to the deep ocean.
 
 ## Where to inspect the geometry
 
@@ -67,8 +93,9 @@ downstream. A point 20 m ahead in each view falls inside the water.
 * Carving grades the banks to meet existing terrain and leaves every original ocean cell
   unchanged. At the coarse land boundary the geometric sample should be masked against
   the original sea. The terrain fit can grade both cuts and embankments, particularly
-  around filled depressions. It does not route a new runoff event, simulate tides or
-  solve floodplain storage. Rounded caps beyond the measured reach close the geometry
+  around filled depressions. The marine boundary imposes a tidal stage. Backwater
+  propagation, floodplain storage, and event-scale changes to this mean discharge
+  remain open. Rounded caps beyond the measured reach close the geometry
   at springs and junctions.
 * `tests/surface_river.cpp` integrates cross sections, compares rotated chart overlaps across
   the date line, checks polar reaches, junctions, outlet elevations, crop equivalence and

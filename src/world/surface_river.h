@@ -12,6 +12,7 @@ struct SurfaceRiverSample {
     double stageM=0, depthM=0, widthM=0;
     double acrossM=0, bankM=0; // signed from centre, signed from bank (wet < 0)
     double dirX=0, dirZ=0, velocityMps=0;
+    double oceanBlend=0; // mouth connection to local tide and salinity
 };
 
 struct SurfaceRiverPoint {
@@ -30,6 +31,7 @@ struct SurfaceRiverStrip {
     // Increasing station, clipped to the local window plus a grading halo.
     // A spring or junction has a rounded cap outside [0,lengthM].
     std::vector<SurfaceRiverPoint> points;
+    double mouthWeight(double stationM) const;
 private:
     friend class SurfaceRivers;
     double axisX=0,axisZ=0,invPitch=0,gradeLimit=0;
@@ -49,6 +51,10 @@ public:
     // Returns cell=-1 beyond the channel and its near bank. Samples are
     // geometric. Pre-existing ocean cells take precedence when carving.
     SurfaceRiverSample sample(double x,double z) const;
+    // Intersect the water surface with the actual (possibly edited) bed.
+    // A higher sea surface takes precedence at submerged outlets.
+    SurfaceRiverSample water(double x,double z,double bed,double tide) const;
+    double mirrorStage(double x,double z,double tide) const;
 
     // Apply once to the original metre-spaced relief, row-major (X first).
     // Rejected grids and pre-existing sea elevations are left untouched.

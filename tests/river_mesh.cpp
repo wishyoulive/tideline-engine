@@ -69,7 +69,7 @@ Hit sample(const RiverMesh& mesh,float x,float z){
         auto at=[&](float x,float y,float z){return (x*u+y*v+z*w)/(u+v+w);};
         ++h.layers;
         h.stage=at(a.stage,b.stage,c.stage);
-        h.station=at(a.station,b.station,c.station);
+        h.station=at(a.stationM(),b.stationM(),c.stationM());
         h.across=at(a.across,b.across,c.across);
         h.vx=at(a.velocityX,b.velocityX,c.velocityX);
         h.vz=at(a.velocityZ,b.velocityZ,c.velocityZ);
@@ -94,9 +94,17 @@ void synthetic(){
     auto mesh=buildRiverMesh(strips,8);
     assert(!mesh.overlapping && verify(mesh,8,true)==9*16);
     for(auto& p:mesh.vertices){
-        assert(p.station==p.z+12 && p.across==p.x && p.halfWidth==3);
+        assert(p.stationM()==p.z+12 && p.across==p.x && p.halfWidth==3);
         assert(p.stage==11-0.125*p.z && p.oceanBlend==0);
         assert(p.velocityX==0 && p.velocityZ==2);
+    }
+    auto far=strips;
+    for(auto& p:far.front().points) p.stationM+=700000.0005;
+    auto distant=buildRiverMesh(far,8);
+    assert(distant.vertices.size()==mesh.vertices.size());
+    for(auto& p:distant.vertices){
+        assert(std::abs(p.stationM()-(p.z+12+700000.0005))<2.e-5);
+        assert(std::fmod(p.stationBase,256)==0);
     }
     // Two perpendicular streams whose stage ordering reverses inside
     // their intersection. Count the overlap once, including the apron.

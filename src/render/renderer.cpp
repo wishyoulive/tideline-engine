@@ -1,5 +1,6 @@
 #include "sim/checkpoint.h"
 #include "sim/river.h"
+#include "world/surface_river.h"
 #include "physics/engine/timestep.h"
 #include "physics/engine/succession.h"
 #include "render/renderer.h"
@@ -423,6 +424,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     createDescriptorSets();
     fprintf(stderr,"[dbg] createPipelines...\n"); fflush(stderr);
     createPipelines();
+    if(!rebuildRiver()) return false;
     if(!pipePost || !pipePostScene || !pipeResolve || !pipeGrip){
         fprintf(stderr,"[vk] Failed to create display pipelines\n");
         return false;
@@ -485,6 +487,10 @@ void Renderer::shutdown(){
     gpu->waitIdle();
     shutdownSwapchain();
     destroyRayLighting();
+    if(pipeRiver) vkDestroyPipeline(gpu->device,pipeRiver,nullptr);
+    pipeRiver=VK_NULL_HANDLE;
+    gpu->destroyBuffer(riverVB);
+    gpu->destroyBuffer(riverIB);
     for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
@@ -1679,7 +1685,10 @@ void Renderer::buildClipMatrices(const CameraState& cam){
     M4 view = lookAt(cam.pos, cam.pos + fwd, up);
     M4 clip = proj * view;
     matRows(clip, clipMain);
-    M4 clipR=mirrorProjection(clip,seaLevel,cam.pos.y,std::tan(0.5f*fov),fwd,up);
+    mirrorHeight=seaLevel;
+    if(riverIndexCount && swashInitMode==SwashInitMode::Beach && minimumTerrain>seaLevel+10.f)
+        mirrorHeight=float(world->rivers()->mirrorStage(cam.pos.x,cam.pos.z,seaLevel));
+    M4 clipR=mirrorProjection(clip,mirrorHeight,cam.pos.y,std::tan(0.5f*fov),fwd,up);
     matRows(clipR,clipRefl);
 
     // sun / shadow camera
@@ -1980,7 +1989,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     float tanH = std::tan(radians(cam.fovDeg) * 0.5f);
     float aspect = (float)pw/(float)ph;
     V3 cp = cam.pos;
-    if(passMode == 1) cp.y = 2.0f*seaLevel - cp.y;
+    if(passMode == 1) cp.y = 2.0f*mirrorHeight - cp.y;
     if(camPosOverride.x != 0.0f || camPosOverride.y != 0.0f || camPosOverride.z != 0.0f) cp = camPosOverride;
     setRows(d, U_SUNVP0, shadows.tiles[0].clip);
     set4(d, U_CAMPOS, cp.x, cp.y, cp.z, (float)time);
@@ -2002,14 +2011,20 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     float camBed = world ? world->heightAt(cam.pos.x, cam.pos.z) : -5.0f;
     float camWaveH = evalWaveHeightCpu(cam.pos.x, cam.pos.z, (float)time, tideNow - camBed);
     float camSurf = tideNow + camWaveH;
-    if(passMode == 0){
-        if(cam.pos.y < camSurf - 0.003f) camUnderFlag = 1.0f;
+    float channel=tideNow;
+    if(riverIndexCount && swashInitMode==SwashInitMode::Beach){
+        const auto r=world->rivers()->water(cam.pos.x,cam.pos.z,camBed,tideNow);
+        if(r.depthM>0){
+            channel=float(r.stageM);
+            camSurf=std::max(camSurf,channel);
+        }
     }
     if(passMode == 0){
+        if(cam.pos.y < camSurf - 0.003f) camUnderFlag = 1.0f;
         lastCamUnder = camUnderFlag > 0.5f;
         lastCamDepth = std::max(0.0f, camSurf - cam.pos.y);
     }
-    set4(d, U_P6, 0.15f, 30000.0f, (float)P.get("debug.view", 0.0), camUnderFlag);
+    set4(d, U_P6, 0.15f, channel, (float)P.get("debug.view", 0.0), camUnderFlag);
     set4(d, U_P7, P.getf("shadow.bias", 0.000004f), 1.0f/SH,
          fbSunPages ? 56.f/SunClipmaps::resolution(int(P.get("shadow.size",2048))) : 0.f,
          (float)P.get("swash.foam.population", 1.0));
@@ -2026,7 +2041,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     waterBand(U_WATER_DIFFUSE,waterLight.diffuse,waterLight.index[1]);
     waterBand(U_WATER_RETURN,waterLight.reflectance,waterLight.index[2]);
     // Scene p9.w carries spray salinity. Post and compute overwrite p9 in their own copies.
-    set4(d, U_P9, strike.x, strike.z, seaLevel, P.getf("ocean.salinity", 35.0f));
+    set4(d, U_P9, strike.x, strike.z, mirrorHeight, P.getf("ocean.salinity", 35.0f));
     float wa = (float)P.get("wind.angle", 0.0);
     set4(d, U_P10, playerFeet.x, playerFeet.y, playerFeet.z, playerSpeed);
     set4(d, U_P11, playerVel.x, playerVel.y, playerVel.z, playerFootImpulse);
@@ -2150,7 +2165,8 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     g.writeBuffer(uboSim, &frame, sizeof(frame));
     UboData d = frame;
     set4(d, U_P0, (float)RW, (float)RH, 1.0f/RW, 1.0f/RH);
-    d.f[U_CAMPOS][1] = 2*seaLevel - cam.pos.y;
+    d.f[U_CAMPOS][1] = 2*mirrorHeight - cam.pos.y;
+    d.f[U_P1][2] = mirrorHeight;
     d.f[U_CAMFWD][3] = d.f[U_P5][0] = 1.0f;
     d.f[U_P6][3] = 0;
     setRows(d, U_CLIP0, clipRefl);
@@ -2631,7 +2647,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                 const float radius=std::sqrt(b.halfX*b.halfX+b.halfY*b.halfY+b.halfZ*b.halfZ);
                 auto feature=pass>=2
                     ? detail::Sample{1/tiles[pass-2].texel,0.5f,!detailView.enabled}
-                    : detailView.sample({b.x,pass ? 2*seaLevel-y : y,b.z},radius);
+                    : detailView.sample({b.x,pass ? 2*mirrorHeight-y : y,b.z},radius);
                 int& level=b.level[pass];
                 level=feature.meshLevel(b.error[0]*sensitivity,b.error[1]*sensitivity,level);
                 // Match the base triangles used by the visibility rays.
@@ -2683,7 +2699,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             if(!dr.visible) continue;
             bool coarse=shadowPass && pass!=pageView && detailView.enabled && tiles[pass-2].texel>0.075f;
             if(!shadowPass){
-                if(pass) center.y=2*seaLevel-center.y;
+                if(pass) center.y=2*mirrorHeight-center.y;
                 auto feature=detailView.sample(center,dr.radius);
                 if(pass) feature.pixelsPerMetre*=float(RH)/std::max(1,VH);
                 dr.level[pass]=feature.meshLevel(0.05f,1e8f,dr.level[pass]);
@@ -2798,7 +2814,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                         minimumTerrain>seaLevel+10.f && params.get("debug.view",0)==0;
     const bool fixedTerrain = params.get("render.terrainVariants",1)>0.5 &&
                               params.get("debug.view",0)==0 && params.get("debug.surface",0)==0;
-    const bool reflect=!skyOnly && !inland && params.get("refl.enabled",1)>0;
+    const bool reflect=!skyOnly && (!inland || riverIndexCount) && params.get("refl.enabled",1)>0;
     const bool layeredMirror=reflect && renderSkyLayer(cmd,true);
     mark(cmd,MirrorLayer);
     // ---- reflection pass (planar mirror): sky + terrain + rocks with mirrored clip matrix
@@ -2889,7 +2905,10 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             mark(cmd,Rocks);
             if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, 0, pipeFoliage, dsetMain);
             mark(cmd,Canopy);
-            if(!mineralView) drawWater(false);
+            if(!mineralView){
+                drawWater(false);
+                drawRiver(cmd);
+            }
         }else if(breakdown){
             for(auto s:{WaterDepth,Ground,Rocks,Canopy}) mark(cmd,s);
         }
