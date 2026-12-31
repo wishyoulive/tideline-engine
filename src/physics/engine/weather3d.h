@@ -36,8 +36,8 @@
 //     ozone 9.6 um + cloud absorption/emission), exact Schwarzschild isothermal
 //     layer emission. Surface albedo/emission and heating-rate coupling.
 //   * Explicit time integration: two-stage Heun (RK2) with exact discrete
-//     projection (variable-coefficient pressure Poisson: geometric multigrid
-//     V-cycle PCG on periodic flat domains, diagonal-preconditioned CG fallback
+//     projection (variable-coefficient pressure Poisson: direct transform on
+//     the live 8³ grid, multigrid PCG on other periodic flat domains, diagonal CG
 //     for terrain-masked or walled domains); scalar advection in conservative
 //     MUSCL flux form (van Leer limiter); operator-split microphysics,
 //     radiation and surface fluxes.
@@ -48,6 +48,7 @@
 //   v: nx*(ny+1)*nz  (face j at y = j*dy, between cells j-1 and j; periodic: v[ny]=v[0])
 //   w: nx*ny*(nz+1)  (face k at z = zf[k], between cells k-1 and k; w[0]=w[nz]=0)
 // ============================================================================
+#include <array>
 #include <cmath>
 #include <vector>
 #include <span>
@@ -443,13 +444,13 @@ private:
                                  std::vector<double>& du, std::vector<double>& dv,
                                  std::vector<double>& dw, std::vector<double>& dtke,
                                  bool computeTkeSource = true) const;
-    void computeScalarTendency(const std::vector<double>& uu, const std::vector<double>& vv,
-                               const std::vector<double>& ww, const std::vector<double>& s,
-                               const std::vector<double>& khField, bool conserveMass,
-                               std::vector<double>& ds) const;
-    void computeAdvectionOnly(const std::vector<double>& uu, const std::vector<double>& vv,
-                              const std::vector<double>& ww, const std::vector<double>& s,
-                              std::vector<double>& ds) const;
+    struct Tracer {
+        const std::vector<double>& field;
+        const std::vector<double>& diffusivity;
+        std::vector<double>& rate;
+    };
+    void computeScalarTendencies(const std::vector<double>& uu, const std::vector<double>& vv,
+                                 const std::vector<double>& ww, const std::array<Tracer,8>& fields) const;
     void project(std::vector<double>& uu, std::vector<double>& vv, std::vector<double>& ww,
                  double dt);
     void solvePoisson(std::vector<double>& x, const std::vector<double>& rhs,

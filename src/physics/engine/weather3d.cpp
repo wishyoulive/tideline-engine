@@ -1,4 +1,5 @@
 #include "physics/engine/weather3d.h"
+#include "physics/engine/weather_projection.h"
 #include <algorithm>
 #include <cmath>
 
@@ -383,8 +384,8 @@ bool WeatherModel3D::uFaceFluid(int iu, int j, int k) const {
     if (!inDomainY(j)) return false;
     int jj = cfg_.periodicY ? wrapJ(j) : j;
     if (cfg_.periodicX) {
-        int iuMod = ((iu % nx_) + nx_) % nx_;
-        int left = (iuMod - 1 + nx_) % nx_;
+        int iuMod = (iu>=0 && iu<nx_) ? iu : ((iu % nx_) + nx_) % nx_;
+        int left = iuMod ? iuMod - 1 : nx_ - 1;
         int right = iuMod;
         return k >= kbot[colidx(left, jj)] && k >= kbot[colidx(right, jj)];
     } else {
@@ -397,8 +398,8 @@ bool WeatherModel3D::vFaceFluid(int i, int jv, int k) const {
     if (!inDomainX(i)) return false;
     int ii = cfg_.periodicX ? wrapI(i) : i;
     if (cfg_.periodicY) {
-        int jvMod = ((jv % ny_) + ny_) % ny_;
-        int south = (jvMod - 1 + ny_) % ny_;
+        int jvMod = (jv>=0 && jv<ny_) ? jv : ((jv % ny_) + ny_) % ny_;
+        int south = jvMod ? jvMod - 1 : ny_ - 1;
         int north = jvMod;
         return k >= kbot[colidx(ii, south)] && k >= kbot[colidx(ii, north)];
     } else {
@@ -955,22 +956,8 @@ void WeatherModel3D::applyDiffusionTendencyMomentum(const std::vector<double>& u
         int jj = cfg_.periodicY ? wrapJ(j) : j;
         return isFluid(ii, jj, k) ? kma[cidx(ii, jj, k)] : 0.0;
     };
-    auto UC = [&](int iu, int j, int k) -> double {
-        if (k < 0 || k >= nz_ || !inDomainY(j)) return 0.0;
-        int jj = cfg_.periodicY ? wrapJ(j) : j;
-        int ii;
-        if (cfg_.periodicX) ii = ((iu % nx_) + nx_) % nx_;
-        else { if (iu < 0 || iu > nx_) return 0.0; ii = iu; }
-        return uu[uidx(ii, jj, k)];
-    };
-    auto VC = [&](int i, int jv, int k) -> double {
-        if (k < 0 || k >= nz_ || !inDomainX(i)) return 0.0;
-        int ii = cfg_.periodicX ? wrapI(i) : i;
-        int jj;
-        if (cfg_.periodicY) jj = ((jv % ny_) + ny_) % ny_;
-        else { if (jv < 0 || jv > ny_) return 0.0; jj = jv; }
-        return vv[vidx(ii, jj, k)];
-    };
+    auto UC = [&](int i,int j,int k){ return sampleU(uu,i,j,k); };
+    auto VC = [&](int i,int j,int k){ return sampleV(vv,i,j,k); };
     const double invdx2 = 1.0 / (dx_ * dx_), invdy2 = 1.0 / (dy_ * dy_), invdz2 = 1.0 / (dz_ * dz_);
 
     // ---- u faces ----
@@ -980,8 +967,8 @@ void WeatherModel3D::applyDiffusionTendencyMomentum(const std::vector<double>& u
             int jj = cfg_.periodicY ? wrapJ(j) : j;
             for (int iu = iuBegin; iu < nx_; ++iu) {
                 if (!uFaceFluid(iu, jj, k)) continue;
-                int right = cfg_.periodicX ? ((iu % nx_) + nx_) % nx_ : iu;
-                int left = cfg_.periodicX ? (right - 1 + nx_) % nx_ : iu - 1;
+                int right = iu;
+                int left = iu ? iu - 1 : nx_ - 1;
                 double uc = UC(iu, jj, k);
                 double d = 0.0;
                 // x direction: midpoints are cell centres right (east) and left (west)
@@ -1028,8 +1015,8 @@ void WeatherModel3D::applyDiffusionTendencyMomentum(const std::vector<double>& u
             for (int i = 0; i < nx_; ++i) {
                 if (!vFaceFluid(i, jv, k)) continue;
                 int ii = cfg_.periodicX ? wrapI(i) : i;
-                int north = cfg_.periodicY ? ((jv % ny_) + ny_) % ny_ : jv;
-                int south = cfg_.periodicY ? (north - 1 + ny_) % ny_ : jv - 1;
+                int north = jv;
+                int south = jv ? jv - 1 : ny_ - 1;
                 double vc = VC(ii, jv, k);
                 double d = 0.0;
                 double Kn = Kc(ii, north, k), Ks = Kc(ii, south, k);
@@ -1212,129 +1199,73 @@ void WeatherModel3D::applyDiffusionTendencyScalar(const std::vector<double>& s,
 // ============================================================================
 // 9. Conservative MUSCL scalar advection
 // ============================================================================
-void WeatherModel3D::computeAdvectionOnly(const std::vector<double>& uu, const std::vector<double>& vv,
-                                          const std::vector<double>& ww, const std::vector<double>& s,
-                                          std::vector<double>& ds) const {
-    ds.assign(cfg_.cells(), 0.0);
-    auto limiter = [](double a, double b) -> double {
-        if (a * b <= 0.0) return 0.0;
-        return 2.0 * a * b / (a + b); // van Leer harmonic limiter
-    };
+void WeatherModel3D::computeScalarTendencies(const std::vector<double>& uu, const std::vector<double>& vv,
+                                             const std::vector<double>& ww, const std::array<Tracer,8>& fields) const {
+    // One velocity and one dry-air density per face transport every scalar.
+    // Keep the van Leer limiter separate for each field. An absent phase
+    // has exactly zero transport and diffusion (including disabled droplets).
+    std::array<const Tracer*,8> active{};
+    int count=0;
+    for(const auto& f:fields){
+        f.rate.assign(f.field.size(),0.);
+        if(!std::all_of(f.field.begin(),f.field.end(),[](double q){return q==0;}))
+            active[count++]=&f;
+    }
+    if(!count) return;
 
-    auto xFlux = [&](int iu, int jj, int k) -> double {
-        int left, right, iuMod;
-        if (cfg_.periodicX) {
-            iuMod = wrapI(iu);
-            left = wrapI(iuMod - 1);
-            right = iuMod;
-        } else {
-            if (iu <= 0 || iu >= nx_) return 0.0;
-            iuMod = iu; left = iu - 1; right = iu;
-        }
-        if (!isFluid(left, jj, k) || !isFluid(right, jj, k)) return 0.0;
-        double vel = uu[uidx(iuMod, jj, k)];
-        if (vel == 0.0) return 0.0;
-        int up, down, uuC = -1;
-        if (vel > 0.0) {
-            up = left; down = right;
-            int ip = cfg_.periodicX ? wrapI(left - 1) : left - 1;
-            if (inDomainX(ip) && isFluid(ip, jj, k)) uuC = ip;
-        } else {
-            up = right; down = left;
-            int ip = cfg_.periodicX ? wrapI(right + 1) : right + 1;
-            if (inDomainX(ip) && isFluid(ip, jj, k)) uuC = ip;
-        }
-        double sU = s[cidx(up, jj, k)];
-        double sD = s[cidx(down, jj, k)];
-        double slope = (uuC >= 0) ? limiter(sU - s[cidx(uuC, jj, k)], sD - sU) : 0.0;
-        double sf = sU + 0.5 * slope;
-        double rhoF = 0.5 * (rho0Cell[cidx(left, jj, k)] + rho0Cell[cidx(right, jj, k)]);
-        return rhoF * vel * sf;
-    };
-    auto yFlux = [&](int i, int jv, int k) -> double {
-        int south, north, jvMod;
-        if (cfg_.periodicY) {
-            jvMod = wrapJ(jv);
-            south = wrapJ(jvMod - 1);
-            north = jvMod;
-        } else {
-            if (jv <= 0 || jv >= ny_) return 0.0;
-            jvMod = jv; south = jv - 1; north = jv;
-        }
-        if (!isFluid(i, south, k) || !isFluid(i, north, k)) return 0.0;
-        double vel = vv[vidx(i, jvMod, k)];
-        if (vel == 0.0) return 0.0;
-        int up, down, uuC = -1;
-        if (vel > 0.0) {
-            up = south; down = north;
-            int jp = cfg_.periodicY ? wrapJ(south - 1) : south - 1;
-            if (inDomainY(jp) && isFluid(i, jp, k)) uuC = jp;
-        } else {
-            up = north; down = south;
-            int jp = cfg_.periodicY ? wrapJ(north + 1) : north + 1;
-            if (inDomainY(jp) && isFluid(i, jp, k)) uuC = jp;
-        }
-        double sU = s[cidx(i, up, k)];
-        double sD = s[cidx(i, down, k)];
-        double slope = (uuC >= 0) ? limiter(sU - s[cidx(i, uuC, k)], sD - sU) : 0.0;
-        double sf = sU + 0.5 * slope;
-        double rhoF = 0.5 * (rho0Cell[cidx(i, south, k)] + rho0Cell[cidx(i, north, k)]);
-        return rhoF * vel * sf;
-    };
-    auto zFlux = [&](int i, int j, int kf) -> double {
-        if (kf <= 0 || kf >= nz_) return 0.0;
-        int below = kf - 1, above = kf;
-        if (!isFluid(i, j, below) || !isFluid(i, j, above)) return 0.0;
-        double vel = ww[widx(i, j, kf)];
-        if (vel == 0.0) return 0.0;
-        int up, down, uuC = -1;
-        if (vel > 0.0) {
-            up = below; down = above;
-            if (below - 1 >= 0 && isFluid(i, j, below - 1)) uuC = below - 1;
-        } else {
-            up = above; down = below;
-            if (above + 1 < nz_ && isFluid(i, j, above + 1)) uuC = above + 1;
-        }
-        double sU = s[cidx(i, j, up)];
-        double sD = s[cidx(i, j, down)];
-        double slope = (uuC >= 0) ? limiter(sU - s[cidx(i, j, uuC)], sD - sU) : 0.0;
-        double sf = sU + 0.5 * slope;
-        double rhoF = 0.5 * (rho0Cell[cidx(i, j, below)] + rho0Cell[cidx(i, j, above)]);
-        return rhoF * vel * sf;
-    };
-
-    for (int k = 0; k < nz_; ++k) {
-        for (int j = 0; j < ny_; ++j) {
-            int jj = cfg_.periodicY ? wrapJ(j) : j;
-            for (int i = 0; i < nx_; ++i) {
-                if (!isFluid(i, jj, k)) continue;
-                int ii = cfg_.periodicX ? wrapI(i) : i;
-                int c = cidx(ii, jj, k);
-                double Fe = xFlux(ii + 1, jj, k);
-                double Fw = xFlux(ii, jj, k);
-                double Gn = yFlux(ii, jj + 1, k);
-                double Gs = yFlux(ii, jj, k);
-                double Ht = zFlux(ii, jj, k + 1);
-                double Hb = zFlux(ii, jj, k);
-                double div = (Fe - Fw) / dx_ + (Gn - Gs) / dy_ + (Ht - Hb) / dz_;
-                ds[c] = -div / rho0Cell[c];
+    // Carry the previous face along each line. Both neighbours use exactly
+    // the same flux, including the wrapped face. No 3D scratch grids.
+    using Flux=std::array<double,8>;
+    auto sweep=[&](int n,bool periodic,double spacing,int base,int stride,const double* velocity,
+                   auto fluid,bool vertical){
+        auto face=[&](int right){
+            Flux out{};
+            const int left=right ? right-1 : n-1;
+            const double speed=velocity[right*stride];
+            if(speed==0 || !fluid(left) || !fluid(right)) return out;
+            const int up=speed>0 ? left : right;
+            const int down=speed>0 ? right : left;
+            int prev=speed>0 ? up-1 : up+1;
+            if(prev<0) prev=periodic ? n-1 : up;
+            if(prev>=n) prev=periodic ? 0 : up;
+            if(!fluid(prev)) prev=up;
+            const int u=base+up*stride, d=base+down*stride, p=base+prev*stride;
+            const double mass=0.5*(rho0Cell[u]+rho0Cell[d])*speed;
+            for(int m=0;m<count;++m){
+                const auto& s=active[m]->field;
+                const double a=s[u]-s[p], b=s[d]-s[u];
+                const double slope=a*b<=0 ? 0. : 2.*a*b/(a+b);
+                out[m]=mass*(s[u]+0.5*slope);
             }
+            return out;
+        };
+        const Flux boundary=periodic ? face(0) : Flux{};
+        Flux incoming=boundary;
+        for(int t=0;t<n;++t){
+            const Flux outgoing=t+1<n ? face(t+1) : boundary;
+            const int c=base+t*stride;
+            if(fluid(t)) for(int m=0;m<count;++m){
+                double& div=active[m]->rate[c];
+                div+=(outgoing[m]-incoming[m])/spacing;
+                if(vertical) div=-div/rho0Cell[c];
+            }
+            incoming=outgoing;
         }
-    }
-}
+    };
+    for(int k=0;k<nz_;++k) for(int j=0;j<ny_;++j)
+        sweep(nx_,cfg_.periodicX,dx_,cidx(0,j,k),1,&uu[uidx(0,j,k)],
+              [&](int i){ return k>=kbot[colidx(i,j)]; },false);
+    for(int k=0;k<nz_;++k) for(int i=0;i<nx_;++i)
+        sweep(ny_,cfg_.periodicY,dy_,cidx(i,0,k),nx_,&vv[vidx(i,0,k)],
+              [&](int j){ return k>=kbot[colidx(i,j)]; },false);
+    for(int j=0;j<ny_;++j) for(int i=0;i<nx_;++i)
+        sweep(nz_,false,dz_,cidx(i,j,0),nx_*ny_,&ww[widx(i,j,0)],
+              [&](int k){ return k>=kbot[colidx(i,j)]; },true);
 
-void WeatherModel3D::computeScalarTendency(const std::vector<double>& uu, const std::vector<double>& vv,
-                                           const std::vector<double>& ww, const std::vector<double>& s,
-                                           const std::vector<double>& khField, bool conserveMass,
-                                           std::vector<double>& ds) const {
-    (void)conserveMass;
-    // An absent phase has exactly zero face flux and zero diffusion.
-    if (std::all_of(s.begin(),s.end(),[](double q){return q==0;})) {
-        ds.assign(s.size(),0.0);
-        return;
+    for(int m=0;m<count;++m){
+        const auto& f=*active[m];
+        applyDiffusionTendencyScalar(f.field,f.diffusivity,f.rate);
     }
-    computeAdvectionOnly(uu, vv, ww, s, ds);
-    applyDiffusionTendencyScalar(s, khField, ds);
 }
 
 // ============================================================================
@@ -1360,9 +1291,9 @@ static void mgBuildDiag(MGLevel& L, bool periodicX, bool periodicY) {
             for (int i = 0; i < nx; ++i) {
                 int c = L.idx(i, j, k);
                 double d = L.cx[c] + L.cy[c] + L.cz[c];
-                int im = periodicX ? (i - 1 + nx) % nx : i - 1;
+                int im = (periodicX && i==0) ? nx - 1 : i - 1;
                 if (im >= 0) d += L.cx[L.idx(im, j, k)];
-                int jm = periodicY ? (j - 1 + ny) % ny : j - 1;
+                int jm = (periodicY && j==0) ? ny - 1 : j - 1;
                 if (jm >= 0) d += L.cy[L.idx(i, jm, k)];
                 if (k > 0) d += L.cz[L.idx(i, j, k - 1)];
                 L.diag[c] = d;
@@ -1374,19 +1305,19 @@ static void mgBuildDiag(MGLevel& L, bool periodicX, bool periodicY) {
 static void mgApply(const MGLevel& L, const std::vector<double>& x, std::vector<double>& out,
                     bool periodicX, bool periodicY) {
     const int nx = L.nx, ny = L.ny, nz = L.nz;
-    out.assign(L.n(), 0.0);
+    out.resize(L.n());
     for (int k = 0; k < nz; ++k) {
         for (int j = 0; j < ny; ++j) {
             for (int i = 0; i < nx; ++i) {
                 int c = L.idx(i, j, k);
                 double v = L.diag[c] * x[c];
-                int ip = periodicX ? (i + 1) % nx : i + 1;
+                int ip = (periodicX && i+1==nx) ? 0 : i + 1;
                 if (ip < nx) v -= L.cx[c] * x[L.idx(ip, j, k)];
-                int im = periodicX ? (i - 1 + nx) % nx : i - 1;
+                int im = (periodicX && i==0) ? nx - 1 : i - 1;
                 if (im >= 0) v -= L.cx[L.idx(im, j, k)] * x[L.idx(im, j, k)];
-                int jp = periodicY ? (j + 1) % ny : j + 1;
+                int jp = (periodicY && j+1==ny) ? 0 : j + 1;
                 if (jp < ny) v -= L.cy[c] * x[L.idx(i, jp, k)];
-                int jm = periodicY ? (j - 1 + ny) % ny : j - 1;
+                int jm = (periodicY && j==0) ? ny - 1 : j - 1;
                 if (jm >= 0) v -= L.cy[L.idx(i, jm, k)] * x[L.idx(i, jm, k)];
                 if (k + 1 < nz) v -= L.cz[c] * x[L.idx(i, j, k + 1)];
                 if (k > 0) v -= L.cz[L.idx(i, j, k - 1)] * x[L.idx(i, j, k - 1)];
@@ -1579,12 +1510,18 @@ static int mgSolveFlat(const std::vector<double>& cx, const std::vector<double>&
 void WeatherModel3D::solvePoisson(std::vector<double>& x, const std::vector<double>& rhs,
                                   double tol, int maxIter) {
     const size_t ncell = cfg_.cells();
-    // ---- fast path: flat lower boundary -> geometric multigrid PCG ----
+    // ---- periodic horizontal boundaries over a flat floor ----
     bool flat = cfg_.periodicX && cfg_.periodicY;
     if (flat) {
         for (int c = 0; c < nx_ * ny_; ++c) if (kbot[c] != 0) { flat = false; break; }
     }
     if (flat) {
+        using Projection=detail::PeriodicProjection;
+        if(nx_==Projection::side && ny_==Projection::side && nz_==Projection::side &&
+           Projection::solve(rho0Ref,dx_,dy_,dz_,rhs,x,tol,lastProjectionResidual)){
+            lastProjectionIters=0;
+            return;
+        }
         const size_t nu = (size_t)nx_ * ny_ * nz_;
         std::vector<double> cx(nu, 0.0), cy(nu, 0.0), cz(nu, 0.0);
         const double invdx2 = 1.0 / (dx_ * dx_), invdy2 = 1.0 / (dy_ * dy_), invdz2 = 1.0 / (dz_ * dz_);
@@ -1836,8 +1773,8 @@ void WeatherModel3D::project(std::vector<double>& uu, std::vector<double>& vv, s
             int jj = cfg_.periodicY ? wrapJ(j) : j;
             for (int iu = iuBegin; iu < nx_; ++iu) {
                 if (!uFaceFluid(iu, jj, k)) continue;
-                int right = cfg_.periodicX ? ((iu % nx_) + nx_) % nx_ : iu;
-                int left = cfg_.periodicX ? (right - 1 + nx_) % nx_ : iu - 1;
+                int right = iu;
+                int left = iu ? iu - 1 : nx_ - 1;
                 double grad = (phi[cidx(right, jj, k)] - phi[cidx(left, jj, k)]) * invdx;
                 uu[uidx(right, jj, k)] -= dt * grad;
             }
@@ -1849,8 +1786,8 @@ void WeatherModel3D::project(std::vector<double>& uu, std::vector<double>& vv, s
             for (int i = 0; i < nx_; ++i) {
                 if (!vFaceFluid(i, jv, k)) continue;
                 int ii = cfg_.periodicX ? wrapI(i) : i;
-                int north = cfg_.periodicY ? ((jv % ny_) + ny_) % ny_ : jv;
-                int south = cfg_.periodicY ? (north - 1 + ny_) % ny_ : jv - 1;
+                int north = jv;
+                int south = jv ? jv - 1 : ny_ - 1;
                 double grad = (phi[cidx(ii, north, k)] - phi[cidx(ii, south, k)]) * invdy;
                 vv[vidx(ii, north, k)] -= dt * grad;
             }
@@ -1899,116 +1836,66 @@ void WeatherModel3D::step(double dt) {
     // Ensure the initial velocity field is solenoidal (handles user-supplied initial
     // data and the small divergence introduced by terrain surface drag).
     if (maxAbsDivergence() > 1e-7) project(u, v, w, dt);
-    // state 0 backups
-    std::vector<double> u0 = u, v0 = v, w0 = w;
-    std::vector<double> th0 = theta, qv0 = qv, qc0 = qc, qi0 = qi, qr0 = qr, qs0 = qs, tke0 = tke;
-
     updateBuoyancy();
     computeEddyDiffusivities();
-    // ---- stage 1 tendencies from state 0 ----
-    std::vector<double> du, dv, dw, dtke;
-    computeMomentumTendency(u, v, w, theta, qv, qc, qi, qr, qs, km, kh, tke, du, dv, dw, dtke);
-    std::vector<double> dtke1 = dtke;
-    std::vector<double> dsTh, dsQv, dsQc, dsQi, dsQr, dsQs, dsTke;
-    std::vector<double> dsDrop, drop1;
-    if(cfg_.spectrumRain) {
+    if(cfg_.spectrumRain)
         for(size_t c=0;c<ncell;++c)
             cloudDrops[c]=activeDrops(qc[c],cloudDrops[c],rho0Cell[c],cfg_.cloudNumberM3);
-        computeScalarTendency(u,v,w,cloudDrops,kh,true,dsDrop);
-    }
-    computeScalarTendency(u, v, w, theta, kh, true, dsTh);
-    computeScalarTendency(u, v, w, qv, kh, true, dsQv);
-    computeScalarTendency(u, v, w, qc, kh, true, dsQc);
-    computeScalarTendency(u, v, w, qi, kh, true, dsQi);
-    computeScalarTendency(u, v, w, qr, kh, true, dsQr);
-    computeScalarTendency(u, v, w, qs, kh, true, dsQs);
-    computeScalarTendency(u, v, w, tke, ke, false, dsTke);
-    std::vector<double> u1(u0.size()), v1(v0.size()), w1(w0.size());
-    for (size_t n = 0; n < u0.size(); ++n) u1[n] = u0[n] + dt * du[n];
-    for (size_t n = 0; n < v0.size(); ++n) v1[n] = v0[n] + dt * dv[n];
-    for (size_t n = 0; n < w0.size(); ++n) w1[n] = w0[n] + dt * dw[n];
-    project(u1, v1, w1, dt);
-    auto advanceScalar = [&](const std::vector<double>& s0, const std::vector<double>& ds, double dtt,
-                             bool nonneg) {
-        std::vector<double> out = s0;
-        for (int k = 0; k < nz_; ++k)
-            for (int j = 0; j < ny_; ++j)
-                for (int i = 0; i < nx_; ++i) {
-                    if (!isFluid(i, j, k)) continue;
-                    int c = cidx(i, j, k);
-                    double v2 = s0[c] + dtt * ds[c];
-                    if (nonneg && v2 < 0.0) v2 = 0.0;
-                    out[c] = v2;
-                }
-        return out;
-    };
-    if(cfg_.spectrumRain) drop1=advanceScalar(cloudDrops,dsDrop,dt,true);
-    std::vector<double> th1 = advanceScalar(th0, dsTh, dt, false);
-    std::vector<double> qv1 = advanceScalar(qv0, dsQv, dt, true);
-    std::vector<double> qc1 = advanceScalar(qc0, dsQc, dt, true);
-    std::vector<double> qi1 = advanceScalar(qi0, dsQi, dt, true);
-    std::vector<double> qr1 = advanceScalar(qr0, dsQr, dt, true);
-    std::vector<double> qs1 = advanceScalar(qs0, dsQs, dt, true);
-    std::vector<double> tke1 = tke0;
-    for (int k = 0; k < nz_; ++k)
-        for (int j = 0; j < ny_; ++j)
-            for (int i = 0; i < nx_; ++i) {
-                int c = cidx(i, j, k);
-                if (!isFluid(i, j, k)) continue;
-                double v2 = tke0[c] + dt * (dsTke[c] + dtke[c]);
-                tke1[c] = std::max(v2, cfg_.tkeBackground);
-            }
 
-    // ---- stage 2 tendencies from state 1 (K fields lagged, standard explicit LES splitting) ----
-    computeMomentumTendency(u1, v1, w1, th1, qv1, qc1, qi1, qr1, qs1, km, kh, tke1, du, dv, dw, dtke, false);
-    dtke = dtke1;
-    if(cfg_.spectrumRain) computeScalarTendency(u1,v1,w1,drop1,kh,true,dsDrop);
-    computeScalarTendency(u1, v1, w1, th1, kh, true, dsTh);
-    computeScalarTendency(u1, v1, w1, qv1, kh, true, dsQv);
-    computeScalarTendency(u1, v1, w1, qc1, kh, true, dsQc);
-    computeScalarTendency(u1, v1, w1, qi1, kh, true, dsQi);
-    computeScalarTendency(u1, v1, w1, qr1, kh, true, dsQr);
-    computeScalarTendency(u1, v1, w1, qs1, kh, true, dsQs);
-    computeScalarTendency(u1, v1, w1, tke1, ke, false, dsTke);
-    std::vector<double> u2 = u1, v2 = v1, w2 = w1;
-    for (size_t n = 0; n < u2.size(); ++n) u2[n] = u1[n] + dt * du[n];
-    for (size_t n = 0; n < v2.size(); ++n) v2[n] = v1[n] + dt * dv[n];
-    for (size_t n = 0; n < w2.size(); ++n) w2[n] = w1[n] + dt * dw[n];
-    project(u2, v2, w2, dt);
-    std::vector<double> th2 = advanceScalar(th1, dsTh, dt, false);
-    std::vector<double> qv2 = advanceScalar(qv1, dsQv, dt, true);
-    std::vector<double> qc2 = advanceScalar(qc1, dsQc, dt, true);
-    std::vector<double> qi2 = advanceScalar(qi1, dsQi, dt, true);
-    std::vector<double> qr2 = advanceScalar(qr1, dsQr, dt, true);
-    std::vector<double> qs2 = advanceScalar(qs1, dsQs, dt, true);
-    std::vector<double> tke2 = tke1;
-    for (int k = 0; k < nz_; ++k)
-        for (int j = 0; j < ny_; ++j)
-            for (int i = 0; i < nx_; ++i) {
-                int c = cidx(i, j, k);
-                if (!isFluid(i, j, k)) continue;
-                double v3 = tke1[c] + dt * (dsTke[c] + dtke[c]);
-                tke2[c] = std::max(v3, cfg_.tkeBackground);
-            }
+    // Keep state 0 in the model itself. One scratch state suffices for both
+    // Heun stages because all tendencies are evaluated before any updates.
+    std::vector<double> u1=u, v1=v, w1=w, th1=theta, qv1=qv, qc1=qc, qi1=qi, qr1=qr, qs1=qs, tke1=tke;
+    std::vector<double> drop1;
+    if(cfg_.spectrumRain) drop1=cloudDrops;
+    std::vector<double> du,dv,dw,dtke,dsTh,dsQv,dsQc,dsQi,dsQr,dsQs,dsTke,dsDrop;
+    const std::array<Tracer,8> tracers{{
+        {th1,kh,dsTh}, {qv1,kh,dsQv}, {qc1,kh,dsQc}, {qi1,kh,dsQi},
+        {qr1,kh,dsQr}, {qs1,kh,dsQs}, {tke1,ke,dsTke}, {drop1,kh,dsDrop}
+    }};
+    // Diffusivities and the Deardorff source are lagged across both stages.
+    for(int stage=0;stage<2;++stage){
+        computeMomentumTendency(u1,v1,w1,th1,qv1,qc1,qi1,qr1,qs1,km,kh,tke1,du,dv,dw,dtke,stage==0);
+        computeScalarTendencies(u1,v1,w1,tracers);
+        for(size_t c=0;c<u1.size();++c) u1[c]+=dt*du[c];
+        for(size_t c=0;c<v1.size();++c) v1[c]+=dt*dv[c];
+        for(size_t c=0;c<w1.size();++c) w1[c]+=dt*dw[c];
+        project(u1,v1,w1,dt);
+        for(int k=0;k<nz_;++k) for(int j=0;j<ny_;++j) for(int i=0;i<nx_;++i){
+            if(!isFluid(i,j,k)) continue;
+            const int c=cidx(i,j,k);
+            th1[c]+=dt*dsTh[c];
+            auto advance=[&](double& value,double rate){
+                value+=dt*rate;
+                if(value<0) value=0;
+            };
+            advance(qv1[c],dsQv[c]);
+            advance(qc1[c],dsQc[c]);
+            advance(qi1[c],dsQi[c]);
+            advance(qr1[c],dsQr[c]);
+            advance(qs1[c],dsQs[c]);
+            if(cfg_.spectrumRain) advance(drop1[c],dsDrop[c]);
+            tke1[c]=std::max(tke1[c]+dt*(dsTke[c]+dtke[c]),cfg_.tkeBackground);
+        }
+    }
 
     // ---- Heun average (both velocities divergence-free, average stays divergence-free) ----
-    for (size_t n = 0; n < u.size(); ++n) u[n] = 0.5 * (u0[n] + u2[n]);
-    for (size_t n = 0; n < v.size(); ++n) v[n] = 0.5 * (v0[n] + v2[n]);
-    for (size_t n = 0; n < w.size(); ++n) w[n] = 0.5 * (w0[n] + w2[n]);
+    for (size_t n = 0; n < u.size(); ++n) u[n] = 0.5 * (u[n] + u1[n]);
+    for (size_t n = 0; n < v.size(); ++n) v[n] = 0.5 * (v[n] + v1[n]);
+    for (size_t n = 0; n < w.size(); ++n) w[n] = 0.5 * (w[n] + w1[n]);
     for (int k = 0; k < nz_; ++k)
         for (int j = 0; j < ny_; ++j)
             for (int i = 0; i < nx_; ++i) {
                 int c = cidx(i, j, k);
                 if (!isFluid(i, j, k)) continue;
-                theta[c] = 0.5 * (th0[c] + th2[c]);
+                theta[c] = 0.5 * (theta[c] + th1[c]);
                 if(cfg_.spectrumRain)
-                    cloudDrops[c]=0.5*(cloudDrops[c]+std::max(0.,drop1[c]+dt*dsDrop[c]));
-                qv[c] = std::max(0.0, 0.5 * (qv0[c] + qv2[c]));
-                qc[c] = std::max(0.0, 0.5 * (qc0[c] + qc2[c]));
-                qi[c] = std::max(0.0, 0.5 * (qi0[c] + qi2[c]));
-                qr[c] = std::max(0.0, 0.5 * (qr0[c] + qr2[c]));
-                qs[c] = std::max(0.0, 0.5 * (qs0[c] + qs2[c]));
-                tke[c] = std::max(cfg_.tkeBackground, 0.5 * (tke0[c] + tke2[c]));
+                    cloudDrops[c]=0.5*(cloudDrops[c]+drop1[c]);
+                qv[c] = std::max(0.0, 0.5 * (qv[c] + qv1[c]));
+                qc[c] = std::max(0.0, 0.5 * (qc[c] + qc1[c]));
+                qi[c] = std::max(0.0, 0.5 * (qi[c] + qi1[c]));
+                qr[c] = std::max(0.0, 0.5 * (qr[c] + qr1[c]));
+                qs[c] = std::max(0.0, 0.5 * (qs[c] + qs1[c]));
+                tke[c] = std::max(cfg_.tkeBackground, 0.5 * (tke[c] + tke1[c]));
             }
     enforceMasks();
 
@@ -2663,8 +2550,8 @@ void WeatherModel3D::applySurfaceFluxes(double dt) {
             int jj = cfg_.periodicY ? wrapJ(j) : j;
             for (int iu = iuBegin; iu < nx_; ++iu) {
                 if (!uFaceFluid(iu, jj, k)) continue;
-                int right = cfg_.periodicX ? ((iu % nx_) + nx_) % nx_ : iu;
-                int left = cfg_.periodicX ? (right - 1 + nx_) % nx_ : iu - 1;
+                int right = iu;
+                int left = iu ? iu - 1 : nx_ - 1;
                 int colL = colidx(left, jj), colR = colidx(right, jj);
                 double aL = (k == kbot[colL]) ? axCell[colL] : 0.0;
                 double aR = (k == kbot[colR]) ? axCell[colR] : 0.0;
@@ -2678,8 +2565,8 @@ void WeatherModel3D::applySurfaceFluxes(double dt) {
             for (int i = 0; i < nx_; ++i) {
                 if (!vFaceFluid(i, jv, k)) continue;
                 int ii = cfg_.periodicX ? wrapI(i) : i;
-                int north = cfg_.periodicY ? ((jv % ny_) + ny_) % ny_ : jv;
-                int south = cfg_.periodicY ? (north - 1 + ny_) % ny_ : jv - 1;
+                int north = jv;
+                int south = jv ? jv - 1 : ny_ - 1;
                 int colS = colidx(ii, south), colN = colidx(ii, north);
                 double aS = (k == kbot[colS]) ? ayCell[colS] : 0.0;
                 double aN = (k == kbot[colN]) ? ayCell[colN] : 0.0;
