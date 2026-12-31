@@ -63,6 +63,7 @@ CASES = {
     "planet": ["tests/planet_stream.cpp", *WORLD],
     "surface_chart": ["tests/surface_chart.cpp", *WORLD],
     "surface_river": ["tests/surface_river.cpp", *WORLD],
+    "river_mesh": ["tests/river_mesh.cpp", "src/render/river_mesh.cpp", *WORLD],
     "surface_plants": ["tests/surface_plants.cpp", "src/world/surface_plants.cpp", *WORLD, *PLANTS],
     "forest_stand": ["tests/forest_stand.cpp", "src/world/forest_stand.cpp", "src/world/surface_plants.cpp", *WORLD, *PLANTS],
     "drainage": ["tests/drainage.cpp", "src/world/drainage.cpp", "src/physics/engine/planet.cpp"],
