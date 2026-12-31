@@ -67,6 +67,7 @@ static void defineParams(bool interactive){
     P.define("render.sharpness", 0.35, "1", "Local contrast recovery when upscaling the scene (0 = off)", 0.0, 1.0);
     P.define("render.textureMiB", 0.0, "MiB", "Soft texture budget, 0 uses the GPU heap budget", 0.0, 8192.0);
     P.define("render.targetFps", interactive ? 60.0 : 0.0, "fps", "Viewer and benchmark GPU frame target, 0 locks the requested scale", 0.0, 144.0);
+    P.define("render.cloudScale",0,"1","Sky radiance resolution relative to the scene (0 auto, 0.25 to 1 fixed)",0,1);
     P.define("lod.enabled", 1.0, "1", "Adaptive detail for the active scene and its simulations", 0.0, 1.0);
     P.define("lod.errorPixels", 1.0, "px", "Target projected feature error in internal scene pixels", 0.1, 4.0);
     P.define("lod.near", 8.0, "m", "Always use full detail within this distance of the viewer", 2, 100);

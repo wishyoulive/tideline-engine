@@ -183,11 +183,14 @@ TargetPlan Renderer::targetPlan(int width, int height, int shadow) const {
     // Even disabled passes have valid descriptors and a minimal clear target.
     double reflection = p.get("refl.enabled", 1) > 0 ? std::clamp(p.get("refl.scale", 0.5), 0.25, 0.5) : 0;
     double bloom = p.get("post.bloom", 0.65) > 0 ? std::clamp(p.get("post.bloomScale", 0.5), 0.25, 0.5) : 0;
+    double cloudScale=p.get("render.cloudScale",0);
+    if(cloudScale<=0) cloudScale=adaptive.fps>0 ? 0.5 : 1.0;
     auto plan = planTargets(width, height, std::min(adaptive.limit, p.get("render.scale", 1)),
                             reflection, bloom, shadow, budget, int(std::lround(p.get("render.upscale",3))),
-                            !headless,adaptive.floor);
+                            !headless,adaptive.floor,std::clamp(cloudScale,.25,1.));
     if(!hdr.image || W != width || H != height || VW != plan.vw || VH != plan.vh ||
-       RW != plan.rw || RH != plan.rh || BW != plan.bw || BH != plan.bh || requestedShadow != plan.shadow || stagedPost != plan.staged){
+       RW != plan.rw || RH != plan.rh || BW != plan.bw || BH != plan.bh || requestedShadow != plan.shadow ||
+       stagedPost != plan.staged || layers!=plan.clouds){
         fprintf(stderr, "[vk] Texture estimate %llu MiB, budget %llu MiB (%s), scene %dx%d reflection %dx%d bloom %dx%d shadow %d%s\n",
             (unsigned long long)(plan.total(width, height) >> 20), (unsigned long long)(budget >> 20),
             gpu->hasMemoryBudget ? "VK_EXT_memory_budget" : "VMA estimate",
@@ -198,7 +201,8 @@ TargetPlan Renderer::targetPlan(int width, int height, int shadow) const {
 }
 
 bool Renderer::targetsReady() const {
-    return (!stagedPost || postScene.view) && shadowImg.view && hdr.view && ldrImg.view && depthImg.view && reflImg.view &&
+    return (!layers.w || skyMain.view) && (!layers.rw || skyMirror.view) &&
+           (!stagedPost || postScene.view) && shadowImg.view && hdr.view && ldrImg.view && depthImg.view && reflImg.view &&
            reflDepth.view && bloomA.view && bloomB.view && uiTex.view && uiStaging.mapped;
 }
 
@@ -222,6 +226,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     const auto plan = targetPlan(W, H);
     VW = plan.vw; VH = plan.vh; RW = plan.rw; RH = plan.rh; BW = plan.bw; BH = plan.bh;
     stagedPost = plan.staged;
+    layers=plan.clouds;
     requestedShadow = plan.shadow;
 
     fprintf(stderr,"[dbg] createImages...\n"); fflush(stderr);
@@ -269,7 +274,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(31, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(33, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(34, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(34, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(35, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     simLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -441,6 +447,7 @@ void Renderer::destroySizeDependentImages(bool keepWindow){
     auto& g = *gpu;
     if(!keepWindow){ destroyWindowImages(); g.destroyImage(ldrImg); }
     auto di=[&](Img& i){ g.destroyImage(i); };
+    di(skyMain); di(skyMirror);
     di(postScene); di(hdr); di(depthImg); di(reflImg); di(reflDepth); di(bloomA); di(bloomB);
 }
 
@@ -477,10 +484,10 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
-    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
-    for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
+    for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene,fbSkyMain,fbSkyMirror}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
     for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout,tilePipeLayout,displayPipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
     for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout,tileLayout,displayLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
@@ -510,6 +517,9 @@ void Renderer::createWindowImages(){
 
 void Renderer::createSizeDependentImages(){
     auto& g = *gpu;
+    constexpr auto usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
+    if(layers.w) skyMain=g.createImage(layers.w,layers.h,VK_FORMAT_R16G16B16A16_SFLOAT,usage);
+    if(layers.rw) skyMirror=g.createImage(layers.rw,layers.rh,VK_FORMAT_R16G16B16A16_SFLOAT,usage);
     if(stagedPost) postScene = g.createImage(VW, VH, VK_FORMAT_R16G16B16A16_SFLOAT,
                                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
     hdr = g.createImage(VW, VH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -528,6 +538,8 @@ void Renderer::createSizeFramebuffers(){
     fbRefl = makeFB(g, reflRP, {reflImg.view, reflDepth.view}, RW, RH);
     fbMain = makeFB(g, mainRP, {hdr.view, depthImg.view}, VW, VH);
     if(stagedPost) fbPostScene = makeFB(g, postSceneRP, {postScene.view}, VW, VH);
+    if(layers.w) fbSkyMain=makeFB(g,postSceneRP,{skyMain.view},layers.w,layers.h);
+    if(layers.rw) fbSkyMirror=makeFB(g,postSceneRP,{skyMirror.view},layers.rw,layers.rh);
     if(!fbLdr) fbLdr = makeFB(g, ldrRP, {ldrImg.view}, W, H);
 }
 
@@ -1381,6 +1393,8 @@ void Renderer::writeDescriptors(){
         writeImg(g,ds,32,climateTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g,ds,33,fbSunPages?sunPageAtlas.view:shadowImg.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSsbo(g,ds,34,sunPageTable,sizeof(SunPages::Table));
+        auto layer=ds==dsetReflect ? skyMirror.view : skyMain.view;
+        writeImg(g,ds,35,layer?layer:dummy16.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 17, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 18, sampNoise);
         writeImg(g, ds, 19, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1513,6 +1527,7 @@ void Renderer::createPipelines(){
     auto mod=[&](const uint32_t* words, uint32_t count){ return g.createShader(words, count); };
     VkShaderModule sSkyGen = mod(SPV_sky_gen, SPV_sky_gen_size);
     VkShaderModule sSkyVS = mod(SPV_sky_vs, SPV_sky_vs_size), sSkyFS = mod(SPV_sky_fs, SPV_sky_fs_size);
+    auto sLayer=mod(SPV_sky_layer,SPV_sky_layer_size), sSkyResolve=mod(SPV_sky_resolve,SPV_sky_resolve_size);
     VkShaderModule sTerrVS = mod(SPV_terrain_vs, SPV_terrain_vs_size), sTerrFS = mod(SPV_terrain_fs, SPV_terrain_fs_size);
     VkShaderModule sOceanVS = mod(SPV_ocean_vs, SPV_ocean_vs_size), sOceanFS = mod(SPV_ocean_fs, SPV_ocean_fs_size);
     VkShaderModule sCoverFS = mod(SPV_ocean_cover_fs, SPV_ocean_cover_fs_size);
@@ -1552,6 +1567,10 @@ void Renderer::createPipelines(){
 
     pipeSky = g.makeGraphics(mainRP, scenePipeLayout, sSkyVS, "sky_vs_main", sSkyFS, "sky_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, 1, true);
+    pipeSkyLayer=g.makeGraphics(postSceneRP,scenePipeLayout,sSkyVS,"sky_vs_main",sLayer,"sky_layer_main",b0,a0,
+                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,0,false,false,VK_COMPARE_OP_ALWAYS,VK_CULL_MODE_NONE,1,false);
+    pipeSkyResolve=g.makeGraphics(mainRP,scenePipeLayout,sSkyVS,"sky_vs_main",sSkyResolve,"sky_resolve_main",b0,a0,
+                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,0,true,false,VK_COMPARE_OP_LESS_OR_EQUAL,VK_CULL_MODE_NONE,1,true);
     // Same SPIR-V and attributes for all passes. Bake the camera class into the
     // fragment stage so the common over-water case can discard the clip branch,
     // diagnostics and submerged column integrations before register allocation.
@@ -1605,7 +1624,7 @@ void Renderer::createPipelines(){
                                           VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 0, true);
     }
 
-    for(auto m:{sGripFS,sWeaveFS,sSkyGen,sSkyVS,sSkyFS,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sPostScene,sResolve,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
+    for(auto m:{sGripFS,sWeaveFS,sSkyGen,sSkyVS,sSkyFS,sLayer,sSkyResolve,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sPostScene,sResolve,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
         if(m) vkDestroyShaderModule(g.device, m, nullptr);
 }
 
@@ -1617,7 +1636,7 @@ void Renderer::configureSunPages(int requested){
     constexpr int dim=SunPages::atlas;
     if(enable){
         const uint64_t user=uint64_t(std::clamp(p.get("render.textureMiB",0),0.,8192.)*textureMiB);
-        const TargetPlan current{VW,VH,RW,RH,BW,BH,SH,stagedPost,!headless};
+        const TargetPlan current{VW,VH,RW,RH,BW,BH,SH,stagedPost,!headless,layers};
         const uint64_t extended=current.total(W,H)+4ull*dim*dim;
         enable=extended<=(user?std::min(user,autoBudget):autoBudget);
     }
@@ -2096,9 +2115,10 @@ void Renderer::tsReadback(){
         if(breakdown){
             fprintf(stderr,"[viewport] width=%d height=%d target=%.1f\n",VW,VH,adaptive.fps);
             fprintf(stderr,"[profile] clipmaps=%.3f pages=%.3f mirror_geo=%.3f mirror_sky=%.3f prepass=%.3f ground=%.3f rocks_actors=%.3f foliage=%.3f water=%.3f sky_clouds=%.3f particles=%.3f scene_post=%.3f output=%.3f\n",
-                dt(2,Clipmaps),dt(Clipmaps,Pages),dt(Pages,ReflectedGeometry),dt(ReflectedGeometry,3),
-                dt(3,WaterDepth),dt(WaterDepth,Ground),dt(Ground,Rocks),dt(Rocks,Canopy),dt(Canopy,Water),
-                dt(Water,Sky),dt(Sky,4),dt(5,ScenePost),dt(ScenePost,6));
+                dt(2,Clipmaps),dt(Clipmaps,Pages),dt(MirrorLayer,ReflectedGeometry),
+                dt(Pages,MirrorLayer)+dt(ReflectedGeometry,3),
+                dt(MainLayer,WaterDepth),dt(WaterDepth,Ground),dt(Ground,Rocks),dt(Rocks,Canopy),dt(Canopy,Water),
+                dt(3,MainLayer)+dt(Water,Sky),dt(Sky,4),dt(5,ScenePost),dt(ScenePost,6));
             fprintf(stderr,"[cpu] preparation=%.3f foliage=%.3f acquire=%.3f record=%.3f wait=%.3f\n",
                 cpu.prepare,cpu.vegetation,cpu.acquire,cpu.record,cpu.wait);
         }
@@ -2121,6 +2141,7 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     // Reuse the ten-band solar integration and live wave parameters across passes.
     UboData frame;
     setCommon(frame, cam, time, dt, 0, VW, VH, V3{});
+    hasClouds=frame.f[U_P3][3]>=0.002f;
     setRows(frame, U_CLIP0, clipMain);
     g.writeBuffer(uboMain, &frame, sizeof(frame));
     g.writeBuffer(uboSim, &frame, sizeof(frame));
@@ -2548,6 +2569,29 @@ void Renderer::computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget){
     tsWrite(cmd, 6);
 }
 
+bool Renderer::renderSkyLayer(VkCommandBuffer cmd,bool mirror){
+    auto& image=mirror ? skyMirror : skyMain;
+    if(!image.view || !hasClouds || (!mirror && lastCamUnder)) return false;
+    VkDescriptorSet ds=mirror ? dsetReflect : dsetMain;
+    VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    begin.renderPass=postSceneRP;
+    begin.framebuffer=mirror ? fbSkyMirror : fbSkyMain;
+    begin.renderArea={{0,0},{image.w,image.h}};
+    VkClearValue cv{};
+    begin.clearValueCount=1;
+    begin.pClearValues=&cv;
+    vkCmdBeginRenderPass(cmd,&begin,VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport vp{0,0,float(image.w),float(image.h),0,1};
+    vkCmdSetViewport(cmd,0,1,&vp);
+    vkCmdSetScissor(cmd,0,1,&begin.renderArea);
+    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeSkyLayer);
+    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,scenePipeLayout,0,1,&ds,0,nullptr);
+    vkCmdDraw(cmd,3,1,0,0);
+    vkCmdEndRenderPass(cmd);
+    image.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    return true;
+}
+
 void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time, float dt, bool advanceParticles){
     uploadAtmosphere(cmd);
     cmdUploadFootprints(cmd); // Also cover paused frames and the CPU coast backend.
@@ -2748,6 +2792,9 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                         minimumTerrain>seaLevel+10.f && params.get("debug.view",0)==0;
     const bool fixedTerrain = params.get("render.terrainVariants",1)>0.5 &&
                               params.get("debug.view",0)==0 && params.get("debug.surface",0)==0;
+    const bool reflect=!skyOnly && !inland && params.get("refl.enabled",1)>0;
+    const bool layeredMirror=reflect && renderSkyLayer(cmd,true);
+    mark(cmd,MirrorLayer);
     // ---- reflection pass (planar mirror): sky + terrain + rocks with mirrored clip matrix
     {
         VkClearValue cv[2]{};
@@ -2758,7 +2805,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         VkViewport vp{0,0,(float)RW,(float)RH,0,1}; vkCmdSetViewport(cmd,0,1,&vp);
         VkRect2D sc{{0,0},{(uint32_t)RW,(uint32_t)RH}}; vkCmdSetScissor(cmd,0,1,&sc);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &dsetReflect, 0, nullptr);
-        if(!skyOnly && !inland && Params::I().get("refl.enabled", 1.0) > 0.0){
+        if(reflect){
             VkDeviceSize off=0;
             // terrain (sheet/water overlay is guarded off for passMode>0.5 in terrain.slang)
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fixedTerrain ? pipeTerrainMirror : pipeTerrain);
@@ -2779,7 +2826,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             // are sub-pixel at reflection resolution and cost 960k vertex invocations per frame;
             // sky, clouds, terrain and rocks still reflect.
             mark(cmd,ReflectedGeometry);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSky);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layeredMirror ? pipeSkyResolve : pipeSky);
             vkCmdDraw(cmd, 3, 1, 0, 0);
         }else mark(cmd,ReflectedGeometry);
         vkCmdEndRenderPass(cmd);
@@ -2787,6 +2834,8 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         reflDepth.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     }
     tsWrite(cmd, 3);
+    const bool layeredMain=renderSkyLayer(cmd,false);
+    mark(cmd,MainLayer);
     // ---- main HDR pass
     {
         VkClearValue cv[2]{};
@@ -2837,7 +2886,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         }
         mark(cmd,Water);
         // Transparent particles need the background in the colour buffer.
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSky);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layeredMain ? pipeSkyResolve : pipeSky);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         mark(cmd,Sky);
         if(!skyOnly){
@@ -3693,11 +3742,12 @@ bool Renderer::resizeTargets(int width, int height){
     auto plan = targetPlan(width, height);
     bool keepWindow = W == width && H == height;
     if(keepWindow && VW == plan.vw && VH == plan.vh && RW == plan.rw && RH == plan.rh &&
-       BW == plan.bw && BH == plan.bh && stagedPost == plan.staged && targetsReady()) return true;
+       BW == plan.bw && BH == plan.bh && stagedPost == plan.staged && layers==plan.clouds && targetsReady()) return true;
 
     auto& g = *gpu;
     g.waitIdle();
-    for(auto fb : {fbRefl, fbMain, fbPostScene}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
+    for(auto fb : {fbRefl, fbMain, fbPostScene,fbSkyMain,fbSkyMirror}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
+    fbSkyMain=fbSkyMirror=VK_NULL_HANDLE;
     fbRefl = fbMain = fbPostScene = VK_NULL_HANDLE;
     if(!keepWindow && fbLdr){
         vkDestroyFramebuffer(g.device, fbLdr, nullptr);
@@ -3707,6 +3757,7 @@ bool Renderer::resizeTargets(int width, int height){
     W = width; H = height;
     VW = plan.vw; VH = plan.vh; RW = plan.rw; RH = plan.rh; BW = plan.bw; BH = plan.bh;
     stagedPost = plan.staged;
+    layers=plan.clouds;
     createSizeDependentImages();
     if(!targetsReady()){
         fprintf(stderr, "[vk] Resize to %dx%d failed to allocate render targets\n", W, H);
@@ -3992,7 +4043,7 @@ bool Renderer::updateTargets(double fallbackMs){
     // avoid resizing every frame on devices with shared system memory.
     if(g.hasMemoryBudget && ++budgetFrame % 120 == 0){
         vmaSetCurrentFrameIndex(g.allocator, budgetFrame);
-        TargetPlan current{VW, VH, RW, RH, BW, BH, SH, stagedPost, !headless};
+        TargetPlan current{VW, VH, RW, RH, BW, BH, SH, stagedPost, !headless,layers};
         uint64_t budget = g.localTextureBudget(current.total(W, H));
         if(budget + 16 * textureMiB < autoBudget || budget > autoBudget + 32 * textureMiB)
             autoBudget = budget;
@@ -4000,7 +4051,7 @@ bool Renderer::updateTargets(double fallbackMs){
     auto targets = targetPlan(W, H);
     if(targets.shadow != requestedShadow) setShadowSize(targets.shadow);
     if(targets.vw != VW || targets.vh != VH || targets.rw != RW || targets.rh != RH ||
-       targets.bw != BW || targets.bh != BH || targets.staged != stagedPost){
+       targets.bw != BW || targets.bh != BH || targets.staged != stagedPost || targets.clouds!=layers){
         if(!resizeTargets(W, H)) return false;
     }
     return true;

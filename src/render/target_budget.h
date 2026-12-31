@@ -7,15 +7,22 @@
 namespace tl {
 constexpr uint64_t textureMiB = 1024ull * 1024;
 
+struct SkyLayers {
+    int w=0,h=0,rw=0,rh=0;
+    bool operator==(const SkyLayers&) const = default;
+    uint64_t bytes() const { return 8ull*w*h+8ull*rw*rh; }
+};
+
 struct TargetPlan {
     int vw, vh, rw, rh, bw, bh, shadow;
     bool staged=false, hasUI=true;
+    SkyLayers clouds{};
     uint64_t bytes() const {
         // Fixed images: ten RGBA32F coast grids, R32 elevation and RGBA8
         // material, footprints, heightfield, sky, cloud volume/noise, tile maps.
         constexpr uint64_t fixed = 132 * textureMiB + 3ull * 128 * 80 * 16 + 8ull * 8 * 8 * 16; // catchment, ground, minerals and weather
         return fixed + (staged ? 20ull : 12ull) * vw * vh + 12ull * rw * rh +
-               16ull * bw * bh + 4ull * shadow * shadow;
+               16ull * bw * bh + 4ull * shadow * shadow + clouds.bytes();
     }
     uint64_t total(int width, int height) const {
         return bytes() + 4ull * width * height + (hasUI ? 4ull * width * height : 4);
@@ -24,7 +31,7 @@ struct TargetPlan {
 
 inline TargetPlan planTargets(int width, int height, double scale, double reflection,
                               double bloom, int shadow, uint64_t budget, int upscale=3, bool hasUI=true,
-                              double minScale=0.25){
+                              double minScale=0.25, double cloudScale=1){
     shadow = 1 << int(std::round(std::log2(std::clamp(shadow, 512, 32768))));
     auto sizeAt = [&](double s){
         int w = std::max(32, int(std::lround(width * s)));
@@ -34,6 +41,18 @@ inline TargetPlan planTargets(int width, int height, double scale, double reflec
         TargetPlan plan{w, h, std::max(2, int(w * reflection)), std::max(2, int(h * reflection)),
                         std::max(1, int(w * bloom)), std::max(1, int(h * bloom)), shadow,
                         upscale > 0 && w*5 <= width*4 && h*5 <= height*4, hasUI};
+        if(cloudScale>=0.25 && cloudScale<1 && w>=64 && h>=64){
+            auto scaled=[&](int d){return int(std::ceil(d*cloudScale));};
+            plan.clouds.w=scaled(w);
+            plan.clouds.h=scaled(h);
+            if(plan.rw>=64 && plan.rh>=64){
+                plan.clouds.rw=scaled(plan.rw);
+                plan.clouds.rh=scaled(plan.rh);
+            }
+            // If the extra targets do not fit, draw sky directly at native
+            // scene resolution. Never displace the primary view or the UI.
+            if(plan.total(width,height)>budget) plan.clouds={};
+        }
         if(plan.total(width,height)>budget) plan.staged=false;
         return plan;
     };

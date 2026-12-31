@@ -33,6 +33,8 @@ SHADER_ENTRIES = [
     ("sky_gen",      "sky_gen.slang",    "sky_gen_main",    "compute"),
     ("sky_vs",       "sky.slang",        "sky_vs_main",     "vertex"),
     ("sky_fs",       "sky.slang",        "sky_fs_main",     "fragment"),
+    ("sky_layer",    "sky.slang",        "sky_layer_main",  "fragment"),
+    ("sky_resolve",  "sky.slang",        "sky_resolve_main","fragment"),
     ("terrain_vs",   "terrain.slang",    "terrain_vs_main", "vertex"),
     ("terrain_fs",   "terrain.slang",    "terrain_fs_main", "fragment"),
     ("ocean_vs",     "ocean.slang",      "ocean_vs_main",   "vertex"),

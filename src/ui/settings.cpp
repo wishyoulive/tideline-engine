@@ -46,6 +46,8 @@ const Item kGraphics[] = {
     {"render.textureMiB", "Texture budget (0 auto)"},
     {"render.hands", "Hands while carrying"},
     {"render.targetFps", "Adaptive FPS (0 off)"},
+    {"render.cloudScale", "Sky render scale (0 auto)"},
+    {"sim.workers", "Plant CPU threads (0 auto)"},
     {"lod.enabled", "Adaptive detail"},
     {"lod.errorPixels", "Geometry tolerance (px)"},
     {"lod.near", "Full detail radius (m)"},
@@ -318,7 +320,7 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
                     int index = (int)std::round(frac * 6.0f);
                     nv = index ? (128 << index) : 0;
                 }
-                if(p->path == "render.targetFps") nv = std::round(nv);
+                if(p->path == "render.targetFps" || p->path == "sim.workers") nv = std::round(nv);
                 if(p->path == "shadow.size" || p->path == "shadow.atlasMax") nv = 512 << (int)std::round(frac * std::log2(p->softMax/512.0));
                 if(std::fabs(nv - p->value) > 1e-9){
                     P.set(p->path, nv, true);

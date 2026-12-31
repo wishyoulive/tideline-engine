@@ -26,6 +26,13 @@ int main(){
     assert(staged.staged && cli.staged && !reference.staged);
     assert(staged.bytes() == reference.bytes() + 8ull * 1920 * 1080);
     assert(staged.total(7680,4320)-cli.total(7680,4320) == 4ull*(7680*4320-1));
+    auto layered=planTargets(7680,4320,0.25,0.5,0.5,2048,2048*textureMiB,3,true,.25,.5);
+    assert(layered.clouds.w==960 && layered.clouds.h==540 && layered.clouds.rw==480 && layered.clouds.rh==270);
+    assert(layered.bytes()-staged.bytes()==8*(960*540+480*270));
+    auto fallback=planTargets(7680,4320,.25,.5,.5,2048,staged.total(7680,4320),3,true,.25,.5);
+    assert(fallback.clouds.w==0 && fallback.staged && fallback.bytes()==staged.bytes());
+    auto odd=planTargets(639,359,1,0,.5,2048,512*textureMiB,3,true,.25,.5);
+    assert(odd.clouds.w==320 && odd.clouds.h==180 && !odd.clouds.rw);
     auto tight = planTargets(7680,4320,0.25,0.5,0.5,2048,reference.total(7680,4320));
     assert(!tight.staged && tight.vw==reference.vw && tight.vh==reference.vh);
     assert(!planTargets(1920,1080,0.81,0,0,512,512*textureMiB).staged);

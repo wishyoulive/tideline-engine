@@ -11,6 +11,7 @@
 [[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;   // 512^2 weather/cirrus noise
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;   // 64^3 tileable shape/billow/detail volume
 [[vk::binding(18, 0)]] SamplerState sampNoise;            // repeat/linear 3D sampler
+[[vk::binding(35, 0)]] Texture2D<float4> skyLayer;
 
 struct SkyVSOut {
     float4 pos : SV_Position;
@@ -61,16 +62,15 @@ float3 lightningRadiance(float3 dir, float cloudT) {
     return float3(0.70, 0.81, 1.0) * u.sunColor.w * (glow + line);
 }
 
-[shader("fragment")]
-float4 sky_fs_main(SkyVSOut i) : SV_Target {
-    float3 dir = skyRayFromUV(i.uv);
-    if (u.camFwd.w > 0.5) dir.y = -dir.y; // planar reflection pass: mirrored ray
-    float3 sunRad = sunLightRadiance();
-    // Camera below the free surface: background is the water column, not the sky.
-    if (u.camFwd.w < 0.5 && u.p6.w > 0.5) {
-        float3 skyAmb = skyAmbientUp(skyTex, sampSky);
-        return float4(underwaterBackground(dir, sunRad, skyAmb), 1.0);
-    }
+float3 skyDirection(float2 uv) {
+    float3 dir = skyRayFromUV(uv);
+    if (u.camFwd.w > 0.5) dir.y = -dir.y;
+    return dir;
+}
+
+// RGB carries sky radiance up to the eye. Alpha carries the separate
+// transmittance needed for the solar disc, aureole and lightning.
+float4 skyRadiance(float3 dir, float3 sunRad) {
     float3 col = sampleSky(skyTex, sampSky, dir);
     float3 sd = normalize(u.sunDir.xyz);
     float cloudCover = saturate(u.p3.w);
@@ -116,12 +116,19 @@ float4 sky_fs_main(SkyVSOut i) : SV_Target {
         cloudT *= tr;
     }
 
+    return float4(col, cloudT);
+}
+
+float4 skySources(float3 dir, float3 sunRad, float4 layer) {
+    float3 col = layer.rgb;
+    float cloudT = layer.a;
+    float3 sd = normalize(u.sunDir.xyz);
     // Physical solar disc: angular radius 0.2665 deg, limb darkening, transmitted sunlight
     // (atmospheric extinction has already reddened sunRad); clouds occlude it via cloudT.
     const float SUN_R = 0.00465047;
     // Chord length is well-conditioned near alignment and agrees with the
     // angular radius to better than 1 ppm at the solar limb.
-    float cosA = cosS;
+    float cosA = dot(dir, sd);
     float ang = length(dir - sd);
     float halfPixel = u.camRight.w * u.p0.w;
     float disc = 0.0;
@@ -144,4 +151,27 @@ float4 sky_fs_main(SkyVSOut i) : SV_Target {
     }
     if (u.sunColor.w > 0.0) col += lightningRadiance(dir, cloudT);
     return float4(col, 1.0);
+}
+
+[shader("fragment")]
+float4 sky_fs_main(SkyVSOut i) : SV_Target {
+    float3 dir = skyDirection(i.uv);
+    float3 sunRad = sunLightRadiance();
+    if (u.camFwd.w < 0.5 && u.p6.w > 0.5) {
+        float3 skyAmb = skyAmbientUp(skyTex, sampSky);
+        return float4(underwaterBackground(dir, sunRad, skyAmb), 1.0);
+    }
+    return skySources(dir, sunRad, skyRadiance(dir, sunRad));
+}
+
+[shader("fragment")]
+float4 sky_layer_main(SkyVSOut i) : SV_Target {
+    return skyRadiance(skyDirection(i.uv), sunLightRadiance());
+}
+
+[shader("fragment")]
+float4 sky_resolve_main(SkyVSOut i) : SV_Target {
+    // Integrate optical depth from this frame's camera. The narrow sources
+    // keep their full angular extent even when the cloud march is coarser.
+    return skySources(skyDirection(i.uv), sunLightRadiance(), skyLayer.SampleLevel(sampClamp, i.uv, 0));
 }

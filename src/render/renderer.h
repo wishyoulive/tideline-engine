@@ -168,6 +168,12 @@ private:
     // images & buffers
     Img heightTex, skyLut, hdr, depthImg, reflImg, reflDepth, shadowImg, bloomA, bloomB, ldrImg, dummy16, dummyR32, dummy8, uiTex;
     Img postScene;
+    SkyLayers layers;
+    Img skyMain, skyMirror;
+    VkFramebuffer fbSkyMain=VK_NULL_HANDLE,fbSkyMirror=VK_NULL_HANDLE;
+    VkPipeline pipeSkyLayer=VK_NULL_HANDLE, pipeSkyResolve=VK_NULL_HANDLE;
+    bool hasClouds=false;
+    bool renderSkyLayer(VkCommandBuffer cmd, bool mirror);
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
     Img foamTex[2], foamAuxTex[2]; // ping-pong RGBA32F foam population (Ft,Fr,Gb,Nb) + aux (dx,dz,Ns,age)
     Img swashElevTex;            // R32F grid-resolution terrain elevation (+ rock obstacles for swash)
@@ -259,7 +265,7 @@ private:
     // may change scheduling, particularly on tile-based architectures.
     enum Stamp : uint32_t {
         Clipmaps=7, Pages, ReflectedGeometry, WaterDepth, Ground, Rocks, Canopy,
-        Water, Sky, ScenePost, StampCount
+        Water, Sky, ScenePost, MirrorLayer, MainLayer, StampCount
     };
     bool breakdown=false;
     struct CpuTimes {
