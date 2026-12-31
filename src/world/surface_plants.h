@@ -5,6 +5,7 @@
 namespace tl {
 
 struct World;
+class SurfaceRivers;
 
 // Generate the initial plants in a 105 m radius around the surface frame.
 // The per-plant seed, orientation, age and germination sites are earth-fixed.
@@ -13,6 +14,7 @@ struct World;
 inline constexpr double surfacePlantRadiusM=105.;
 std::vector<phys::fol::PlantPlacement> surfacePlants(
     const World& world,const phys::PlanetTerrain& planet,const SurfaceFrame& frame,
-    double density=1,uint32_t cap=384,phys::fol::FoliageWeather* establishment=nullptr);
+    double density=1,uint32_t cap=384,phys::fol::FoliageWeather* establishment=nullptr,
+    const SurfaceRivers* rivers=nullptr);
 
 } // namespace tl

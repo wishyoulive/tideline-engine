@@ -29,6 +29,7 @@ struct CameraPreset {
 };
 
 struct PlanetStream;
+class SurfaceRivers;
 struct SurfaceFrame;
 namespace phys { class PlanetTerrain; }
 // Coordinates are local metres in the currently loaded sector. Positive
@@ -54,6 +55,7 @@ struct PlanetSite {
     double convergencePerMyr = 0, sandFraction = 0, peakRunoffM3Yr = 0;
     std::string biome, soil;
     RiverChart river;
+    std::shared_ptr<const SurfaceRivers> courses;
 };
 
 struct World {
@@ -89,6 +91,7 @@ struct World {
     const phys::PlanetTerrain* planet() const;
     bool chartFrame(SurfaceFrame& frame) const;
     bool riverMode() const { return isPlanet && site.river.outlet>=0; }
+    const SurfaceRivers* rivers() const { return site.courses.get(); }
     bool loadSector(int64_t sector);
     void finishTerrain();
     float heightAt(float x, float z) const;

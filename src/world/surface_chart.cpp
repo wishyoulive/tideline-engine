@@ -1,5 +1,6 @@
 #include "world/surface_chart.h"
 #include "world/surface_relief.h"
+#include "world/surface_river.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -141,10 +142,16 @@ bool buildSurfaceChart(World& world,const phys::PlanetTerrain& planet,int64_t re
     SurfaceFrame frame;
     if(!surfaceFrame(region,frame)) return false;
     const double first=World::HM_MIN+0.5;
-    if(!surfaceRelief(planet,world.seed,frame,first,first,World::HM,World::HM,world.heights)) return false;
+    auto rivers=std::make_shared<SurfaceRivers>();
+    std::vector<float> heights;
+    if(!surfaceRelief(planet,world.seed,frame,first,first,World::HM,World::HM,heights) ||
+       !rivers->build(planet,frame) ||
+       !rivers->carve(first,first,World::HM,World::HM,heights)) return false;
+    world.heights.swap(heights);
     world.planetSector=region;
     auto& site=world.site;
     site={};
+    if(!rivers->empty()) site.courses=std::move(rivers);
     site.coastLat=frame.origin.latDeg;
     site.coastLon=frame.origin.lonDeg;
     auto centre=phys::geodeticToUnit(site.coastLat,site.coastLon);
@@ -175,6 +182,10 @@ bool buildSurfaceChart(World& world,const phys::PlanetTerrain& planet,int64_t re
         }else c.name=k==1?"Low traverse":k==2?"Ground detail":"Surface overview";
         const float h=world.heightAt(c.x,c.z);
         float floor=std::max({h,world.rockTopAt(c.x,c.z),0.0f});
+        if(world.rivers() && h>0){
+            auto channel=world.rivers()->sample(c.x,c.z);
+            if(channel.depthM>0) floor=std::max(floor,float(channel.stageM));
+        }
         c.eyeHeight+=floor-h+(k==3?35.0f:0.0f);
         c.pitchDeg=k==3?-29.0f:c.pitchDeg;
     }

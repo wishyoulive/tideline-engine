@@ -31,7 +31,7 @@ void Renderer::seedCanopy(){
         const auto limit=uint32_t(std::clamp(P.get("ecology.plantLimit",384),0.,4096.));
         // Establish the canopy during the growing season. The next live
         // tick uses the actual weather, including winter dormancy.
-        auto plants=surfacePlants(*world,*world->planet(),frame,density,limit,&season);
+        auto plants=surfacePlants(*world,*world->planet(),frame,density,limit,&season,world->rivers());
         foliage.initialize(plants,season);
         return;
     }
