@@ -1,5 +1,6 @@
 #pragma once
 #include "gpu/vk.h"
+#include "gpu/triangle_scene.h"
 #include "render/target_budget.h"
 #include "render/radiometry.h"
 #include "render/grip_mesh.h"
@@ -128,6 +129,9 @@ public:
     const SwashAudioStats& swashAudioStats() const { return swAudio; }
     const WaveUboData& waveField() const { return waveData; }
     bool cameraUnderwater() const { return lastCamUnder; }
+    bool rayLightingActive() const { return rays.active; }
+    uint64_t rayBytes() const { return rays.scene.residentBytes(); }
+    uint64_t rayBuilds() const { return rays.builds; }
     float cameraUnderDepth() const { return lastCamDepth; }
     bool renderFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels = nullptr);
     bool saveLdrPng(const std::string& path);
@@ -333,6 +337,21 @@ private:
     };
     std::vector<Batch> terrainBatches, oceanBatches, rockBatches;
     std::vector<float> terrainX, terrainZ;
+    struct RayLighting {
+        TriangleScene scene;
+        VkDescriptorSetLayout binding=VK_NULL_HANDLE;
+        VkPipelineLayout layout=VK_NULL_HANDLE;
+        VkDescriptorPool pool=VK_NULL_HANDLE;
+        VkDescriptorSet set=VK_NULL_HANDLE;
+        VkPipeline pipeline=VK_NULL_HANDLE;
+        V3 origin{};
+        uint64_t budget=0,builds=0;
+        bool requested=false,dirty=true,active=false,failed=false;
+        unsigned settling=0;
+    } rays;
+    void prepareRayLighting(const CameraState& cam);
+    bool createRayPipeline();
+    void destroyRayLighting();
     static constexpr int gridTile=32;
     void updateTerrainErrors(int changed=-1);
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;

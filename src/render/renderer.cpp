@@ -484,6 +484,7 @@ void Renderer::shutdown(){
     if(!gpu) return;
     gpu->waitIdle();
     shutdownSwapchain();
+    destroyRayLighting();
     for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
@@ -802,6 +803,7 @@ void Renderer::restoreTerrain(const Checkpoint& session){
 }
 
 void Renderer::uploadHeightmap(int changed){
+    rays.dirty=true;
     updateTerrainErrors(changed);
     shadowDirty=true;
     auto& g = *gpu;
@@ -917,6 +919,7 @@ void Renderer::uploadCloudVolumes(){
 
 // ---------------------------------------------------------------- procedural geometry
 void Renderer::generateMeshes(bool rocksOnly){
+    rays.dirty=true;
     auto& g = *gpu;
     auto uploadMesh = [&](Buf& vb, Buf& ib, const std::vector<float>& vdata, const std::vector<uint32_t>& idata){
         size_t vbBytes = vdata.size()*sizeof(float), ibBytes = idata.size()*sizeof(uint32_t);
@@ -2631,6 +2634,9 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                     : detailView.sample({b.x,pass ? 2*seaLevel-y : y,b.z},radius);
                 int& level=b.level[pass];
                 level=feature.meshLevel(b.error[0]*sensitivity,b.error[1]*sensitivity,level);
+                // Match the base triangles used by the visibility rays.
+                if(!pass && !ocean && rays.active && std::abs(b.x-cam.pos.x)<=14+b.halfX &&
+                   std::abs(b.z-cam.pos.z)<=14+b.halfZ) level=0;
                 if(level && !b.reducedSize[level-1]) level=0;
                 if(level){
                     next=b.reduced[level-1];
@@ -2862,7 +2868,10 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
                 drawWater(true);
             mark(cmd,WaterDepth);
             // terrain
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fixedTerrain && !lastCamUnder ? pipeTerrainAir : pipeTerrain);
+            if(rays.active){
+                vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,rays.pipeline);
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,rays.layout,1,1,&rays.set,0,nullptr);
+            }else vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fixedTerrain && !lastCamUnder ? pipeTerrainAir : pipeTerrain);
             vkCmdBindVertexBuffers(cmd, 0, 1, &terrainVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, terrainIB.handle, 0, VK_INDEX_TYPE_UINT32);
             drawVisible(terrainBatches);
@@ -2920,6 +2929,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     if(breakdown) cpu.vegetation=profileMs()-foliageStart;
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
+    prepareRayLighting(cam);
     if(breakdown) cpu.prepare=profileMs()-cpu.start;
     VkCommandBuffer cmd = g.beginCmd();
     if(tsValid){
@@ -4102,6 +4112,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
 
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
+    prepareRayLighting(cam);
 
     // Upload the CPU UI overlay into uiStaging (copied to uiTex inside frameCmd).
     int uiRows = 0;

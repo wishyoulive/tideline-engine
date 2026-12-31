@@ -57,6 +57,7 @@ bool Renderer::restoreRockStrikes(const Checkpoint& s) {
 }
 
 void Renderer::publishRockPoses(uint64_t moved) {
+    rays.dirty=true;
     rockAudioMesh.refitVertical(world->rocks,moved);
     // Reuse the baked vertices. A moving rock publishes its aggregate
     // record once for all shadow, reflected and primary draws.

@@ -89,6 +89,8 @@ static void defineParams(bool interactive){
     P.define("post.vignette", 1.0, "1", "Vignette strength", 0.0, 2.0);
     P.define("shadow.bias", 0.000004, "1", "Shadow depth bias", 0.0, 0.05);
     P.define("shadow.strength", 1.0, "1", "Shadow strength 0..1", 0.0, 1.0);
+    P.define("render.rayTracing",0,"1","Near terrain contact shadows and sky visibility via Vulkan ray queries",0,1);
+    P.define("render.rayMiB",64,"MiB","Limit for local ray geometry, acceleration structures and build workspace",0,256);
     P.define("shadow.atlasMax", 4096, "px", "Maximum resident D32 atlas width before memory budgeting", 512, 8192);
     P.define("shadow.rate", 12, "Hz", "Nearest moving shadow refresh frequency, 0 for edits and camera changes only", 0, 120);
     P.define("shadow.sunRadius", 0.2665, "deg", "Apparent solar radius for contact hardening", 0, 2);
@@ -556,7 +558,7 @@ int main(int argc, char** argv){
     }
     if(!exportPath.empty() && !exportPack(exportPath,P)) return 1;
     Gpu gpu;
-    if(!gpu.init(false, nullptr, gpuFilter.c_str(), validate)) return 2;
+    if(!gpu.init(false, nullptr, gpuFilter.c_str(), validate,P.get("render.rayTracing",0)>0.5)) return 2;
     Renderer renderer;
     if(!renderer.init(gpu, world, width, height, shot, true, benchFrames>0)){
         gpu.shutdown();

@@ -37,6 +37,8 @@ const Item kGraphics[] = {
     {"post.grain", "Film grain"},
     {"post.vignette", "Vignette"},
     {"refl.enabled", "Planar reflections (0/1)"},
+    {"render.rayTracing", "Ray-traced terrain lighting"},
+    {"render.rayMiB", "Ray tracing budget (MiB)"},
     {"shadow.strength", "Shadow strength"},
     {"shadow.size", "Near shadow density (px)"},
     {"shadow.atlasMax", "Shadow atlas limit (px)"},
@@ -216,7 +218,7 @@ bool isToggle(const Param* p){
     // Several continuous physical parameters also happen to span [0, 1].
     if(!p) return false;
     const auto& key = p->path;
-    return key == "render.hands" || key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
+    return key == "render.rayTracing" || key == "render.hands" || key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
            key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy" ||
            key == "surface.groundwater" || key == "surface.chemistry" || key=="ecology.succession";
@@ -427,7 +429,12 @@ void settingsDraw(UiImage& ui, SettingsGui& g){
             cv.rect(bx + bs - 2, by, 2, bs, 80, 92, 104, 230);
             bool on = p->value > 0.5;
             if(on) cv.rect(bx + 3, by + 3, bs - 6, bs - 6, 70, 188, 208, 245);
-            cv.text(bx + bs + L.pad, ty, L.ts, on ? "ON" : "OFF", on ? 130 : 150, on ? 225 : 160, on ? 235 : 170, 235);
+            const char* value=on ? "ON" : "OFF";
+            if(p->path=="render.rayTracing"){
+                if(!g.raySupported) value=on ? "RASTER (NO RT)" : "OFF (NO RT)";
+                else if(on && !g.rayActive) value="ON (RASTER)";
+            }
+            cv.text(bx + bs + L.pad, ty, L.ts, value, on ? 130 : 150, on ? 225 : 160, on ? 235 : 170, 235);
         } else if(hasSlider(p)){
             int tty = y + L.rowH / 2 - 3;
             float frac = (float)((p->value - p->softMin) / std::max(1e-9, p->softMax - p->softMin));

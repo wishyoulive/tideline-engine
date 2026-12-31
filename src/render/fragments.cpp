@@ -18,6 +18,7 @@ void Renderer::addClastBodies(size_t first){
 }
 
 void Renderer::rebuildClasts(){
+    rays.dirty=true;
     // Called after a fence at a fracture or sector boundary. Keep the host
     // lattice coordinates of each vertex when rotating the visible fragment.
     auto& g=*gpu;
@@ -68,6 +69,7 @@ void Renderer::updateClasts(bool force){
         }
     }
     if(end>first){
+        rays.dirty=true;
         vmaFlushAllocation(gpu->allocator,clastVB.alloc,first*sizeof(float),(end-first)*sizeof(float));
         shadowDirty=true;
     }

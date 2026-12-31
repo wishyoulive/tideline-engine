@@ -279,7 +279,9 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     }
 
     Gpu gpu;
-    if(!gpu.init(true, windowNativeHandle(win), opt.gpuFilter.empty() ? nullptr : opt.gpuFilter.c_str(), opt.validate)){
+    // Negotiate the optional device features once. Geometry and pipelines
+    // stay unallocated until the viewer requests ray queries.
+    if(!gpu.init(true, windowNativeHandle(win), opt.gpuFilter.empty() ? nullptr : opt.gpuFilter.c_str(), opt.validate,true)){
         fprintf(stderr, "[tideline] GPU init failed (surface/window)\n");
         windowDestroy(win);
         return 2;
@@ -319,6 +321,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     CameraCtl ctl;
     ctl.resetFromParams(P);
     SettingsGui gui;
+    gui.raySupported=gpu.hasRayQuery;
     double stepAccum = 0.0;
     double stepCooldown = 0.0;
     bool stepFoot = false;
@@ -1072,6 +1075,10 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         ctx.simTime = tSim; ctx.walkMode = ctl.walkMode;
         // Keep the full-resolution panel resident until its contents change.
         // The HUD clock and console caret are hidden while settings are open.
+        if(gui.open && gui.rayActive!=renderer.rayLightingActive()){
+            gui.rayActive=renderer.rayLightingActive();
+            gui.dirty=true;
+        }
         const bool redrawSettings = gui.open && (ui.dirty || !settingsShown || gui.dirty);
         if(gui.open){
             if(redrawSettings) redrawUi(false);

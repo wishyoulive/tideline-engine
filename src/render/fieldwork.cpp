@@ -261,6 +261,7 @@ void Renderer::refreshGround(float cx,float cz,bool all) {
     }
     if(changed.empty()) return;
     rockAudioMesh.refitVertical(world->rocks,0,&gravel);
+    rays.dirty=true;
     std::vector<float> patch;
     gpu->immediateSubmit([&](VkCommandBuffer cmd){
         for(auto i:changed) {

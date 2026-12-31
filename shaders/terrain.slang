@@ -33,6 +33,9 @@
 uint terrainView() { return TERRAIN_PASS & 3u; }
 bool surfaceChart() { return (TERRAIN_PASS & 4u) != 0u; }
 #include "sand.slang"
+#ifdef TL_TERRAIN_RAYS
+#include "contact_light.slang"
+#endif
 
 struct VSIn {
     [[vk::location(0)]] float2 xz : POSITION;
@@ -40,12 +43,18 @@ struct VSIn {
 struct VSOut {
     float4 pos : SV_Position;
     [[vk::location(0)]] float3 wp : TEXCOORD0;
+#ifdef TL_TERRAIN_RAYS
+    [[vk::location(1)]] float baseY : TEXCOORD1;
+#endif
 };
 
 [shader("vertex")]
 VSOut terrain_vs_main(VSIn i) {
     VSOut o;
     float h = heightSample(heightTex, sampClamp, i.xz);
+#ifdef TL_TERRAIN_RAYS
+    o.baseY = h;
+#endif
     if (u.p12.z > 0.5) {
         float inSh;
         float4 sh = shoreSample(shoreTex, i.xz, inSh);
@@ -357,7 +366,12 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         amb = skyAmb * exp(-WATER_KD * wDepth) * 0.92;
     }
     float ndl = saturate(dot(Ns, L));
-    float sh = shadowOnPlane(wp, normalize(float3(-g.x, 1.0, -g.y)), shadowTex) * cloudShadowTrans(wp, u.sunDir.xyz);
+    float3 groundNormal = normalize(float3(-g.x, 1.0, -g.y));
+    float sh = shadowOnPlane(wp, groundNormal, shadowTex);
+#ifdef TL_TERRAIN_RAYS
+    contactLighting(wp, i.baseY, groundNormal, L, sh, amb);
+#endif
+    sh *= cloudShadowTrans(wp, u.sunDir.xyz);
     // Physical 1/pi Lambert with the same sun + 5-tap sky irradiance as the ocean/shore, so the
     // dry beach and wet sand bed share one radiometric scale (no ad-hoc sun multipliers).
     float3 litSand = sand * (sunRad * ndl * sh / PI + amb);
