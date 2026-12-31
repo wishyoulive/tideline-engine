@@ -1202,6 +1202,13 @@ void Renderer::stepFoliage(double time, float dt){
     // Cellular growth and rigid contacts run on independent fixed clocks.
     const int plantsDue = phys::consumeTicks(foliageAccum,dt,0.05,5);
     if(plantsDue){
+        const int requested=int(std::clamp(P.get("sim.workers",0),0.,8.));
+        if(requested!=requestedWorkers){
+            const int threads=requested ? requested : int(std::clamp(std::thread::hardware_concurrency()/2,1u,4u));
+            simWorkers.reset();
+            if(threads>1) simWorkers=std::make_unique<phys::RangeWorkers>(threads);
+            requestedWorkers=requested;
+        }
         const std::vector<phys::fol::FoliageLocalEnv>* localsPtr = nullptr;
         if(swTileShoreValid && swTileShoreData.size() == 32u * 20u * 4u && !foliage.plants.empty()){
             foliageLocals.assign(foliage.plants.size(), phys::fol::FoliageLocalEnv{});
@@ -1254,9 +1261,9 @@ void Renderer::stepFoliage(double time, float dt){
             localWeather.time = time - foliageAccum - (plantsDue-tick-1)*0.05;
             if(catchment.aquifer.enabled()){
                 rootWater.prepare(catchment,foliage,localsPtr,SHORE_X0,SHORE_Z0);
-                foliage.stepPlants(0.05,localWeather,growth,&rootWater.locals,&detailView);
+                foliage.stepPlants(0.05,localWeather,growth,&rootWater.locals,&detailView,simWorkers.get());
                 rootWater.settle(catchment,foliage);
-            } else foliage.stepPlants(0.05,localWeather,growth,localsPtr,&detailView);
+            } else foliage.stepPlants(0.05,localWeather,growth,localsPtr,&detailView,simWorkers.get());
             if(regenerate){
                 const phys::fol::SeedHabitat habitat{&catchment,SHORE_X0,SHORE_Z0};
                 if(auto seed=phys::fol::requestSeedling(foliage,localWeather,habitat,limits)){

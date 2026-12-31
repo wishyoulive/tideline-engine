@@ -16,6 +16,7 @@
 #include <vector>
 
 namespace tl::phys {
+class RangeWorkers;
 namespace fol {
 
 enum class Species : uint8_t { DuneGrass = 0, BeachShrub = 1, CoconutPalm = 2, CoastalPine = 3 };
@@ -292,7 +293,8 @@ struct FoliageSystem {
     void restoreWildlife(const std::vector<Crab>& state);
     void stepWildlife(double dt, const FoliageWeather& env);
     void stepPlants(double dt, const FoliageWeather& env, double growthScale,
-                    const std::vector<FoliageLocalEnv>* locals, const detail::View* view=nullptr);
+                    const std::vector<FoliageLocalEnv>* locals, const detail::View* view=nullptr,
+                    RangeWorkers* workers=nullptr);
     void stepDetached(double dt, const FoliageWeather& env, std::span<RoundBody> debris={});
     // Detach the nearest reachable flower / seed head / coconut cluster / cone around (x,z).
     // Returns leaf shape value (4..7) on success, -1 if nothing is in reach.

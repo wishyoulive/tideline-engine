@@ -11,6 +11,7 @@
 #include "world/rock_dynamics.h"
 #include "core/math.h"
 #include "core/detail.h"
+#include "physics/engine/range_workers.h"
 #include "sim/coast_contract.h"
 #include "sim/coast_checkpoint.h"
 #include "sim/atmosphere.h"
@@ -331,6 +332,8 @@ private:
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
     // Procedural cellular foliage
     phys::fol::FoliageSystem foliage;
+    std::unique_ptr<phys::RangeWorkers> simWorkers;
+    int requestedWorkers=-1;
     phys::fol::FoliageWeather foliageWeather{};
     bool foliageWeatherExternal = false;
     bool foliageReady = false;

@@ -1,5 +1,6 @@
 // Engine-owned procedural foliage: cellular tissue growth, physiology, biomechanics and weather response.
 #include "physics/engine/foliage.h"
+#include "physics/engine/range_workers.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -1307,7 +1308,7 @@ struct JointMotion {
     bool member=false;
 };
 
-bool release(Plant& p,uint32_t root,FoliageSystem* owner,uint32_t plant,
+bool release(Plant& p,uint32_t root,std::vector<ShedBranch>* branches,uint32_t plant,
              rd::Vec3 point={},rd::Vec3 strike={}){
     if(root>=p.nodes.size() || p.nodes[root].separated() || p.tissues[root].waterCapKg<=0) return false;
     ShedBranch body;
@@ -1364,7 +1365,7 @@ bool release(Plant& p,uint32_t root,FoliageSystem* owner,uint32_t plant,
     store(body.pos,body.origin);
     store(body.vel,body.impulse/body.massKg);
     store(body.angVel,body.inertia.inverse()*body.angularImpulse);
-    if(owner) owner->branches.push_back(std::move(body));
+    if(branches) branches->push_back(std::move(body));
     p.growthBudget=0;
     p.height=p.leafArea=0;
     double health=0,pressure=0;
@@ -1499,7 +1500,7 @@ bool windForces(Plant& p,double dt,const FoliageWeather& env,std::vector<BranchW
 
 void integratePlant(Plant& p,double dt,const FoliageWeather& env,
                     double growthScale,const FoliageLocalEnv* local,
-                    FoliageSystem* owner=nullptr,uint32_t plant=0){
+                    std::vector<ShedBranch>* branches=nullptr,uint32_t plant=0){
     if(p.dead || !(dt>0) || !std::isfinite(dt) || p.nodes.empty() ||
        p.leaves.empty() || p.tissues.size()!=p.nodes.size()) return;
     dt=std::min(dt,3600.);
@@ -1702,7 +1703,7 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
     if(failed) for(uint32_t i=0;i<p.nodes.size();++i){
         const auto& n=p.nodes[i];
         if(n.broken && !n.separated() && (n.kind==NodeKind::Stem || n.kind==NodeKind::Branch))
-            release(p,i,owner,plant);
+            release(p,i,branches,plant);
     }
 }
 
@@ -1779,7 +1780,7 @@ bool FoliageSystem::strikeBranch(uint32_t plant,uint32_t node,rd::Vec3 point,
             syncCells(p,i,0);
         }
     }
-    if(!release(p,critical,this,plant,point,impulseNs)) return false;
+    if(!release(p,critical,&branches,plant,point,impulseNs)) return false;
     updateSnapshot();
     return true;
 }
@@ -1815,9 +1816,8 @@ void FoliageSystem::stepDetached(double dt, const FoliageWeather& env, std::span
     }
 }
 
-static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
+static int detachOrgan(Plant& p, std::vector<DetachedPart>& detached, size_t bestPlant, size_t bestLeaf,
                        double x, double z, double vx, double vz, bool picked){
-    Plant& p = system.plants[bestPlant];
     Leaf& lf = p.leaves[(size_t)bestLeaf];
     SkeletonNode& nd = p.nodes[(size_t)lf.node];
     DetachedPart part;
@@ -1881,7 +1881,7 @@ static int detachOrgan(FoliageSystem& system, size_t bestPlant, size_t bestLeaf,
     part.saltKg = 0.035 * sat(lf.saltLoad) * part.waterKg;
     shedLeaf(p,lf);
     if(!picked) part.vel[0] = part.vel[1] = part.vel[2] = 0.0;
-    system.detached.push_back(part);
+    detached.push_back(part);
     return (int)lf.shape;
 }
 
@@ -1907,7 +1907,7 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
     }
     if(bestPlant < 0) return -1;
     plants[bestPlant].exchange={};
-    int shape = detachOrgan(*this,bestPlant,bestLeaf,x,z,vx,vz,true);
+    int shape = detachOrgan(plants[bestPlant],detached,bestPlant,bestLeaf,x,z,vx,vz,true);
     updateSnapshot();
     return shape;
 }
@@ -1936,16 +1936,24 @@ void FoliageSystem::step(double dt, const FoliageWeather& env, double growthScal
 }
 
 void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double growthScale,
-                              const std::vector<FoliageLocalEnv>* locals, const detail::View* view){
+                              const std::vector<FoliageLocalEnv>* locals, const detail::View* view,
+                              RangeWorkers* workers){
     for(auto& p:plants) p.exchange={};
     if(!(dt>0) || !std::isfinite(dt)) return;
     ++plantTick;
     advancedPlants=deferredPlants=0;
     work.resize(plants.size());
-    bool structureChanged = false;
-    for(size_t pi = 0; pi < plants.size(); ++pi){
+    // Each root already has a water quota. Branch failure and abscission
+    // produce local events, published in plant order after all jobs finish.
+    struct Events {
+        std::vector<DetachedPart> organs;
+        std::vector<ShedBranch> wood;
+        unsigned advanced=0, deferred=0;
+        bool changed=false;
+    };
+    auto integrate=[&](size_t pi,Events& output){
         Plant& p = plants[pi];
-        if(p.dead || p.animal || p.construction || p.looseOrgan || p.fallAngle>0) continue;
+        if(p.dead || p.animal || p.construction || p.looseOrgan || p.fallAngle>0) return;
         uint32_t beforeNodes = (uint32_t)p.nodes.size();
         uint32_t beforeLeaves = (uint32_t)p.leaves.size();
         const FoliageLocalEnv* le = (locals && pi < locals->size()) ? &(*locals)[pi] : nullptr;
@@ -1976,14 +1984,14 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
             std::abs(w.mean.rainRate-env.rainRate)>0.001)){
             // Keep the old forcing on its own side of a discontinuity.
             w.ground.availableWaterKg=local.availableWaterKg;
-            integratePlant(p,w.clock.pending,w.mean,w.growth,&w.ground,this,uint32_t(pi));
+            integratePlant(p,w.clock.pending,w.mean,w.growth,&w.ground,&output.wood,uint32_t(pi));
             w.clock={};
             stride=1;
         }
         const double pending=w.clock.pending;
         const double elapsed=w.clock.advance(dt,stride,plantTick,p.seed);
         if(!pending && elapsed){
-            integratePlant(p,elapsed,env,growthScale,le,this,uint32_t(pi));
+            integratePlant(p,elapsed,env,growthScale,le,&output.wood,uint32_t(pi));
         } else {
             if(!pending){
                 w.mean=env;
@@ -2011,10 +2019,10 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
                 mix(w.ground.burialDelta,local.burialDelta);
             }
             w.ground.availableWaterKg=local.availableWaterKg;
-            if(!elapsed){ ++deferredPlants; continue; }
-            integratePlant(p,elapsed,w.mean,growthScale,&w.ground,this,uint32_t(pi));
+            if(!elapsed){ ++output.deferred; return; }
+            integratePlant(p,elapsed,w.mean,growthScale,&w.ground,&output.wood,uint32_t(pi));
         }
-        ++advancedPlants;
+        ++output.advanced;
         // Gust drag can tear storage organs free. Estimate stalk strength from
         // tissue section, projected area, turgor and damage. Detached bodies
         // then follow the exact same contact and consumption path as harvests.
@@ -2028,10 +2036,31 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
                 if(lf.node < 0 || size_t(lf.node) >= p.nodes.size()) continue;
                 double strength = (130*lf.area + 11000*lf.width*lf.thickness)
                                 * (0.25+0.75*lf.health) * (0.65+0.35*lf.turgor);
-                if(pressure*lf.area > strength) detachOrgan(*this,pi,li,0,0,0,0,false);
+                if(pressure*lf.area > strength) detachOrgan(p,output.organs,pi,li,0,0,0,0,false);
             }
         }
-        if(p.nodes.size() != beforeNodes || p.leaves.size() != beforeLeaves) structureChanged = true;
+        output.changed |= p.nodes.size()!=beforeNodes || p.leaves.size()!=beforeLeaves;
+    };
+    bool structureChanged=false;
+    auto publish=[&](Events& events){
+        advancedPlants+=events.advanced;
+        deferredPlants+=events.deferred;
+        structureChanged |= events.changed;
+        for(auto& part:events.organs) detached.push_back(std::move(part));
+        for(auto& branch:events.wood) branches.push_back(std::move(branch));
+    };
+    if(workers && workers->size()>1 && plants.size()>=16){
+        constexpr size_t chunk=4;
+        std::vector<Events> batches((plants.size()+chunk-1)/chunk);
+        workers->chunks(int(batches.size()),[&](size_t k){
+            size_t end=std::min(plants.size(),(k+1)*chunk);
+            for(size_t i=k*chunk;i<end;++i) integrate(i,batches[k]);
+        });
+        for(auto& events:batches) publish(events);
+    }else{
+        Events events;
+        for(size_t i=0;i<plants.size();++i) integrate(i,events);
+        publish(events);
     }
     if(!crabs.empty()) stepWildlife(dt,env);
     if(structureChanged) structureVersion++;

@@ -4,6 +4,7 @@
 // sediment transport + conservative Exner bed exchange, canonical wetness/compaction/armouring,
 // bubble-population foam (FluidGrid2D) and stranding/re-entrainment.
 #include "physics/engine/coastal.h"
+#include "physics/engine/range_workers.h"
 
 #include <algorithm>
 #include <atomic>
@@ -143,77 +144,12 @@ inline void hllcFlux(double hL, double unL, double utL, double hR, double unR, d
 }
 } // namespace
 
-// ---------------------------------------------------------------- persistent row-parallel pool
-struct CoastalThreadPool {
-    int numThreads = 1;
-    std::vector<std::thread> workers;
-    std::mutex m;
-    std::condition_variable cvStart, cvDone;
-    const std::function<void(int, int)>* task = nullptr;
-    int total = 0;
-    int generation = 0;
-    int pending = 0;
-    bool stop = false;
-
-    explicit CoastalThreadPool(int n) : numThreads(std::max(1, n)) {
-        for (int id = 1; id < numThreads; ++id) workers.emplace_back([this, id] { workerLoop(id); });
-    }
-    ~CoastalThreadPool() {
-        {
-            std::lock_guard<std::mutex> lk(m);
-            stop = true;
-            ++generation;
-        }
-        cvStart.notify_all();
-        for (auto& t : workers) if (t.joinable()) t.join();
-    }
-    void workerLoop(int id) {
-        int seen = 0;
-        for (;;) {
-            const std::function<void(int, int)>* t = nullptr;
-            int a = 0, b = 0;
-            {
-                std::unique_lock<std::mutex> lk(m);
-                cvStart.wait(lk, [&] { return stop || generation != seen; });
-                if (stop) return;
-                seen = generation;
-                t = task;
-                a = total * id / numThreads;
-                b = total * (id + 1) / numThreads;
-            }
-            if (t && a < b) (*t)(a, b);
-            {
-                std::lock_guard<std::mutex> lk(m);
-                if (--pending == 0) cvDone.notify_one();
-            }
-        }
-    }
-    void parallelFor(int nItems, const std::function<void(int, int)>& fn) {
-        if (numThreads <= 1 || nItems < 2) { fn(0, nItems); return; }
-        {
-            std::lock_guard<std::mutex> lk(m);
-            task = &fn;
-            total = nItems;
-            pending = numThreads - 1;
-            ++generation;
-        }
-        cvStart.notify_all();
-        const int b = total / numThreads;
-        if (b > 0) fn(0, b);
-        {
-            std::unique_lock<std::mutex> lk(m);
-            cvDone.wait(lk, [&] { return pending == 0; });
-            task = nullptr;
-        }
-    }
-};
-
 // ---------------------------------------------------------------- construction / init
 CoastalSim::CoastalSim() {
     unsigned hw = std::thread::hardware_concurrency();
     int nt = std::min(12, std::max(1, static_cast<int>(hw > 2 ? hw - 2 : 1)));
     if (const char* e = std::getenv("COAST_THREADS")) nt = std::clamp(std::atoi(e), 1, 32);
-    pool_ = std::make_unique<CoastalThreadPool>(nt);
+    pool_ = std::make_unique<RangeWorkers>(nt);
 }
 CoastalSim::~CoastalSim() = default;
 

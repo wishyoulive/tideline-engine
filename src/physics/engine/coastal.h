@@ -123,7 +123,7 @@ struct CoastalParams {
     bool oceanEdges = false;
 };
 
-struct CoastalThreadPool;
+class RangeWorkers;
 
 class CoastalSim {
 public:
@@ -171,7 +171,7 @@ public:
     uint64_t stabilityClamps = 0;
 
 private:
-    std::unique_ptr<CoastalThreadPool> pool_;
+    std::unique_ptr<RangeWorkers> pool_;
     // per-substep work buffers
     std::vector<double> h2, qx2, qy2, sed2;
     std::vector<double> slopeEta, slopeU, slopeV;
