@@ -47,6 +47,7 @@ CASES = {
     "succession": ["tests/succession.cpp","src/physics/engine/succession.cpp",*PLANTS],
     "canopy_topology": ["tests/canopy_topology.cpp", *PLANTS],
     "aggregate": ["tests/rock_aggregate.cpp", *WORLD],
+    "scene_triangles": ["tests/scene_triangles.cpp", "src/render/scene_triangles.cpp", *WORLD],
     "rock_support": ["tests/rock_support.cpp", "src/world/world.cpp", "src/world/rock_gen.cpp",
                      "src/world/rock_support.cpp"],
     "rock_dynamics": ["tests/rock_dynamics.cpp", "src/world/world.cpp", "src/world/rock_gen.cpp",

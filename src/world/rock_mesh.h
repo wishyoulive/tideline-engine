@@ -249,6 +249,28 @@ public:
     }
 
     float top() const { return nodes.empty() ? 0.0f : nodes.front().hi.y; }
+    size_t triangleCount() const { return triangles.size(); }
+
+    // Read the same refitted world positions as the collision and audio rays.
+    // Conservative box test keeps crossing faces even when all three vertices
+    // lie outside the box. A visitor may stop the walk by returning false.
+    template<class Visitor>
+    bool visitTriangles(V3 lo,V3 hi,Visitor&& visit) const {
+        if(!(lo.x<=hi.x && lo.y<=hi.y && lo.z<=hi.z)) return false;
+        auto outside=[&](V3 a,V3 b){
+            return b.x<lo.x || a.x>hi.x || b.y<lo.y || a.y>hi.y || b.z<lo.z || a.z>hi.z;
+        };
+        for(uint32_t i=0;i<nodes.size();){
+            const auto& n=nodes[i++];
+            if(outside(n.lo,n.hi)){ i=n.escape; continue; }
+            for(uint32_t j=n.first;j<n.end;++j){
+                const auto& t=triangles[j];
+                if(outside(vmin(t.a,vmin(t.b,t.c)),vmax(t.a,vmax(t.b,t.c)))) continue;
+                if(!visit(t.a,t.b,t.c,t.material,std::max(-1,t.rock))) return false;
+            }
+        }
+        return true;
+    }
 
 private:
     struct Triangle { V3 a, b, c; int material, rock; };
