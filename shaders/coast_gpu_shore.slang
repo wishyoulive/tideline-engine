@@ -225,7 +225,10 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
         }
     }
     shoreOut[ip] = float4(wet, dzNew, compNew, armourNew);
-    bedRW[ip] = float4(bd.r, sedNew, bd.b, bd.a);
+    // This is the solver's in-place bed image. Only suspension can
+    // change here. Preserve signed zero when comparing the stored bits.
+    if (asuint(sedNew) != asuint(bd.g))
+        bedRW[ip] = float4(bd.r, sedNew, bd.b, bd.a);
 
     // Last substep only. Reduce the positive characteristic speed over
     // every cell including shore fronts. The next frame consumes 40 KiB
