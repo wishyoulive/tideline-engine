@@ -83,6 +83,7 @@ static void defineParams(){
     P.define("render.hands",1,"1","Show articulated hands while carrying an object",0,1);
     P.define("render.upscale",3,"1","At 80% scale or below, 0 full-size post, 1 linear, 2 cubic, 3 auto by quality",0,3);
     P.define("perf.log", 1.0, "1", "Log per-pass GPU timestamp diagnostics (1 = on)", 0.0, 1.0);
+    P.define("perf.breakdown",0,"1","Time individual draws and CPU preparation for profiling",0,1);
     P.define("post.grain", 0.0, "1", "Filmic grain strength (default off for clean image)", 0.0, 0.5);
     P.define("post.vignette", 1.0, "1", "Vignette strength", 0.0, 2.0);
     P.define("shadow.bias", 0.000004, "1", "Shadow depth bias", 0.0, 0.05);
@@ -240,6 +241,8 @@ static bool splitCommands(const std::string& s, std::vector<std::string>& out){
 static void printHelp(){
     printf("Tideline Engine\n");
     printf("  --bench N              measure N headless frames after priming (1/60 s steps, optional --shot)\n");
+    printf("  --bench-hz N           simulation steps per second during benchmark (30..240, default 60)\n");
+    printf("  --settle N             exclude N additional rendered frames before benchmarking\n");
     printf("  --shot <path.png>      render a still (headless HDR->PNG)\n");
 #ifndef TL_HEADLESS
     printf("  (no --shot or --bench) open the interactive window (live sim, WASD + mouse look, ~ console)\n");
@@ -296,6 +299,7 @@ int main(int argc, char** argv){
     std::vector<std::array<double,2>> route;
     double latitude=0,longitude=0;
     int benchFrames = 0;
+    int settleFrames = 0, benchHz = 60;
     bool listParams = false, validate = false;
     std::string gpuFilter;
 #ifndef TL_HEADLESS
@@ -353,6 +357,19 @@ int main(int argc, char** argv){
                 return 1;
             }
         }
+        else if(a=="--settle" || a=="--bench-hz"){
+            if(i+1>=argc) return 1;
+            const char* arg=argv[++i];
+            int value=0;
+            const char* end=arg+std::strlen(arg);
+            auto result=std::from_chars(arg,end,value);
+            if(result.ec!=std::errc{} || result.ptr!=end ||
+               (a=="--settle" ? value<0 || value>1000000 : value<30 || value>240)){
+                fprintf(stderr,"Invalid %s value '%s'.\n",a.c_str(),arg);
+                return 1;
+            }
+            (a=="--settle" ? settleFrames : benchHz)=value;
+        }
         else if(a=="--bench"){
             const char* arg = i+1 < argc ? argv[++i] : "";
             const char* end = arg + strlen(arg);
@@ -409,6 +426,10 @@ int main(int argc, char** argv){
 #endif
         else if(a=="--list-params") listParams = true;
         else if(a=="--help" || a=="-h"){ printHelp(); return 0; }
+    }
+    if(!benchFrames && (settleFrames || benchHz!=60)){
+        fprintf(stderr,"--bench-hz and --settle require --bench.\n");
+        return 1;
     }
     defineParams();
     if(!loadPath.empty()){
@@ -561,14 +582,15 @@ int main(int argc, char** argv){
     std::vector<double> samples;
     samples.reserve(benchFrames);
     double totalMs = 0;
-    for(int frame = 0; frame <= benchFrames; ++frame){
+    const double frameStep=1.0/benchHz;
+    for(int frame = 0; frame <= benchFrames + settleFrames; ++frame){
         auto start = Clock::now();
         bool advance=frame!=0 || !session.coast.active();
         // Advance the same clock once per step so saving between any two
         // frames cannot change the floating-point order of time additions.
-        if(frame>0) tFinal+=1.0/60.0;
-        if(advance && (!session.work.camps.empty() || !session.work.cuts.empty())) renderer.updateFieldwork(session,1.0/60.0);
-        if(!renderer.renderFrame(cam, tFinal, advance ? 1.0f/60.0f : 0, advance)){
+        if(frame>0) tFinal+=frameStep;
+        if(advance && (!session.work.camps.empty() || !session.work.cuts.empty())) renderer.updateFieldwork(session,frameStep);
+        if(!renderer.renderFrame(cam, tFinal, advance ? float(frameStep) : 0, advance)){
             renderer.shutdown();
             gpu.shutdown();
             return 3;
@@ -576,7 +598,7 @@ int main(int argc, char** argv){
         double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         if(frame == 0){
             fprintf(stderr, "[tideline] frame time %.2f ms (%.1f fps)\n", ms, 1000.0/std::max(0.001, ms));
-        } else {
+        } else if(frame>settleFrames){
             samples.push_back(ms);
             totalMs += ms;
         }
@@ -585,9 +607,9 @@ int main(int argc, char** argv){
         std::sort(samples.begin(), samples.end());
         double median = (samples[(benchFrames-1)/2] + samples[benchFrames/2]) * 0.5;
         double p95 = samples[(benchFrames*95 - 1)/100];
-        fprintf(stderr, "[bench] %dx%d frames=%d mean_ms=%.3f median_ms=%.3f p95_ms=%.3f fps=%.2f\n",
+        fprintf(stderr, "[bench] %dx%d frames=%d mean_ms=%.3f median_ms=%.3f p95_ms=%.3f fps=%.2f hz=%d settled=%d\n",
                 width, height, benchFrames, totalMs/benchFrames, median, p95,
-                1000.0*benchFrames/std::max(0.001, totalMs));
+                1000.0*benchFrames/std::max(0.001, totalMs),benchHz,settleFrames);
     }
     if(renderer.atmosphere().ready()){
         const auto& a=renderer.atmosphere();

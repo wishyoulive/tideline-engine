@@ -388,7 +388,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
             tsPeriodNs = g.props.limits.timestampPeriod;
             VkQueryPoolCreateInfo qci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
             qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qci.queryCount = 8;
+            qci.queryCount = StampCount;
             if(vkCreateQueryPool(g.device, &qci, nullptr, &tsPool) == VK_SUCCESS){
                 tsValid = true;
                 fprintf(stderr, "[perf] GPU timestamp queries enabled (%u bits, %.3f ns/tick)\n", tsBits, tsPeriodNs);
@@ -2040,6 +2040,19 @@ int Renderer::resolvedQuality() const {
     return std::max(0, std::min(2, q));
 }
 
+static double profileMs(){
+    using namespace std::chrono;
+    return duration<double,std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+void Renderer::beginProfile(){
+    breakdown=tsValid && Params::I().get("perf.breakdown",0)>0.5;
+    if(breakdown){
+        cpu={};
+        cpu.start=profileMs();
+    }
+}
+
 void Renderer::tsWrite(VkCommandBuffer cmd, uint32_t idx){
     if(!tsValid || !tsPool) return;
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsPool, idx);
@@ -2047,12 +2060,12 @@ void Renderer::tsWrite(VkCommandBuffer cmd, uint32_t idx){
 
 void Renderer::tsReadback(){
     if(!tsValid || !tsPool) return;
-    uint64_t q[8]{};
-    VkResult r = vkGetQueryPoolResults(gpu->device, tsPool, 0, 7, sizeof(q), q, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+    uint64_t q[StampCount]{};
+    VkResult r = vkGetQueryPoolResults(gpu->device, tsPool, 0, breakdown?uint32_t(StampCount):7u, sizeof(q), q, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
     if(r != VK_SUCCESS) return;
     auto dt = [&](int a, int b)->double {
-        if(q[b] < q[a]) return 0.0;
-        return (double)(q[b] - q[a]) * (double)tsPeriodNs * 1e-6;
+        uint64_t mask=UINT64_MAX>>(64-tsBits);
+        return double((q[b]-q[a])&mask)*double(tsPeriodNs)*1e-6;
     };
     lastPassMs[0] = dt(0, 1);
     lastPassMs[1] = dt(1, 2);
@@ -2064,6 +2077,14 @@ void Renderer::tsReadback(){
     lastGpuMs = lastPassMs[6];
     bool logIt = Params::I().get("perf.log", 1.0) > 0.5 && (headless || (++perfFrameCounter % 120 == 0));
     if(logIt){
+        if(breakdown){
+            fprintf(stderr,"[profile] clipmaps=%.3f pages=%.3f mirror_geo=%.3f mirror_sky=%.3f prepass=%.3f ground=%.3f rocks_actors=%.3f foliage=%.3f water=%.3f sky_clouds=%.3f particles=%.3f scene_post=%.3f output=%.3f\n",
+                dt(2,Clipmaps),dt(Clipmaps,Pages),dt(Pages,ReflectedGeometry),dt(ReflectedGeometry,3),
+                dt(3,WaterDepth),dt(WaterDepth,Ground),dt(Ground,Rocks),dt(Rocks,Canopy),dt(Canopy,Water),
+                dt(Water,Sky),dt(Sky,4),dt(5,ScenePost),dt(ScenePost,6));
+            fprintf(stderr,"[cpu] preparation=%.3f foliage=%.3f acquire=%.3f record=%.3f wait=%.3f\n",
+                cpu.prepare,cpu.vegetation,cpu.acquire,cpu.record,cpu.wait);
+        }
         fprintf(stderr, "[perf] gpu_total=%.2f ms swash=%.2f sky=%.2f refl=%.2f main=%.2f bloom=%.2f post=%.2f quality=%d wave_steps=%d signal_mps=%.3f\n",
                 lastPassMs[6], lastPassMs[0], lastPassMs[1], lastPassMs[2], lastPassMs[3],
                 lastPassMs[4], lastPassMs[5], resolvedQuality(), waveStep.substeps, waveStep.measured);
@@ -2505,6 +2526,7 @@ void Renderer::computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget){
     cmdBloom(cmd);
     tsWrite(cmd, 5);
     cmdPostScene(cmd);
+    mark(cmd,ScenePost);
     if(!swapchainTarget) cmdPostLdr(cmd);
     tsWrite(cmd, 6);
 }
@@ -2686,6 +2708,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         shadowImg.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         shadowDirty=false;
     }
+    mark(cmd,Clipmaps);
     if(fbSunPages){
         // Setting the sun below the horizon can skip every scheduled page.
         // Even then the fragment descriptors must reference a readable image.
@@ -2702,6 +2725,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             sunPageAtlas.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
     }
+    mark(cmd,Pages);
     bool skyOnly = (int)Params::I().get("debug.view", 0.0) == 7;
     const bool inland = world->surfaceMode() && swashInitMode==SwashInitMode::Beach &&
                         minimumTerrain>seaLevel+10.f && params.get("debug.view",0)==0;
@@ -2737,9 +2761,10 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             // Particles (spray/sand) are omitted from the half-res planar reflection pass: they
             // are sub-pixel at reflection resolution and cost 960k vertex invocations per frame;
             // sky, clouds, terrain and rocks still reflect.
+            mark(cmd,ReflectedGeometry);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSky);
             vkCmdDraw(cmd, 3, 1, 0, 0);
-        }
+        }else mark(cmd,ReflectedGeometry);
         vkCmdEndRenderPass(cmd);
         reflImg.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         reflDepth.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -2769,11 +2794,13 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             const bool mineralView=params.get("debug.surface",0)>=4.5 || params.get("debug.view",0)==29;
             if(pipeOceanCover && !mineralView && params.get("render.waterPrepass",1)>0.5 && params.get("debug.view",0)==0)
                 drawWater(true);
+            mark(cmd,WaterDepth);
             // terrain
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fixedTerrain && !lastCamUnder ? pipeTerrainAir : pipeTerrain);
             vkCmdBindVertexBuffers(cmd, 0, 1, &terrainVB.handle, &off);
             vkCmdBindIndexBuffer(cmd, terrainIB.handle, 0, VK_INDEX_TYPE_UINT32);
             drawVisible(terrainBatches);
+            mark(cmd,Ground);
             // rocks
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeRock);
             if(rockIndexCount){
@@ -2784,12 +2811,18 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
             drawClasts(cmd);
             drawActors(cmd,false);
             // procedural cellular foliage (trunks, fronds, leaves, blades, needles)
+            mark(cmd,Rocks);
             if(Params::I().get("foliage.enabled", 1.0) > 0.5) drawFoliagePass(cmd, 0, pipeFoliage, dsetMain);
+            mark(cmd,Canopy);
             if(!mineralView) drawWater(false);
+        }else if(breakdown){
+            for(auto s:{WaterDepth,Ground,Rocks,Canopy}) mark(cmd,s);
         }
+        mark(cmd,Water);
         // Transparent particles need the background in the colour buffer.
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSky);
         vkCmdDraw(cmd, 3, 1, 0, 0);
+        mark(cmd,Sky);
         if(!skyOnly){
             // particles
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeParticles);
@@ -2809,17 +2842,21 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     if(!gpu) return false;
     auto& g = *gpu;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    beginProfile();
     consumeProbes();
     prepareDetail(cam);
     uploadActors();
     publishPores();
     advanceAtmosphere(advanceParticles ? dt : 0);
+    double foliageStart=breakdown?profileMs():0;
     stepFoliage(time, dt);
+    if(breakdown) cpu.vegetation=profileMs()-foliageStart;
     buildClipMatrices(cam);
     updateUboBuffers(cam, time, dt);
+    if(breakdown) cpu.prepare=profileMs()-cpu.start;
     VkCommandBuffer cmd = g.beginCmd();
     if(tsValid){
-        vkCmdResetQueryPool(cmd, tsPool, 0, 8);
+        vkCmdResetQueryPool(cmd, tsPool, 0, StampCount);
         tsWrite(cmd, 0);
     }
     if(!advanceParticles) uploadCatchment(cmd);
@@ -2835,7 +2872,12 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     tsWrite(cmd, 1);
     cmdScene(cmd, cam, time, dt, advanceParticles);
     computeBloomAndPost(cmd, false);
+    double beforeSubmit=breakdown?profileMs():0;
     g.submitCmd(cmd, true);
+    if(breakdown){
+        cpu.record=beforeSubmit-cpu.start-cpu.prepare;
+        cpu.wait=profileMs()-beforeSubmit;
+    }
     if(headlessAudio) consumeCoastTiles();
     if(tsValid) tsReadback();
     return true;
@@ -3911,8 +3953,10 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     auto& g = *gpu;
     swapOutOfDate = false;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    double waitStart=breakdown?profileMs():0;
     if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
     if(tsPending){
+        if(breakdown) cpu.wait=profileMs()-waitStart;
         tsReadback();
         tsPending = false;
         adaptive.sample(Params::I().get("render.targetFps", 0), lastGpuMs, double(VW) / W);
@@ -3932,15 +3976,20 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
        targets.bw != BW || targets.bh != BH || targets.staged != stagedPost){
         if(!resizeTargets(W, H)) return false;
     }
+    beginProfile();
     consumeCoastTiles();
     consumeProbes();
     prepareDetail(cam);
     uploadActors();
     publishPores();
     advanceAtmosphere(advanceParticles ? dt : 0);
+    double foliageStart=breakdown?profileMs():0;
     stepFoliage(time, dt);
+    double beforeAcquire=breakdown?profileMs():0;
+    if(breakdown) cpu.vegetation=beforeAcquire-foliageStart;
     uint32_t img = 0;
     VkResult r = vkAcquireNextImageKHR(g.device, swapchain, UINT64_MAX, semAcquire, VK_NULL_HANDLE, &img);
+    if(breakdown) cpu.acquire=profileMs()-beforeAcquire;
     if(r == VK_ERROR_OUT_OF_DATE_KHR){ swapOutOfDate = true; return false; }
     if(r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR){
         fprintf(stderr, "[vk] vkAcquireNextImageKHR failed: %s\n", vkResultStr(r));
@@ -3966,12 +4015,13 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
         g.writeBuffer(uiStaging, uiPixels, (size_t)W * H * 4);
     }
 
+    if(breakdown) cpu.prepare=profileMs()-cpu.start-cpu.acquire;
     if(vkResetCommandBuffer(frameCmd, 0) != VK_SUCCESS) return false;
     VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if(vkBeginCommandBuffer(frameCmd, &bi) != VK_SUCCESS) return false;
     if(tsValid){
-        vkCmdResetQueryPool(frameCmd, tsPool, 0, 8);
+        vkCmdResetQueryPool(frameCmd, tsPool, 0, StampCount);
         tsWrite(frameCmd, 0);
     }
     if(advanceParticles){
@@ -3989,10 +4039,12 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     cmdBloom(frameCmd);
     tsWrite(frameCmd, 5);
     cmdPostScene(frameCmd);
+    mark(frameCmd,ScenePost);
     if(!pendingShotPath.empty()) cmdPostLdr(frameCmd);
     cmdPostSwap(frameCmd, img);
     tsWrite(frameCmd, 6);
     if(vkEndCommandBuffer(frameCmd) != VK_SUCCESS) return false;
+    if(breakdown) cpu.record=profileMs()-cpu.start-cpu.prepare-cpu.acquire;
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };

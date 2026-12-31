@@ -252,7 +252,19 @@ private:
     float tsPeriodNs = 0.0f;
     bool tsPending = false;
     int perfFrameCounter = 0;
-    uint64_t tsPrev[8]{};
+    // The first seven timestamps and their log fields stay compatible with
+    // earlier benchmarks. Fine timestamps are enabled on demand since they
+    // may change scheduling, particularly on tile-based architectures.
+    enum Stamp : uint32_t {
+        Clipmaps=7, Pages, ReflectedGeometry, WaterDepth, Ground, Rocks, Canopy,
+        Water, Sky, ScenePost, StampCount
+    };
+    bool breakdown=false;
+    struct CpuTimes {
+        double start=0, vegetation=0, prepare=0, acquire=0, record=0, wait=0;
+    } cpu;
+    void beginProfile();
+    void mark(VkCommandBuffer cmd,Stamp s){ if(breakdown) tsWrite(cmd,s); }
     // Player footprint / sand deformation map (RGBA8 state: depression, compaction, wet imprint, rim)
     static constexpr int FOOTPRINT_RES = 2048;
     struct FootprintBounds {
