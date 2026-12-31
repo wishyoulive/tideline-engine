@@ -3157,6 +3157,7 @@ void Renderer::startCpuFallback(const char* reason){
         std::vector<float> elev(nGpu);
         for(int j=0;j<SWASH_NZ;j++) for(int i=0;i<SWASH_NX;i++)
             elev[size_t(j)*SWASH_NX+i]=displayElevation(i,j);
+        cacheAcousticBed(elev);
         auto& g = *gpu;
         Buf stg = g.createBuffer((VkDeviceSize)nGpu * sizeof(float), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
         if(stg.mapped) g.writeBuffer(stg,elev.data(),nGpu*sizeof(float));
@@ -3255,6 +3256,7 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
         }
     }
     uploadSwashTextures(state, bed, foam, foamAux);
+    cacheAcousticBed(elev);
     {
         auto& g = *gpu;
         Buf stg = g.createBuffer((VkDeviceSize)n * sizeof(float), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);

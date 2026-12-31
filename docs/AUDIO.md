@@ -14,6 +14,7 @@ Files:
 | `src/audio/acoustics.h` | Pure deterministic acoustics math API (ISO absorption, Delany-Bazley, Maekawa, HRTF, Minnaert, underwater, propagation snapshot) |
 | `src/audio/acoustics.cpp` | ISO 9613-1 / Delany-Bazley / rough-water / Maekawa / HRTF / Minnaert / Mackenzie / 2-bounce ray tracer + image-source propagation |
 | `src/audio/rock_mesh.h` | Stackless bounding volume hierarchy (BVH) for rock and pebble triangles, with material lookup |
+| `src/audio/moving_mesh.h`, `src/render/moving_mesh.cpp` | Posed foliage, detached parts and clasts for propagation snapshots |
 | `src/audio/shore_events.h` | Coastal tile sampling and foot contact parameters |
 | `tools/audio/audio_test.cpp` | Standalone offline renderer + numeric checks + acoustics physics unit tests + `--live` smoke |
 | `tools/audio/out/*.wav` | Deterministic 48 kHz stereo 16-bit reference renders (ignored) |
@@ -157,6 +158,17 @@ clears the mesh. The dominant obstruction gives an estimated excess path length
 `IL(N) = 10 log10(3 + 20 N)` dB for Fresnel number `N = 2δ/λ`, clamped 0–28 dB. Because
 `λ = c/f`, high bands are attenuated more than low bands. Direct surf emitter bands get
 this frequency-dependent gain instead of a binary occlusion flag.
+
+At each propagation snapshot, the viewer refits bounds for living plants, fallen
+parts and moving clasts. Rays pose only the triangles they reach, including the
+joint rings between bent branches. The tests use the full canopy at the time
+of the snapshot, independent of the camera's visual detail setting. Thin leaves
+transmit energy according to an estimated mass per area. Solid trunks and clasts
+also contribute to diffraction and reflected paths. The mixer receives gains,
+delays and directions. It never reads the live scene or waits for a vertex update.
+
+Run `python3 tests/run_features.py moving_acoustics audio` for the posed geometry,
+propagation, snapshot isolation and offline synthesis checks.
 
 ### 3.4 HRTF / ITD / head shadow
 - **ITD** uses the Woodworth rigid-sphere formula with head radius 0.0875 m:
@@ -318,8 +330,9 @@ verify:
   model approximates paths around multiple rocks and overhangs. Material damping is
   an estimate from the substrate table. Optional analytic ellipsoids remain available
   for synthetic scenes and legacy callers.
-- **Propagation thread**: snapshot synthesis is synchronous at 4 Hz (cheap enough);
-  no separate worker thread or quality tiers yet.
+- **Propagation cost.** Snapshots run synchronously on the game thread at about
+  4 Hz. The cost depends on the number of nearby organs and rays through crowns.
+  Geometry can move between samples.
 - **Linux** remains a silent stub (ALSA-ready structure).
 - **Fixed 48 kHz** WASAPI format negotiation; no exclusive mode/hot-swap endpoints.
 - **Procedural synthesis** is deterministic filtered-noise/modal math, not a recorded

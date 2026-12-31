@@ -312,6 +312,7 @@ void Renderer::refreshBed(float cx,float cz,float radius) {
         const size_t bytes=data.size()*sizeof(float);
         auto buf=g.createBuffer(2*bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_ONLY,true);
         if(!buf.mapped){ g.destroyBuffer(buf); return; }
+        cacheAcousticBed(data,x0,z0,x1-x0);
         auto* staging=static_cast<uint8_t*>(buf.mapped);
         std::memcpy(staging,data.data(),bytes);
         for(int b=z0;b<z1;++b)

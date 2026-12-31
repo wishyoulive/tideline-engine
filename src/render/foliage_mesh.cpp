@@ -1,5 +1,6 @@
 #include "render/foliage_geometry.h"
 #include "render/renderer.h"
+#include "physics/engine/fabric.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -7,6 +8,69 @@
 #include <map>
 
 namespace tl {
+
+// Keep the exact elevations uploaded to swashElevTex, including partial
+// patches after a dig or rock movement. Each 2 m tile bounds both the texture
+// and the full bilinear footprint of the terrain used by the leaf clamp.
+void Renderer::cacheAcousticBed(std::span<const float> data,int x0,int z0,int width){
+    if(headless && !headlessAudio) return;
+    static_assert(World::HM_SPAN==World::HM && SWASH_CELL==0.25f);
+    int height=int(data.size()/width);
+    audioBed.resize(SWASH_NX*SWASH_NZ);
+    audioBedTop.resize(COAST_SIGNAL_TILES);
+    for(int j=0;j<height;++j)
+        std::copy_n(data.data()+j*width,width,audioBed.data()+(z0+j)*SWASH_NX+x0);
+    for(int j=z0/8;j<(z0+height+7)/8;++j) for(int i=x0/8;i<(x0+width+7)/8;++i){
+        float high=-1e30f;
+        for(int z=8*j;z<8*j+8;++z) for(int x=8*i;x<8*i+8;++x)
+            high=std::max(high,audioBed[z*SWASH_NX+x]);
+        const int x=int(SWASH_X0-World::HM_MIN)+2*i, z=int(SWASH_Z0-World::HM_MIN)+2*j;
+        for(int dz=-1;dz<=2;++dz) for(int dx=-1;dx<=2;++dx)
+            high=std::max(high,world->heights[(z+dz)*World::HM+x+dx]);
+        audioBedTop[j*(SWASH_NX/8)+i]=high;
+    }
+}
+
+const AcousticGeometry* Renderer::acousticMotion(float time){
+    auto& p=Params::I();
+    float angle=p.getf("wind.angle",0);
+    MovingMesh::Wind wind{time,p.getf("wind.speed",4.5f),p.getf("foliage.windResponse",1),
+                          {std::sin(angle),std::cos(angle)}};
+    auto ground=[](const void* user,float x,float z,float radius){
+        const auto& r=*static_cast<const Renderer*>(user);
+        float u=(x-SWASH_X0)/SWASH_CELL, v=(z-SWASH_Z0)/SWASH_CELL;
+        if(radius>0){
+            float d=radius/SWASH_CELL;
+            if(u<d || v<d || u+d>=SWASH_NX || v+d>=SWASH_NZ || r.audioBedTop.empty()) return 1e30f;
+            float high=-1e30f;
+            for(int j=int(v-d)/8;j<=int(v+d)/8;++j)
+                for(int i=int(u-d)/8;i<=int(u+d)/8;++i)
+                    high=std::max(high,r.audioBedTop[j*(SWASH_NX/8)+i]);
+            return high;
+        }
+        float h=r.world->heightAt(x,z);
+        if(u<0 || v<0 || u>=SWASH_NX || v>=SWASH_NZ || r.audioBed.empty()) return h;
+        return std::max(h,r.audioBed[int(v)*SWASH_NX+int(u)]);
+    };
+    std::span<const MovingMesh::Node> nodes;
+    if(foliageReady && foliageMeshVersion==foliage.snapshot.structureVersion &&
+       p.get("foliage.enabled",1)>0.5) nodes=foliage.snapshot.nodes;
+    movingAudio.begin(nodes,wind,this,ground,pickedActive ? audioHeldNode : UINT32_MAX);
+    movingAudio.addClasts(clasts,clastRest,clastFirst);
+    for(size_t i=0;i+2<shelterIndices.size();i+=3){
+        const auto& a=shelterVertices[shelterIndices[i]];
+        const auto& b=shelterVertices[shelterIndices[i+1]];
+        const auto& c=shelterVertices[shelterIndices[i+2]];
+        constexpr phys::Fabric::Material cloth{};
+        movingAudio.addTriangle(a.p,b.p,c.p,float(cloth.arealMass+
+            cloth.capacity*(a.uvWet.z+b.uvWet.z+c.uvWet.z)/3+(a.info.y+b.info.y+c.info.y)/3));
+    }
+    for(size_t i=0;i+2<handMesh.indices.size();i+=3){
+        auto point=[&](size_t j){ return handMesh.vertices[handMesh.indices[j]].p; };
+        movingAudio.addTriangle(point(i),point(i+1),point(i+2));
+    }
+    return &movingAudio;
+}
 
 uint32_t Renderer::prepareHeldOrgan(uint32_t gpuNode){
     using Shape=phys::fol::LeafShape;
@@ -46,7 +110,9 @@ uint32_t Renderer::prepareHeldOrgan(uint32_t gpuNode){
             }
             pickedKey=key;
             pickedIndexCount=uint32_t(indices.size());
+            if(!headless || headlessAudio) movingAudio.inspection(vertices,indices);
         }
+        audioHeldNode=uint32_t(source);
         return uint32_t(source);
     }
     return UINT32_MAX;
@@ -58,12 +124,16 @@ void Renderer::rebuildFoliageMesh(){
     if(foliageVB.handle){ g.destroyBuffer(foliageVB); foliageVB = Buf{}; }
     if(foliageIB.handle){ g.destroyBuffer(foliageIB); foliageIB = Buf{}; }
     foliageIndexCount = 0; foliageVertexCount = 0;
+    const bool acoustic=!headless || headlessAudio;
+    movingAudio.clearCanopy();
+    if(acoustic) pickedKey={};
     if(foliage.plants.empty()){ foliageMeshVersion = foliage.structureVersion; return; }
     std::vector<float> v; std::vector<uint32_t> idx;
     v.reserve(size_t(foliage.totalLeaves()) * 12 * 36 + 4096);
     // Group whole plants once by root position, avoiding a map lookup per triangle.
     struct RangeBuild {
         std::vector<uint32_t> tris, coarse, plantIds;
+        std::vector<std::pair<uint32_t,float>> organEnds;
         std::vector<float> tubes[2];
         V3 lo{1e9f,1e9f,1e9f},hi{-1e9f,-1e9f,-1e9f};
     };
@@ -115,6 +185,8 @@ void Renderer::rebuildFoliageMesh(){
         float radius=p.animal?0.45f:(p.construction?6.5f:0.0f);
         for(size_t ni = 0; ni < p.nodes.size(); ++ni){
             const auto& n = p.nodes[ni];
+            size_t firstIndex=cell.tris.size();
+            float kgM2=0;
             path[ni]=length(V3{float(n.attach[0]),float(n.attach[1]),float(n.attach[2])});
             if(n.parent>=0) path[ni]+=path[n.parent];
             uint32_t gn = nodeBase + (uint32_t)ni;
@@ -164,9 +236,12 @@ void Renderer::rebuildFoliageMesh(){
                                float(lf.width), (p.seed ^ (n.leafIndex*0x9e3779b9u)) | 1u};
                 const size_t start=v.size();
                 mesh.make(lf.shape,n.leafIndex);
+                if(lf.area>0) kgM2=float(n.massKg/lf.area);
                 // Include the length error of the vertex bend approximation.
                 radius=std::max(radius,path[ni]+1.04f*organReach(start));
             }
+            if(acoustic && cell.tris.size()>firstIndex)
+                cell.organEnds.emplace_back(uint32_t(cell.tris.size()),kgM2);
         }
         reach[pi]=radius+0.18f;
         V3 r{reach[pi],reach[pi],reach[pi]};
@@ -180,12 +255,29 @@ void Renderer::rebuildFoliageMesh(){
     foliagePlantRange.resize(foliage.plants.size());
     idx.clear();
     size_t total = 0;
-    for(const auto& [key, cell] : buckets) total += cell.tris.size() + cell.coarse.size();
+    size_t acousticVertices=v.size()/12,acousticIndices=0;
+    for(const auto& [key, cell] : buckets){
+        total+=cell.tris.size()+cell.coarse.size();
+        acousticIndices+=cell.tris.size();
+        for(int kind=0;kind<2;++kind){
+            const auto count=cell.tubes[kind].size()/5;
+            acousticVertices+=count*(2*tubeSides[kind]+4);
+            acousticIndices+=count*12*tubeSides[kind];
+        }
+    }
+    if(acoustic) movingAudio.reserveCanopy(acousticVertices,acousticIndices);
     idx.reserve(total + 12 * (tubeSides[0] + tubeSides[1])); // sides and end caps of the shared rings
     for(const auto& [key, cell] : buckets){
         FoliageDrawRange dr;
         dr.first = (uint32_t)idx.size();
         dr.count = (uint32_t)cell.tris.size();
+        // Retain the same spatial ordering for acoustic bounds. Audio
+        // always uses the full silhouette, independent of camera LOD.
+        size_t first=0;
+        for(auto [end,kgM2]:cell.organEnds){
+            movingAudio.addOrgan(v,std::span(cell.tris).subspan(first,end-first),kgM2);
+            first=end;
+        }
         idx.insert(idx.end(), cell.tris.begin(), cell.tris.end());
         V3 centre=(cell.lo+cell.hi)*0.5f;
         dr.cx=centre.x; dr.cy=centre.y; dr.cz=centre.z;
@@ -238,6 +330,8 @@ void Renderer::rebuildFoliageMesh(){
         for(const auto& [key, cell] : buckets){
             auto& dr = foliageRanges[range++];
             const auto& stream = cell.tubes[kind];
+            if(acoustic && !stream.empty())
+                movingAudio.addTubes(v,std::span(idx).subspan(tubeIndexFirst[kind],tubeIndexCount[kind]),stream);
             dr.tubeFirst[kind] = nextInstance;
             dr.tubeCount[kind] = uint32_t(stream.size() / 5);
             nextInstance += dr.tubeCount[kind];

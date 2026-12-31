@@ -42,6 +42,7 @@ struct ContactSound {
 // obstacles, water plane, shoreline surf emitters, listener pose) a few times per second.
 // The engine ray-traces early reflections / occlusion / late reverb from this geometry.
 class RockMesh;
+class AcousticGeometry;
 using AcousticRockMesh = RockMesh;
 // Optional analytic primitives for synthetic scenes and legacy callers.
 struct AcousticObstacle {
@@ -79,6 +80,8 @@ struct AcousticScene {
     void* waterUser = nullptr;
     SurfWater (*waterAt)(void* user, float x, float z) = nullptr;
     float listenerDepthM = -1; // depth under the local wave, negative uses the tide plane
+    // Borrowed only during synchronous snapshot and contact queries on the game thread.
+    const AcousticGeometry* moving = nullptr;
 };
 
 // Supply the nearest shoreline crossings first. Blend in the offshore bed

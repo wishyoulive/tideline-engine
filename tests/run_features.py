@@ -102,6 +102,7 @@ CASES = {
     "salt": ["tools/physics/rock_salt_test.cpp"],
     "weather": ["tools/audio/weather_test.cpp", *AUDIO],
     "audio": ["tools/audio/audio_test.cpp", *AUDIO],
+    "moving_acoustics": ["tests/moving_acoustics.cpp", "src/render/moving_mesh.cpp", *AUDIO],
     "coast": ["tools/physics/coastal_test.cpp", *COAST],
     "ocean_edges": ["tests/ocean_edges.cpp", *COAST],
     "rock_wake": ["tests/rock_wake.cpp", *COAST],

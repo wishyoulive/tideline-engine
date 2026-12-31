@@ -7,6 +7,7 @@
 #include "render/shadow_clipmaps.h"
 #include "render/sun_pages.h"
 #include "audio/rock_mesh.h"
+#include "audio/moving_mesh.h"
 #include "audio/contact_sources.h"
 #include "world/world.h"
 #include "world/rock_dynamics.h"
@@ -116,6 +117,7 @@ public:
     double swashInitialVolume() const { return simInitVolume; }
     const WaveTimestep& waveTimestep() const { return waveStep; }
     AcousticRockMesh rockAudioMesh;
+    const AcousticGeometry* acousticMotion(float time);
     phys::Hydrology& hydrologyState() { return catchment; }
     const phys::Hydrology& hydrologyState() const { return catchment; }
     phys::SceneQuery sceneQuery();
@@ -380,6 +382,10 @@ private:
     std::vector<uint32_t> foliagePlantRange;
     uint32_t foliageNodeCap = 0, foliagePlantCap = 0;
     canopy::Upload canopyUpload;
+    MovingMesh movingAudio;
+    uint32_t audioHeldNode=UINT32_MAX;
+    std::vector<float> audioBed,audioBedTop;
+    void cacheAcousticBed(std::span<const float> data,int x0=0,int z0=0,int width=SWASH_NX);
     // Inspection geometry shares the plant pipeline and a single node
     // pose. Cache it across frames, including pauses and inventory changes.
     Buf pickedVB,pickedIB;

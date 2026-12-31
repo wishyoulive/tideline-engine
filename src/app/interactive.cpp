@@ -398,6 +398,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     if(liveOk) consoleAppend(console, "physics live: " + livePhysics.status, consoleCols(ui));
     auto refreshAcousticScene = [&](){
         if(!audioOk) return;
+        if(!acScene.moving) acScene.moving=renderer.acousticMotion(float(tSim));
         const float tide = P.getf("ocean.tide", 0.0f);
         acScene.seaLevel = tide;
         acScene.airTempC = renderer.precipitationNow().airTempC;
@@ -977,6 +978,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         // The previous physics step supplies the most energetic collision.
         // Keep water entry on the splash path and localize solid contacts
         // alongside tool and frame events in the same acoustic scene.
+        // Batch contacts and propagation against one pose before simulation resumes.
+        acScene.moving=nullptr;
         const auto& hit = renderer.lastImpact();
         V3 delta = V3{float(hit.point.x),float(hit.point.y),float(hit.point.z)}-cam.pos;
         const float distance = length(delta);
@@ -1003,6 +1006,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                         surface.depth>0.001 ? 1.0f : float(surface.wetness)});
                 }
             }
+            if(!renderer.contacts.pending().empty()) acScene.moving=renderer.acousticMotion(float(tSim));
             for(const auto& source:renderer.contacts.pending())
                 audio.triggerContact(localContact(acScene,source,cam.pos,r,precip.airTempC));
         }

@@ -1,6 +1,7 @@
 // Tideline Engine — audio acoustics / propagation math (phase 2 maximally-realistic audio).
 #include "audio/acoustics.h"
 #include "audio/contact_sources.h"
+#include "audio/moving_mesh.h"
 #include "audio/rock_mesh.h"
 
 #include <algorithm>
@@ -309,6 +310,7 @@ struct SceneHit {
     float nx = 0, ny = 1, nz = 0;
     bool water = false;
     bool obstacle = false;
+    bool sheet = false;
     float slope = 0.0f;
     AcousticRockMesh::Hit rock;
 };
@@ -370,7 +372,6 @@ SceneHit traceSceneRay(const AcousticScene& sc, float ox, float oy, float oz,
         best.px = ox + dx*bestT; best.py = oy + dy*bestT; best.pz = oz + dz*bestT;
         best.nx = best.rock.normal.x; best.ny = best.rock.normal.y; best.nz = best.rock.normal.z;
     }
-
     // terrain march up to current nearest candidate
     if (sc.heightAt) {
         float prevT = 0.0f;
@@ -427,12 +428,23 @@ SceneHit traceSceneRay(const AcousticScene& sc, float ox, float oy, float oz,
             }
         }
     }
+    // Test last so a nearer beach or wave skips posing distant geometry.
+    AcousticGeometry::Hit moving;
+    if (sc.moving && sc.moving->intersect({ox,oy,oz},{dx,dy,dz},bestT,moving)) {
+        bestT = best.t = moving.t;
+        best.hit = best.obstacle = true;
+        best.water = false;
+        best.sheet = moving.kgM2>0;
+        best.rock = {};
+        best.px = ox + dx*bestT; best.py = oy + dy*bestT; best.pz = oz + dz*bestT;
+        best.nx = moving.normal.x; best.ny = moving.normal.y; best.nz = moving.normal.z;
+    }
     return best;
 }
 
 SurfaceKind classifySurface(const AcousticScene& sc, const SceneHit& h) {
     if (h.water) return SurfaceKind::Water;
-    if (h.obstacle) return SurfaceKind::Rock;
+    if (h.obstacle) return h.sheet ? SurfaceKind::Grass : SurfaceKind::Rock;
     if (sc.surfaceKindAt) {
         int k = (int)sc.surfaceKindAt(sc.surfaceUser, h.px, h.pz);
         if (k >= 0 && k <= 4) return (SurfaceKind)k;
@@ -489,7 +501,49 @@ bool segmentVisible(const AcousticScene& sc, float ax, float ay, float az,
             if (qy < terrainAt(sc, qx, qz) + margin) return false;
         }
     }
-    return true;
+    AcousticGeometry::Hit moving;
+    return !sc.moving || !sc.moving->intersect({ax,ay,az},{ux,uy,uz},dist-0.001f,moving);
+}
+
+// A leaf or textile transmits some direct energy. Apply the limp-sheet mass
+// law at the actual angle of incidence, then continue through it so a thin
+// foreground leaf cannot hide a solid blocker. Distances are in metres.
+void movingBandGains(const AcousticGeometry& mesh,V3 a,V3 dir,float dist,float speed,
+                     float gains[kBands]){
+    AcousticGeometry::Hit hit;
+    float start=0;
+    const float impedance=speed*(speed>1000 ? 1025.f : 1.2f);
+    for(;;){
+        if(!mesh.intersect(a+dir*start,dir,dist-start-0.001f,hit)) return;
+        if(hit.kgM2<=0) break;
+        float x=kPi*hit.kgM2*std::abs(dot(dir,hit.normal))/impedance;
+        for(int b=0;b<kBands;++b){
+            float z=x*kBandCenterHz[b];
+            gains[b]=std::max(0.015f,gains[b]/std::sqrt(1+z*z));
+        }
+        start+=hit.t;
+    }
+    // Estimate a single diffraction edge for timber, hands and clasts.
+    // Shift a vertical ray sideways. Grow from the direct path to the first
+    // gap instead of assuming a solid wall up to the tallest tree.
+    V3 axis=std::abs(dir.y)<0.95f ? V3{0,1,0} : V3{1,0,0};
+    V3 side=normalize(axis-dir*dot(dir,axis));
+    float t=start+hit.t, low=0, high=0.01f;
+    auto blocked=[&](float h){
+        AcousticGeometry::Hit edge;
+        if(!mesh.intersect(a+side*h,dir,dist-0.001f,edge,true)) return false;
+        t=edge.t;
+        return true;
+    };
+    while(high<dist && blocked(high)){ low=high; high*=2; }
+    for(int i=0;i<8;++i){
+        float h=(low+high)*0.5f;
+        if(blocked(h)) low=h;
+        else high=h;
+    }
+    float diff[kBands];
+    diffractionBandGains(std::hypot(t,high)+std::hypot(dist-t,high)-dist,speed,diff);
+    for(int b=0;b<kBands;++b) gains[b]=std::max(0.015f,gains[b]*diff[b]);
 }
 
 void occlusionBandGains(const AcousticScene& sc, float ax, float ay, float az,
@@ -531,6 +585,7 @@ void occlusionBandGains(const AcousticScene& sc, float ax, float ay, float az,
     // it clears the mesh. This also handles vertical facets and separated rocks.
     AcousticRockMesh::Hit rock;
     V3 direction = V3{dx,dy,dz} / dist;
+    if(sc.moving) movingBandGains(*sc.moving,{ax,ay,az},direction,dist,speed,outGain);
     if (sc.rockMesh && sc.rockMesh->intersect({ax,ay,az}, direction, dist-0.001f, rock)) {
         float low = 0, high = sc.rockMesh->top() - std::min(ay,by) + 0.01f;
         float t = rock.t;
@@ -554,9 +609,10 @@ void occlusionBandGains(const AcousticScene& sc, float ax, float ay, float az,
     float d2 = std::sqrt(d2x * d2x + d2y * d2y + d2z * d2z);
     float delta = std::max(0.0f, d1 + d2 - dist);
     (void)bestU;
-    diffractionBandGains(delta, speed, outGain);
+    float diff[kBands];
+    diffractionBandGains(delta, speed, diff);
     for (int b = 0; b < kBands; ++b) outGain[b] = clampf(
-        outGain[b] * rockResponse(rock, b, -dot(direction,rock.normal), 0.4f), 0.015f, 1.0f);
+        std::min(outGain[b], diff[b] * rockResponse(rock,b,-dot(direction,rock.normal),0.4f)),0.015f,1.0f);
 }
 
 void addTap(PropSnapshot& snap, float delayL, float delayR,
