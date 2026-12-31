@@ -55,6 +55,7 @@ const Item kGraphics[] = {
     {"lod.near", "Full detail radius (m)"},
     {"lod.maxLevel", "Slow state level limit"},
     {"lod.waveCfl", "Wave speed stepping"},
+    {"lod.dryCoast", "Suspend dry ocean grids"},
     {"render.waterPrepass", "Water depth prepass"},
     {"refl.scale", "Reflection scale"},
     {"post.bloomScale", "Bloom scale"},
@@ -137,8 +138,9 @@ const Item kSim[] = {
     {"weather.pressure", "Surface pressure (Pa)"},
     {"surface.energy", "Ground heat and brine"},
     {"surface.groundwater", "Groundwater (world start)"},
-    {"surface.chemistry", "Carbonates (world start)"},
+    {"surface.chemistry", "Carbonates and oxygen (world start)"},
     {"surface.calcite", "Initial calcite (g/m2)"},
+    {"surface.labileCarbon", "Sediment carbon (g C/m2)"},
     {"surface.co2Pa", "Carbon dioxide pressure (Pa)"},
     {"surface.grainMicrons", "Reactive grain size (microns)"},
     {"surface.current", "Ground current (nA/m2)"},
@@ -220,7 +222,7 @@ bool isToggle(const Param* p){
     const auto& key = p->path;
     return key == "render.rayTracing" || key == "render.hands" || key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
            key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
-           key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "surface.energy" ||
+           key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "lod.dryCoast" || key == "surface.energy" ||
            key == "surface.groundwater" || key == "surface.chemistry" || key=="ecology.succession";
 }
 bool inRect(int x, int y, int rx, int ry, int rw, int rh){
@@ -304,14 +306,14 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
         } else if(isToggle(p)){
             int bx = L.trackX, by = y + (L.rowH - L.lineH) / 2;
             int bs = L.lineH;
-            if(clickEdge && inRect(mx, my, bx - 4, y, bs + 24, L.rowH)){
+            if(clickEdge && rowHover && inRect(mx, my, bx - 4, y, bs + 24, L.rowH)){
                 double nv = p->value > 0.5 ? 0.0 : 1.0;
                 P.set(p->path, nv, true);
                 changed = true; g.dirty = true;
             }
         } else if(hasSlider(p)){
             bool inTrack = inRect(mx, my, L.trackX - 6, y, L.trackW + 12, L.rowH);
-            if(clickEdge && inTrack) g.dragIndex = i;
+            if(clickEdge && rowHover && inTrack) g.dragIndex = i;
             if(g.dragIndex == i && down){
                 float frac = clampf((float)(mx - L.trackX) / (float)std::max(1, L.trackW), 0.0f, 1.0f);
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
