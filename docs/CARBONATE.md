@@ -42,7 +42,8 @@ calcium 10.285 mmol/kg. The initializer scales this end member with salt.
 Unbuffered rain instead equilibrates with the specified CO₂ pressure at
 zero alkalinity. At 25 °C and 42 Pa its pH is about 5.60. The seawater
 example at that temperature has total pH about 8.05 and Ω about 5.10.
-The initializers leave calcite and headspace inventories zero.
+The standalone initializers leave calcite, headspace and oxygen inventories
+zero. The [coupled catchment](OXYGEN.md) seeds dissolved oxygen separately.
 
 | Persisted field | Quantity | Unit |
 | --- | --- | --- |
@@ -51,8 +52,9 @@ The initializers leave calcite and headspace inventories zero.
 | `calcium` | Dissolved calcium | mol/m² |
 | `calcite` | Reactive solid CaCO₃ | mol/m² |
 | `gas` | Carbon dioxide in a finite air space | mol/m² |
+| `oxygen` | Dissolved molecular oxygen | mol/m² |
 
-Save these five doubles and validate with `validCarbonate`. The
+Save these six doubles and validate with `validCarbonate`. The
 [public API](../src/physics/engine/carbonate.h) has no hidden state or
 allocator. The caller retains its own forcing and update clock.
 `inspectCarbonate` reconstructs speciation and pH from a snapshot.
@@ -78,8 +80,9 @@ destination.addDissolved(parcel);
 
 Guard against zero donor water. Scale by the ratio of source to destination
 area when cell sizes differ. A fraction at least one drains the dissolved
-inventories. The donor retains gas and solid grains. Evaporation and
-freezing leave the dissolved inventories in place. New rainfall contributes
+inventories. The donor retains headspace gas and solid grains. Evaporation
+and freezing concentrate solutes in the remaining water. When the surface
+loses all liquid the catchment vents its remaining O₂. New rainfall contributes
 its own `carbonateRain` parcel. Water, NaCl and the enthalpy of transported
 water remain with the hydrology solver.
 
@@ -157,7 +160,7 @@ incoming = L H p₀ / (W r)
 ```
 
 For trial mineral extent D in mol/kg, the effective carbon concentration
-is `dic/W + incoming + D`. Solving the alkalinity equation with
+is `(dic + respired)/W + incoming + D`. Solving the alkalinity equation with
 `K₁/(1 + buffer)` absorbs the unknown gas transfer into the CO₂ term.
 Dividing that effective CO₂ concentration by `1 + buffer` recovers actual
 dissolved CO₂. Consequently only one scalar mineral extent remains to be
@@ -168,18 +171,22 @@ without committing any inventory.
 
 ### Conservation and heat
 
-At fixed water and salt, let d be calcite dissolution and q be gas absorption
-in mol/m². The committed changes are
+At fixed water and salt, let d be calcite dissolution, q be CO₂ absorption
+and r be the optional respiratory input `CarbonateForcing::respired`, all in
+mol/m². The host supplies r moles of organic carbon from sediment and must
+debit them only after a successful step. The committed changes are
 
 | Inventory | Change |
 | --- | ---: |
-| DIC | d + q |
+| DIC | d + q + r |
+| Dissolved O₂ | −r |
+| Host organic carbon | −r |
 | Alkalinity | 2d |
 | Dissolved calcium | d |
 | Calcite | −d |
 | Finite gaseous CO₂ | −q |
 
-This conserves calcium plus calcite, total carbon including exchanged gas,
+This conserves calcium plus calcite, total carbon including the host and exchanged gas,
 and alkalinity minus twice dissolved calcium. The last quantity represents
 the unchanged net contribution of spectator ions.
 
@@ -193,7 +200,9 @@ dissolving directly into calcium and carbonate changes chemical enthalpy
 by −3.15 kcal. Further protonation or dissociation changes the final heat.
 
 `carbonateChemicalJm2` evaluates a wet cell's chemical enthalpy against
-these references. The step evaluates its change using the reaction extent
+these references, including [oxygen dissolution enthalpy](OXYGEN.md).
+The host holds the organic carbon energy. The step evaluates the combined
+change using the reaction extent
 to avoid subtracting two large solid inventories. It redistributes aqueous
 species at the final sensible temperature until the combined energy balance
 closes. For an isothermal boundary the bath receives the released heat.
@@ -260,7 +269,7 @@ mid-cycle also requires the host to checkpoint that schedule.
 [CarbonateField](../src/physics/engine/carbonate_field.h) adds optional
 tracers to [Hydrology](../src/physics/engine/hydrology.h). Initialize terrain,
 substrate, water and the optional aquifer first, then call
-`catchment.enableCarbonate()`. An enabled catchment uses about 1.56 MiB for
+`catchment.enableCarbonate()`. An enabled catchment uses about 1.95 MiB for
 10,240 cells and reusable face-transfer storage on x86-64. The water-only
 path allocates neither array and requires no chemistry objects at link time.
 `disableCarbonate()` and `reset()` release the arrays.
@@ -269,7 +278,8 @@ The opt-in beach preset exposes 1.3% carbonate in one 250 µm layer of sand
 at the engine's 1643 kg/m³ bulk density, about 5.34 g/m². The fraction is
 an example from [Ameland beach sand](https://www.vliz.be/imisdocs/publications/56260.pdf#page=64).
 It represents a low-carbonate sandy coast. `enableCarbonate(kgM2, co2Pa,
-grainDiameterM)` accepts another exposed mass per square metre on sand.
+grainDiameterM, labileCarbonGm2)` accepts another exposed mass per square
+metre on sand and an optional initial organic carbon loading.
 Soil, water and rock start without a reactive mineral inventory. A zero
 mass enables transport without carbonate grain exchange.
 
@@ -325,7 +335,8 @@ reaction stepping. A rejected restore leaves the previous field intact.
 An empty valid state disables chemistry.
 
 `carbonate.totals()` and `carbonate.residual()` report domain moles,
-including solid calcium and carbon, and two equivalents of alkalinity
+including labile organic carbon, dissolved oxygen, solid calcium and carbon,
+and two equivalents of alkalinity
 per mole of calcite. The expected inventory equals initial plus rain,
 spray, net ocean input and atmospheric carbon uptake, minus runoff and
 unrecovered leaching. `budget.dissolved` is an internal transfer. The
@@ -353,6 +364,7 @@ median CPU time was 2.04 ms for water and 3.03 ms with chemistry enabled.
 
 `surface.chemistry` enables the field when a new region is created.
 `surface.calcite` sets the starting mass in g/m² of accessible sand.
+`surface.labileCarbon` sets initial sediment oxygen demand in g C/m².
 `surface.co2Pa` sets the gas boundary, and `surface.grainMicrons` controls
 the exposed grain diameter. The diagnostics use the same 128 × 80 cells
 as runoff and root water. Above water the mineral mass brightens the sand
@@ -378,8 +390,9 @@ build/tideline --warmup 60 --width 1280 --height 720 --camera 0 26 12 0 -80 \
 python3 tests/mineral_surface.py
 ```
 
-Checkpoint version 10 stores the dissolved inventories, solid, budget and
-partially elapsed reaction intervals in each region. Older saves initialize
-the chemistry from the restored water and salt fields. A wet interval that
+Checkpoint version 10 introduced carbonate inventories, solid, budget and
+partially elapsed reaction intervals in each region. Version 19 adds
+[oxygen and sediment demand](OXYGEN.md). Earlier saves initialize missing
+inventories from restored water and salt fields. A wet interval that
 lasts less than a full 1.6 s cycle can be missed by the staggered reaction
 step. Advection still follows every integrated water transfer.

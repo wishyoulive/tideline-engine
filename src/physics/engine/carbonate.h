@@ -4,9 +4,10 @@
 namespace tl::phys {
 
 struct CarbonateState {
-    // Persist these five inventories as doubles. Dissolved inorganic carbon,
+    // Persist these inventories as doubles. Dissolved inorganic carbon,
     // total alkalinity (mol charge), dissolved Ca, solid CaCO3 and gaseous CO2.
     double dic=0, alkalinity=0, calcium=0, calcite=0, gas=0; // mol/m²
+    double oxygen=0; // dissolved molecular O₂, mol/m²
 
     // Advect dissolved material with a well-mixed parcel of liquid. The donor
     // retains mineral and headspace. No solute leaves with water vapour or ice.
@@ -21,6 +22,7 @@ struct CarbonateForcing {
     double gasTransferMs=0; // water-side transfer velocity, zero seals the air interface
     double airDepthM=0; // positive for finite, well-mixed gas box at water temperature
     double co2Pa=42; // external partial pressure for open air (airDepthM == 0)
+    double respired=0; // mol C/m² oxidized during this step, consumes the same amount of O₂
 };
 
 struct CarbonateSpeciation {

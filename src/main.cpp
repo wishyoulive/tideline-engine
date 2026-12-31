@@ -115,8 +115,9 @@ static void defineParams(bool interactive){
     P.define("ecology.seedInterval",15,"s","Time between natural seed dispersal opportunities",0.5,3600);
     P.define("ecology.plantLimit",384,"plants","Total canopy slots allowed for natural recruitment",0,4096);
     P.define("ecology.youngLimit",32,"plants","Maximum living seedlings younger than 30 days",0,512);
-    P.define("surface.chemistry",1,"1","Initialise carbonate transport on region creation",0,1);
+    P.define("surface.chemistry",1,"1","Initialise carbonate and oxygen transport on region creation",0,1);
     P.define("surface.calcite",1000*phys::CarbonateField::beachKgM2,"g/m2","Initially accessible calcium carbonate per square metre of sand",0,500);
+    P.define("surface.labileCarbon",phys::CarbonateField::beachCarbonGm2,"g C/m2","Initially available organic carbon in wet sand",0,50);
     P.define("surface.co2Pa",42,"Pa","Partial pressure of carbon dioxide above the surface film",0,5000);
     P.define("surface.grainMicrons",250,"um","Exposed mineral grain diameter for exchange and projected area",2,4000);
     P.define("surface.energy", 1.0, "1", "Couple ground heat, phase changes, salinity and electrical conduction", 0, 1);
@@ -637,6 +638,8 @@ int main(int argc, char** argv){
         const auto& budget=minerals.state.budget;
         fprintf(stderr,"[chemistry] air_mol=%.10g calcite_loss_mol=%.10g heat_j=%.10g carbon_error=%.6g calcium_error=%.6g charge_error=%.6g\n",
                 budget.air,budget.dissolved,budget.reactionJ,error.carbon,error.calcium,error.alkalinity);
+        fprintf(stderr,"[oxygen] air_mol=%.10g respired_mol=%.10g oxygen_error=%.6g labile_error=%.6g\n",
+                budget.airOxygen,budget.respired,error.oxygen,error.labile);
     }
     bool saved = shot.empty() || renderer.saveLdrPng(shot);
     if(!dumpRefl.empty() && !renderer.saveReflDebugPng(dumpRefl)) saved = false;

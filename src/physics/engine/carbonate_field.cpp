@@ -1,4 +1,5 @@
 #include "physics/engine/hydrology.h"
+#include "physics/engine/oxygen.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -23,6 +24,14 @@ void book(Totals& b,const CarbonateState& q,double scale=area) {
     b.carbon+=q.dic*scale;
     b.calcium+=q.calcium*scale;
     b.alkalinity+=q.alkalinity*scale;
+    b.oxygen+=q.oxygen*scale;
+}
+
+double saturatedOxygen(double water,double salt,double tempC) {
+    if(water<=0) return 0;
+    const double dissolved=columnDissolvedGm2(water,salt);
+    const double mass=water+0.001*dissolved;
+    return mass*DissolvedOxygen::saturation(tempC,dissolved/mass);
 }
 
 // The host transports the weight of sea salts. Use the same end member
@@ -40,15 +49,18 @@ CarbonateState source(double water,double salt,double tempC,double co2Pa) {
 }
 
 Totals inventory(const State& s) {
-    long double c=0,ca=0,a=0;
+    long double c=0,ca=0,a=0,o=0,labile=0;
     for(const auto& cell:s.cells) {
+        labile+=cell.labile;
         for(const auto* p:{&cell.film,&cell.soil,&cell.ground}) {
             c+=p->dic+p->calcite+p->gas;
             ca+=p->calcium+p->calcite;
             a+=p->alkalinity+2*p->calcite;
+            o+=p->oxygen;
         }
     }
-    return {double(c*area),double(ca*area),double(a*area)};
+    return {double((c+labile)*area),double(ca*area),double(a*area),
+            double(o*area),double(labile*area)};
 }
 
 Totals imbalance(const State& s) {
@@ -57,7 +69,8 @@ Totals imbalance(const State& s) {
     auto residual=[&](double Totals::*v) {
         return t.*v-b.initial.*v-b.rain.*v-b.spray.*v-b.sea.*v+b.runoff.*v+b.leached.*v;
     };
-    return {residual(&Totals::carbon)-b.air,residual(&Totals::calcium),residual(&Totals::alkalinity)};
+    return {residual(&Totals::carbon)-b.air,residual(&Totals::calcium),residual(&Totals::alkalinity),
+            residual(&Totals::oxygen)-b.airOxygen+b.respired,residual(&Totals::labile)+b.respired};
 }
 
 bool validGrid(const Hydrology& h) {
@@ -75,35 +88,45 @@ bool CarbonateField::valid(const State& s) noexcept {
        !(s.grainDiameterM==0 || (s.grainDiameterM>=1e-9 && s.grainDiameterM<=1))) return false;
     const auto& b=s.budget;
     for(const auto* q:{&b.initial,&b.rain,&b.spray,&b.sea,&b.runoff,&b.leached}) {
-        const double magnitude=std::abs(q->carbon)+std::abs(q->calcium)+std::abs(q->alkalinity);
+        const double magnitude=std::abs(q->carbon)+std::abs(q->calcium)+std::abs(q->alkalinity)+
+                               std::abs(q->oxygen)+std::abs(q->labile);
         if(!(magnitude<=1e15) || (s.cells.empty() && magnitude!=0)) return false;
-        if(q!=&b.sea && (q->carbon<0 || q->calcium<0)) return false;
+        if(q!=&b.sea && (q->carbon<0 || q->calcium<0 || q->oxygen<0)) return false;
+        if((!s.oxygenReady && (q->oxygen || q->labile)) || (q!=&b.initial && q->labile) ||
+           (q==&b.initial && (q->labile<0 || q->labile>q->carbon)) || (q==&b.spray && q->oxygen))
+            return false;
     }
+    if(!s.oxygenReady && (b.respired || b.airOxygen)) return false;
+    if(!(b.respired>=0 && b.respired<=b.initial.labile+1e-7 && std::abs(b.airOxygen)<=1e15)) return false;
     if(!(std::abs(b.air)+std::abs(b.dissolved)<=1e15) ||
        !(std::abs(b.sensibleJ)+std::abs(b.reactionJ)+std::abs(b.bathJ)<=1e20)) return false;
-    if(s.cells.empty()) return s.phase==0 && b.air==0 && b.dissolved==0 &&
+    if(s.cells.empty()) return !s.oxygenReady && s.phase==0 && b.air==0 && b.dissolved==0 &&
                                b.sensibleJ==0 && b.reactionJ==0 && b.bathJ==0;
     for(int i=0;i<count;++i) {
         auto& c=s.cells[i];
         if(!validCarbonate(c.film) || !validCarbonate(c.soil) || !validCarbonate(c.ground) ||
            c.film.gas!=0 || c.soil.gas!=0 || c.ground.gas!=0 ||
-           c.soil.calcite!=0 || c.ground.calcite!=0) return false;
+           c.soil.calcite!=0 || c.ground.calcite!=0 ||
+           !(c.labile>=0 && c.labile<=50/DissolvedOxygen::carbonG) ||
+           (!s.oxygenReady && (c.labile || c.film.oxygen || c.soil.oxygen || c.ground.oxygen))) return false;
         const auto age=c.wetTicks&~marineFlag;
         const auto since=(s.phase+groups-1-group(i))%groups;
         if(age>since || !(c.pH>=-20 && c.pH<=40 && c.omega>=0 && std::isfinite(c.omega))) return false;
     }
     const auto diff=imbalance(s);
-    for(auto v:{&Totals::carbon,&Totals::calcium,&Totals::alkalinity}) {
+    for(auto v:{&Totals::carbon,&Totals::calcium,&Totals::alkalinity,&Totals::oxygen,&Totals::labile}) {
         double size=std::abs(b.initial.*v)+std::abs(b.rain.*v)+std::abs(b.spray.*v)+
                     std::abs(b.sea.*v)+std::abs(b.runoff.*v)+std::abs(b.leached.*v);
         if(v==&Totals::carbon) size+=std::abs(b.air);
+        if(v==&Totals::oxygen) size+=std::abs(b.airOxygen)+b.respired;
         if(std::abs(diff.*v)>1e-7+1e-9*size) return false;
     }
     return std::abs(b.reactionJ+b.sensibleJ+b.bathJ)<=
            1e-6+1e-9*(std::abs(b.sensibleJ)+std::abs(b.bathJ));
 }
 
-bool Hydrology::enableCarbonate(double calciteKgM2,double co2Pa,double grainDiameterM) {
+bool Hydrology::enableCarbonate(double calciteKgM2,double co2Pa,double grainDiameterM,
+                                double labileCarbonGm2) {
     if(!validGrid(*this) || !(calciteKgM2>=0 && calciteKgM2<=1e4)) return false;
     CarbonateField::State initial;
     initial.cells.resize(count);
@@ -122,17 +145,42 @@ bool Hydrology::enableCarbonate(double calciteKgM2,double co2Pa,double grainDiam
         }
     }
     initial.budget.initial=inventory(initial);
-    return restoreCarbonate(initial);
+    return restoreCarbonate(initial,labileCarbonGm2);
 }
 
-bool Hydrology::restoreCarbonate(const CarbonateField::State& saved) {
+bool Hydrology::restoreCarbonate(const CarbonateField::State& saved,double legacyCarbonGm2) {
     if(!CarbonateField::valid(saved)) return false;
     if(saved.cells.empty()) { disableCarbonate(); return true; }
     if(!validGrid(*this)) return false;
     if(!aquifer.enabled()) for(const auto& c:saved.cells)
-        if(c.ground.dic!=0 || c.ground.calcium!=0 || c.ground.alkalinity!=0) return false;
+        if(c.ground.dic || c.ground.calcium || c.ground.alkalinity || c.ground.oxygen) return false;
     CarbonateField next;
     next.state=saved;
+    if(!saved.oxygenReady) {
+        // New regions and pre-oxygen checkpoints both arrive here after
+        // water and temperature restoration. Preserve all previous fluxes.
+        if(!(legacyCarbonGm2>=0 && legacyCarbonGm2<=50)) return false;
+        long double oxygen=0,labile=0;
+        for(int i=0;i<count;++i) {
+            const auto& c=cells[i];
+            auto& q=next.state.cells[i];
+            if(substrate[i]==ColumnMaterial::Sand) q.labile=legacyCarbonGm2/DissolvedOxygen::carbonG;
+            q.film.oxygen=saturatedOxygen(c.water,c.salt,columns[i].surfaceC);
+            q.soil.oxygen=saturatedOxygen(c.soil,c.brine,columns[i].deepC);
+            if(aquifer.enabled()) {
+                const auto& p=aquifer.state.cells[i];
+                q.ground.oxygen=saturatedOxygen(p.water,p.salt,p.temperature(columns[i].deepC));
+            }
+            oxygen+=q.film.oxygen+q.soil.oxygen+q.ground.oxygen;
+            labile+=q.labile;
+        }
+        auto& initial=next.state.budget.initial;
+        initial.oxygen=double(oxygen*area);
+        initial.labile=double(labile*area);
+        initial.carbon+=initial.labile;
+        next.state.oxygenReady=true;
+        if(!CarbonateField::valid(next.state)) return false;
+    }
     next.changes.resize(count);
     carbonate=std::move(next);
     reactiveStep=[](Hydrology& h,const Forcing& f){
@@ -161,6 +209,7 @@ double CarbonateField::infiltrationRatio(int i,ColumnMaterial substrate) const n
 void CarbonateField::begin(double rainKgM2,double tempC,double wind,bool atmosphere) {
     for(auto& sample:marineMemo) sample.mass=0;
     rain=carbonateRain(rainKgM2,tempC,state.co2Pa);
+    rain.oxygen=saturatedOxygen(rainKgM2,0,tempC);
     book(state.budget.rain,rain,count*area);
     windMs=atmosphere ? wind : 0;
 }
@@ -168,6 +217,7 @@ void CarbonateField::begin(double rainKgM2,double tempC,double wind,bool atmosph
 void CarbonateField::deposit(int i,double sprayGm2) {
     auto& q=state.cells[i].film;
     q.dic+=rain.dic;
+    q.oxygen+=rain.oxygen;
     if(sprayGm2>0) {
         auto parcel=seaSalt(sprayGm2);
         q.addDissolved(parcel);
@@ -195,6 +245,7 @@ double CarbonateField::exchange(int i,double water,double salt,double tempC,doub
     f.co2Pa=state.co2Pa;
     CarbonateState contact;
     CarbonateFlux x;
+    double airOxygen=0;
     if(marine) {
         // A fixed ocean renews a grain-deep boundary layer. Equal water
         // masses enter and leave, and only dissolved differences are booked.
@@ -206,23 +257,34 @@ double CarbonateField::exchange(int i,double water,double salt,double tempC,doub
         f.waterKgM2=mass*(1-0.001*f.salinity);
         // The ocean end member, temperature, salinity and grain diameter
         // are uniform within this tick. Only bath mass, elapsed wet time
-        // and the exact mineral inventory can differ between marine cells.
+        // and the two exact sediment inventories can differ between cells.
         auto& sample=marineMemo[cell.film.calcite>0];
-        if(reuse && sample.mass==mass && sample.dt==dt && sample.calcite==cell.film.calcite){
+        if(reuse && sample.mass==mass && sample.dt==dt && sample.calcite==cell.film.calcite &&
+           sample.labile==cell.labile){
             x=sample.flux;
             contact.calcite=sample.remaining;
+            f.respired=sample.respired;
         } else {
             contact=source(f.waterKgM2,mass*f.salinity,seaC,state.co2Pa);
             contact.calcite=cell.film.calcite;
+            if(cell.labile>0) {
+                contact.oxygen=mass*DissolvedOxygen::saturation(seaC,f.salinity);
+                f.respired=DissolvedOxygen::demand(contact.oxygen,cell.labile,mass,seaC,dt);
+            }
             x=advanceCarbonate(contact,f,dt);
-            if(reuse) sample={mass,dt,cell.film.calcite,contact.calcite,x};
+            if(reuse) sample={mass,dt,cell.film.calcite,contact.calcite,cell.labile,f.respired,x};
         }
     } else {
         f.tempC=tempC;
         f.waterKgM2=water;
         f.salinity=column_detail::salinity(water,columnDissolvedGm2(water,salt));
         f.gasTransferMs=carbonateGasTransfer(windMs,tempC,f.salinity);
-        x=advanceCarbonate(cell.film,f,dt);
+        const double mass=water/(1-0.001*f.salinity);
+        contact=cell.film;
+        airOxygen=DissolvedOxygen::exchange(contact.oxygen,mass,tempC,f.salinity,windMs,dt);
+        contact.oxygen+=airOxygen;
+        f.respired=DissolvedOxygen::demand(contact.oxygen,cell.labile,mass,tempC,dt);
+        x=advanceCarbonate(contact,f,dt);
     }
     if(!x.water.valid || !x.water.wet) return 0;
     cell.pH=float(x.water.pH);
@@ -230,14 +292,20 @@ double CarbonateField::exchange(int i,double water,double salt,double tempC,doub
     auto& b=state.budget;
     if(marine) {
         cell.film.calcite=contact.calcite;
-        book(b.sea,{x.dissolved,2*x.dissolved,x.dissolved},-area);
-    }
+        // Respired CO₂ returns to the fixed ocean, which supplied the O₂.
+        book(b.sea,{x.dissolved+f.respired,2*x.dissolved,x.dissolved},-area);
+        b.sea.oxygen+=f.respired*area;
+    } else cell.film=contact;
+    cell.labile-=f.respired;
+    b.respired+=f.respired*area;
+    b.airOxygen+=airOxygen*area;
     b.air+=x.absorbed*area;
     b.dissolved+=x.dissolved*area;
-    b.reactionJ+=x.reactionJm2*area;
-    if(thermal) b.sensibleJ+=x.heatJm2*area;
-    else b.bathJ+=x.heatJm2*area;
-    return x.heatJm2;
+    const double heat=x.heatJm2-airOxygen*DissolvedOxygen::dissolvedJ;
+    b.reactionJ-=heat*area;
+    if(thermal) b.sensibleJ+=heat*area;
+    else b.bathJ+=heat*area;
+    return heat;
 }
 
 void CarbonateField::infiltrate(int i,double fraction) {
@@ -254,11 +322,25 @@ void CarbonateField::drain(int i,double fraction,bool aquifer) {
 
 void CarbonateField::runoff(int i) {
     auto& q=state.cells[i].film;
-    if(q.dic || q.alkalinity || q.calcium) book(state.budget.runoff,q.takeDissolved(1));
+    if(q.dic || q.alkalinity || q.calcium || q.oxygen) book(state.budget.runoff,q.takeDissolved(1));
+}
+
+void CarbonateField::dry(int i) {
+    auto& oxygen=state.cells[i].film.oxygen;
+    if(!oxygen) return;
+    // No liquid remains after phase change. The expelled gas exchanges
+    // its desorption heat with the air, outside the completed column solve.
+    auto& b=state.budget;
+    const double vented=oxygen*area;
+    b.airOxygen-=vented;
+    b.reactionJ-=vented*DissolvedOxygen::dissolvedJ;
+    b.bathJ+=vented*DissolvedOxygen::dissolvedJ;
+    oxygen=0;
 }
 
 void CarbonateField::seaFill(int i,double water,double salt,double tempC) {
-    const auto q=source(water,salt,tempC,state.co2Pa);
+    auto q=source(water,salt,tempC,state.co2Pa);
+    q.oxygen=saturatedOxygen(water,salt,tempC);
     state.cells[i].ground.addDissolved(q);
     book(state.budget.sea,q);
 }

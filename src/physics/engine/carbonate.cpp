@@ -1,4 +1,5 @@
 #include "physics/engine/carbonate.h"
+#include "physics/engine/oxygen.h"
 #include "physics/universal.h"
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,7 @@ bool valid(const CarbonateForcing& f) {
            f.tempC>-273.15 && f.tempC<=1500 && f.capacityJm2K>=0 && f.capacityJm2K<=1e15 &&
            (f.grainDiameterM==0 || (f.grainDiameterM>=1e-9 && f.grainDiameterM<=1e6)) &&
            f.gasTransferMs>=0 && f.gasTransferMs<=100 && f.co2Pa>=0 && f.co2Pa<=1e7 &&
+           f.respired>=0 && f.respired<=1e8 &&
            (f.airDepthM==0 || (f.airDepthM>=1e-9 && f.airDepthM<=1e6));
 }
 
@@ -214,10 +216,10 @@ struct Extent {
 // constraint gives d(-ln h)/d(extent) = (2 - mean anion charge)/beta.
 Extent exchange(const CarbonateState& s,const CarbonateForcing& f,double dt,
                 const Equilibrium& k,const Transfer& gas,double mass,const Ions& start) {
-    const double carbon=s.dic/mass+gas.incoming, alk=s.alkalinity/mass, ca=s.calcium/mass;
+    const double carbon=(s.dic+f.respired)/mass+gas.incoming, alk=s.alkalinity/mass, ca=s.calcium/mass;
     const double k1=k.k1*gas.aqueous;
     Extent e;
-    e.ions=gas.buffer==0 ? start : balance(k,k1,carbon,alk,start.h);
+    e.ions=gas.buffer==0 && !f.respired ? start : balance(k,k1,carbon,alk,start.h);
     e.ions.co2*=gas.aqueous;
     if(s.calcite==0 || f.grainDiameterM==0) return e;
     Surface surface(f,s.calcite,dt,mass,k);
@@ -276,20 +278,22 @@ CarbonateState CarbonateState::takeDissolved(double fraction) noexcept {
     if(!(fraction>0) || !std::isfinite(fraction)) return {};
     const double f=std::min(1.,fraction);
     CarbonateState parcel{dic*f,alkalinity*f,calcium*f};
+    parcel.oxygen=oxygen*f;
     dic-=parcel.dic;
     alkalinity-=parcel.alkalinity;
     calcium-=parcel.calcium;
+    oxygen-=parcel.oxygen;
     return parcel;
 }
 
 void CarbonateState::addDissolved(const CarbonateState& p) noexcept {
-    dic+=p.dic; alkalinity+=p.alkalinity; calcium+=p.calcium;
+    dic+=p.dic; alkalinity+=p.alkalinity; calcium+=p.calcium; oxygen+=p.oxygen;
 }
 
 bool validCarbonate(const CarbonateState& s) noexcept {
     return s.dic>=0 && s.dic<=1e8 && std::abs(s.alkalinity)<=2e8 &&
            s.calcium>=0 && s.calcium<=1e8 && s.calcite>=0 && s.calcite<=1e8 &&
-           s.gas>=0 && s.gas<=1e8;
+           s.gas>=0 && s.gas<=1e8 && s.oxygen>=0 && s.oxygen<=1e8;
 }
 
 CarbonateSpeciation inspectCarbonate(const CarbonateState& s,const CarbonateForcing& f) noexcept {
@@ -302,14 +306,16 @@ CarbonateSpeciation inspectCarbonate(const CarbonateState& s,const CarbonateForc
 
 double carbonateChemicalJm2(const CarbonateState& s,const CarbonateForcing& f) noexcept {
     if(!validCarbonate(s) || !valid(f)) return 0;
-    if(f.waterKgM2<minFilm) return s.calcite*solidH;
+    const double stored=s.calcite*solidH+s.oxygen*DissolvedOxygen::dissolvedJ;
+    if(f.waterKgM2<minFilm) return stored;
     const double mass=solutionMass(f);
     Equilibrium k(f.tempC,f.salinity);
-    return solidH*s.calcite+mass*solutionH(balance(k,k.k1,s.dic/mass,s.alkalinity/mass));
+    return stored+mass*solutionH(balance(k,k.k1,s.dic/mass,s.alkalinity/mass));
 }
 
 CarbonateFlux advanceCarbonate(CarbonateState& s,const CarbonateForcing& f,double dt) noexcept {
-    if(!validCarbonate(s) || !valid(f) || !(dt>=0 && dt<=1e9)) return {};
+    if(!validCarbonate(s) || !valid(f) || !(dt>=0 && dt<=1e9) || f.respired>s.oxygen ||
+       (f.respired && (!dt || f.waterKgM2<minFilm))) return {};
     CarbonateFlux out;
     out.tempC=f.tempC;
     if(f.waterKgM2<minFilm) {
@@ -320,7 +326,7 @@ CarbonateFlux advanceCarbonate(CarbonateState& s,const CarbonateForcing& f,doubl
     Equilibrium k(f.tempC,f.salinity);
     const Ions start=balance(k,k.k1,s.dic/mass,s.alkalinity/mass);
     if(!(start.h>0)) return {};
-    if(!dt || (!f.gasTransferMs && (!s.calcite || !f.grainDiameterM))) {
+    if(!dt || (!f.respired && !f.gasTransferMs && (!s.calcite || !f.grainDiameterM))) {
         out.water=speciation(k,start,s.calcium/mass,mass);
         return out;
     }
@@ -329,7 +335,7 @@ CarbonateFlux advanceCarbonate(CarbonateState& s,const CarbonateForcing& f,doubl
     Extent e=exchange(s,f,dt,k,gas,mass,start);
     if(!(e.ions.h>0)) return {};
     const double d=std::clamp(e.amount*mass,-s.calcium,s.calcite);
-    const double old=s.dic+d;
+    const double old=s.dic+f.respired+d;
     // With very large transfer velocities use the final species sum to
     // avoid subtracting nearly identical influx and efflux terms.
     const double uptake=gas.buffer>1 ?
@@ -338,7 +344,7 @@ CarbonateFlux advanceCarbonate(CarbonateState& s,const CarbonateForcing& f,doubl
     double q=std::max(-old,uptake);
     if(f.airDepthM>0) q=std::min(q,s.gas);
     CarbonateState next{std::max(0.,old+q),s.alkalinity+2*d,s.calcium+d,s.calcite-d,
-                        f.airDepthM>0 ? s.gas-q : s.gas};
+                        f.airDepthM>0 ? s.gas-q : s.gas,s.oxygen-f.respired};
     if(!validCarbonate(next)) return {};
     out.absorbed=q; out.dissolved=d;
 
@@ -349,7 +355,10 @@ CarbonateFlux advanceCarbonate(CarbonateState& s,const CarbonateForcing& f,doubl
     Ions end=e.ions;
     const double ca=next.calcium/mass;
     for(int step=0;;++step) {
-        out.reactionJm2=(solutionH(end)-initial)*mass-solidH*d;
+        // The end state already includes hydration of the respired CO₂.
+        // Debit both reactants using the same gas reference as solutionH.
+        out.reactionJm2=(solutionH(end)-initial)*mass-solidH*d-
+                        f.respired*(DissolvedOxygen::organicJ+DissolvedOxygen::dissolvedJ);
         out.heatJm2=-out.reactionJm2;
         out.sensibleJm2=f.capacityJm2K*(out.tempC-f.tempC);
         out.bathJm2=f.capacityJm2K==0 ? out.heatJm2 : 0;
@@ -369,7 +378,7 @@ CarbonateFlux advanceCarbonate(CarbonateState& s,const CarbonateForcing& f,doubl
 
     out.water=speciation(k,end,ca,mass);
     out.carbonError=(next.dic-s.dic)+(next.calcite-s.calcite)+
-                    (f.airDepthM>0 ? next.gas-s.gas : -q);
+                    (f.airDepthM>0 ? next.gas-s.gas : -q)-f.respired;
     out.calciumError=(next.calcium-s.calcium)+(next.calcite-s.calcite);
     out.alkalinityError=(next.alkalinity-s.alkalinity)-2*(next.calcium-s.calcium);
     s=next;

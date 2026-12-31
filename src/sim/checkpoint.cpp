@@ -8,6 +8,7 @@
 #include "sim/cpu_coast_archive.h"
 #include "physics/engine/plant_archive.h"
 #include "world/surface_region.h"
+#include <algorithm>
 #include <bit>
 #include <filesystem>
 #include <fstream>
@@ -19,7 +20,7 @@ namespace {
 // Little-endian fields have no struct padding or process-local addresses.
 // The original checksum is maintained across chunks for save compatibility.
 constexpr uint64_t legacyLimit=2ull<<30;
-constexpr uint32_t regionVersion=17;
+constexpr uint32_t regionVersion=19;
 bool surfaceChart(const Checkpoint& s){
     return s.planet && !s.river && surfaceRegionValid(s.sector);
 }
@@ -313,7 +314,7 @@ void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
             a.good=test.restore(s.atmosphere);
         }
     }
-    if(version>=10) carbonateArchive<reading>(a,s.carbonate,!s.groundwater.cells.empty());
+    if(version>=10) carbonateArchive<reading>(a,s.carbonate,!s.groundwater.cells.empty(),version);
 }
 
 // These immutable records already passed region validation on eviction.
@@ -341,11 +342,18 @@ struct CheckpointArchive {
 
 template<bool reading,class C>
 bool CheckpointArchive::encode(Archive<reading>& a, C& s) {
-    // The on-disk format depends on the number of regions, never on
-    // access history, cache residency, or the order of scratch pages.
+    // Empty chemistry records have the same representation in v17–19.
+    // Any active chemistry block, including one in a cold record, uses
+    // the new format regardless of access history or cache residency.
     uint32_t tag=0x45444954, version=s.inactiveCount()<=Checkpoint::residentLimit ? 17 : 18;
+    if constexpr(!reading){
+        if(!s.carbonate.cells.empty() ||
+           std::any_of(s.sectors.begin(),s.sectors.end(),[](auto& p){return !p.second.carbonate.cells.empty();}) ||
+           std::any_of(s.cold.begin(),s.cold.end(),[](auto& p){return p.second->chemistry;}))
+            version=regionVersion;
+    }
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>18) return false;
+    if(tag!=0x45444954 || version<1 || version>regionVersion) return false;
     if constexpr(reading) if(version<18 && a.remaining>legacyLimit-12) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
@@ -437,6 +445,7 @@ bool Checkpoint::archive(int64_t id,const Region& state){
     region(a,state,regionVersion,surfaceChart(*this));
     if(!a.good || !out.flush()) return false;
     record->check=a.check;
+    record->chemistry=!state.carbonate.cells.empty();
     return cold.emplace(id,std::move(record)).second;
 }
 

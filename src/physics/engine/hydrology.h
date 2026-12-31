@@ -55,8 +55,9 @@ struct Hydrology {
 
     // Opt in after initializing water, substrate and any groundwater.
     bool enableCarbonate(double calciteKgM2=CarbonateField::beachKgM2,
-                         double co2Pa=42,double grainDiameterM=0.00025);
-    bool restoreCarbonate(const CarbonateField::State& saved);
+                         double co2Pa=42,double grainDiameterM=0.00025,double labileCarbonGm2=0);
+    bool restoreCarbonate(const CarbonateField::State& saved,
+                          double legacyCarbonGm2=CarbonateField::beachCarbonGm2);
     void disableCarbonate() { carbonate={}; reactiveStep=nullptr; dirty=true; }
 
     void reset() {
@@ -252,6 +253,9 @@ private:
                 }
             }
             if(marine) continue;
+            if constexpr(Chemistry) {
+                if(c.water==0) carbonate.dry(i);
+            }
             double capacity=soak;
             if constexpr(Chemistry) {
                 if(c.water>0 && soak>0) capacity*=carbonate.infiltrationRatio(i,substrate[i]);

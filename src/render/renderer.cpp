@@ -3398,7 +3398,8 @@ bool Renderer::initCarbonate(){
         return true;
     }
     return catchment.enableCarbonate(p.get("surface.calcite",1000*phys::CarbonateField::beachKgM2)*1e-3,
-                                    p.get("surface.co2Pa",42),p.get("surface.grainMicrons",250)*1e-6);
+                                    p.get("surface.co2Pa",42),p.get("surface.grainMicrons",250)*1e-6,
+                                    p.get("surface.labileCarbon",phys::CarbonateField::beachCarbonGm2));
 }
 
 void Renderer::advanceCatchment(double dt) {

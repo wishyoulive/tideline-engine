@@ -47,22 +47,24 @@ so the input file can be moved after a successful load.
 
 ## Format
 
-The reader accepts versions 1 through 18. Sessions with at most three
-inactive regions retain the version 17 layout. Version 18 uses an unsigned
-64-bit inactive count, followed by strictly increasing signed 64-bit region
-IDs and the same validated region fields as version 17. The active ID cannot
-appear in the list. A save contains no page addresses, cache order or paths.
-Changing residency alone therefore leaves the serialized bytes unchanged.
+The reader accepts versions 1 through 19. Sessions without chemistry retain
+the version 17 layout for at most three inactive regions and version 18 for
+longer routes. Version 18 uses an unsigned 64-bit inactive count followed by
+strictly increasing signed 64-bit region IDs. Version 19 uses the same count
+and ordering and adds [dissolved oxygen](OXYGEN.md) to each active chemistry
+block. A single such block anywhere on the route selects version 19, even
+when that region is on disk. The active ID cannot appear in the list.
+Changing residency alone leaves the serialized bytes unchanged.
 
 The available [chart addresses](../src/world/surface_region.h), free disk
 space and 64-bit file offsets bound long routes. Coastal strips still use
 their existing signed ID range. Per-field limits and consistency checks apply
-to every region. Older engines need a version 17 save.
+to every region. Engines built before oxygen transport cannot read version 19.
 
 ## Verification
 
 ```sh
-python3 tests/run_features.py --jobs 1 checkpoint region_cache
+python3 tests/run_features.py --jobs 1 checkpoint region_cache dissolved_oxygen
 ```
 
 The CPU test visits 601 regions, reverses the route and compares the entire
