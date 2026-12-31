@@ -84,8 +84,7 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
         return true;
     }
     if(session){
-        if(session->sectors.size()>=256 && !session->sectors.count(destination)) return false;
-        if(!captureSession(*session,cam,session->time)) return false;
+        if(!captureSession(*session,cam,session->time) || !session->prepareRegion(destination)) return false;
     }else if(std::any_of(foliage.detached.begin(),foliage.detached.end(),passenger)) return false;
     auto& g=*gpu;
     if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS || !world->loadSector(destination)) return false;
@@ -107,13 +106,7 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
             pack.push_back(b);
         }
         std::erase_if(session->items,passenger);
-        session->swapRegion(session->sectors[session->sector]);
-        session->sector=destination;
-        auto it=session->sectors.find(destination);
-        if(it!=session->sectors.end()){
-            session->swapRegion(it->second);
-            session->sectors.erase(it);
-        }
+        session->enterRegion(destination);
     }
     reorient(route.turnDeg);
     uploadWorldData();

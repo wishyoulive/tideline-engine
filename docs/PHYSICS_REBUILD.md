@@ -69,17 +69,19 @@ parameter pack for repeatable generation.
 
 | Stored | Recomputed or restarted |
 | --- | --- |
-| Seed, coastal anchor, sector, game mode, camera pose, time | Camera velocity, contact manifolds, solver clocks |
-| Player reserves, exposure, tool edge, timber, sand, inventory, food condition | Ambient weather evolution, animal pose geometry, particles |
-| Height edits, footprints, cuts, plantings, rock strikes, shelters and fuel | Base terrain, plant geometry, rock triangles and material texture |
-| Local water, snow and salt reservoirs, loose objects and crab state | Swash waves, sediment and foam fields, live plant cellular growth |
+| Seed, coastal anchor, sector, game mode, camera pose, time | Camera velocity and contact manifolds |
+| Player reserves, exposure, tool edge, timber, sand, inventory, food condition | Animal pose geometry |
+| Height edits, footprints, cuts, plant tissues, rock strikes, shelters and fuel | Base terrain, render meshes and material texture |
+| Water, sediment, foam, snow, salt, atmosphere, solver clocks, particles, loose objects and crab state | GPU scratch buffers and inactive simulation textures |
 
 The versioned little-endian format uses explicit field widths, sparse maps,
 bounded counts, a corruption checksum and a temporary file before replacement.
-The file limit is 48 MiB. Up to 256 inactive sectors can accompany one active
-sector. A larger save fails. Changes in overlapping areas belong to the sector
-where they were made. Sector changes rebuild geometry synchronously and can
-pause the view. [Coastal streaming](PLANET_STREAM.md) describes the chart.
+The [region cache](REGION_CACHE.md) streams large routes in a single version
+18 checkpoint. Loading accepts versions 1 through 18. Older builds can still
+read version 17 saves written for up to three inactive regions. Changes in
+overlapping areas belong to the sector where they were made. Sector changes
+rebuild geometry synchronously and can pause the view.
+[Coastal streaming](PLANET_STREAM.md) describes the chart.
 
 **F6** writes `tideline.pack`. Alternatively use
 `tideline.exe --exec "set wind.speed 9" --export-pack wind.pack`.

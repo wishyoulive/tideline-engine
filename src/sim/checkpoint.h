@@ -6,11 +6,14 @@
 #include "core/math.h"
 #include "physics/engine/ecology.h"
 #include "world/rock_dynamics.h"
+#include <array>
+#include <memory>
 #include <string>
 
 namespace tl {
 
 struct RockStrike { uint32_t rock=0; V3 point{}; float energy=0; double depth=0; };
+namespace region_storage { struct Store; struct Record; }
 
 struct Region {
     struct Removed { uint32_t plant, leaf; uint8_t shape; };
@@ -53,7 +56,13 @@ struct Checkpoint : Region {
     bool applySettings() const;
     bool walking=false, wildlife=true;
     phys::Player player;
+    // Keep only recent, inactive regions decoded. A visit stages any disk
+    // I/O before the renderer changes the world or removes carried items.
+    static constexpr size_t residentLimit=3;
     std::map<int64_t,Region> sectors;
+    size_t inactiveCount() const { return sectors.size()+cold.size(); }
+    bool prepareRegion(int64_t destination);
+    void enterRegion(int64_t destination); // after a successful prepareRegion
     // Inventory and tool condition travel with the player.
     void swapRegion(Region& other){
         const double wood=work.timber, sand=work.sand, edge=work.edge, exposure=work.exposure;
@@ -63,6 +72,12 @@ struct Checkpoint : Region {
 
     bool load(const std::string& path);
     bool save(const std::string& path) const;
+private:
+    friend struct CheckpointArchive;
+    std::shared_ptr<region_storage::Store> store;
+    std::map<int64_t,std::shared_ptr<const region_storage::Record>> cold;
+    std::array<int64_t,residentLimit> recent{INT64_MIN,INT64_MIN,INT64_MIN};
+    bool archive(int64_t id,const Region& region);
 };
 
 } // namespace tl

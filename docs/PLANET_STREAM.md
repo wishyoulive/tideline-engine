@@ -26,9 +26,12 @@ pause briefly. [Checkpoints](PHYSICS_REBUILD.md) retain edits, footprints, crabs
 water and salt stores, shelters, fires and harvested objects by sector.
 Carried and stowed objects travel with the player. The old plant stays harvested.
 The archive stores evolving water, atmosphere, plant tissues, mineral chemistry
-and solver clocks. Time for each archived window pauses until it is restored. Each sector records changes in its own
-local coordinates, so an edit near an overlapping edge may only appear when that
-sector is resident. The active sector and up to 256 archived sectors fit in a session.
+and solver clocks. Time for each archived window pauses until it is restored.
+Each sector records changes in its own local coordinates, so an edit near an
+overlapping edge may only appear when that sector is resident. The
+[region cache](REGION_CACHE.md) keeps the active sector and three recent
+sectors in memory. Older snapshots move to temporary storage and are included
+in the same save file. Long trips require room on disk for both.
 
 ### Linux verification
 

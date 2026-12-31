@@ -1,4 +1,5 @@
 #include "sim/checkpoint.h"
+#include "sim/region_storage.h"
 #include "core/params.h"
 #include "sim/state_block.h"
 #include "sim/coast_archive.h"
@@ -17,7 +18,15 @@ namespace {
 // Stream packed regions without copying the world or allocating the file size.
 // Little-endian fields have no struct padding or process-local addresses.
 // The original checksum is maintained across chunks for save compatibility.
-constexpr uint64_t fileLimit=2ull<<30;
+constexpr uint64_t legacyLimit=2ull<<30;
+constexpr uint32_t regionVersion=17;
+bool surfaceChart(const Checkpoint& s){
+    return s.planet && !s.river && surfaceRegionValid(s.sector);
+}
+void checksum(uint32_t& check,const void* data,size_t n){
+    auto bytes=static_cast<const uint8_t*>(data);
+    for(size_t i=0;i<n;++i) check=(check^bytes[i])*16777619u;
+}
 bool simulationSetting(const std::string& path){
     // Keep quality, resolution, audio volume and input preferences local
     // to this machine. Restore the forcing used to advance saved fields.
@@ -29,7 +38,7 @@ bool simulationSetting(const std::string& path){
 }
 template<bool reading>
 struct Archive {
-    std::conditional_t<reading,std::ifstream,std::ofstream>& file;
+    std::conditional_t<reading,std::istream,std::ostream>& file;
     uint64_t remaining;
     uint32_t check=2166136261u;
     bool good=true;
@@ -39,8 +48,7 @@ struct Archive {
         if constexpr(reading) file.read(reinterpret_cast<char*>(src),std::streamsize(n));
         else file.write(reinterpret_cast<const char*>(src),std::streamsize(n));
         if(!file){ good=false; return; }
-        auto bytes=reinterpret_cast<const uint8_t*>(src);
-        for(size_t i=0;i<n;++i) check=(check^bytes[i])*16777619u;
+        checksum(check,src,n);
         remaining-=n;
     }
     template<class T> void value(T& v){
@@ -308,11 +316,37 @@ void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
     if(version>=10) carbonateArchive<reading>(a,s.carbonate,!s.groundwater.cells.empty());
 }
 
+// These immutable records already passed region validation on eviction.
+// Check every page while forwarding it into the destination checksum.
+bool copyRecord(Archive<false>& a,const region_storage::Record& record){
+    std::array<char,region_storage::pageBytes> buffer;
+    uint64_t left=record.bytes;
+    uint32_t check=2166136261u;
+    for(auto page:record.pages){
+        size_t n=size_t(std::min<uint64_t>(left,buffer.size()));
+        if(!n || !record.backing->read(page,buffer.data(),n)) return false;
+        checksum(check,buffer.data(),n);
+        a.raw(buffer.data(),n);
+        if(!a.good) return false;
+        left-=n;
+    }
+    return left==0 && check==record.check;
+}
+} // namespace
+
+struct CheckpointArchive {
+    template<bool reading,class C>
+    static bool encode(Archive<reading>&,C&);
+};
+
 template<bool reading,class C>
-bool encode(Archive<reading>& a, C& s) {
-    uint32_t tag=0x45444954, version=17;
+bool CheckpointArchive::encode(Archive<reading>& a, C& s) {
+    // The on-disk format depends on the number of regions, never on
+    // access history, cache residency, or the order of scratch pages.
+    uint32_t tag=0x45444954, version=s.inactiveCount()<=Checkpoint::residentLimit ? 17 : 18;
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>17) return false;
+    if(tag!=0x45444954 || version<1 || version>18) return false;
+    if constexpr(reading) if(version<18 && a.remaining>legacyLimit-12) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
     if(version>=11) a(s.river);
@@ -341,23 +375,122 @@ bool encode(Archive<reading>& a, C& s) {
         });
     }
     region(a,s,version,surface);
-    uint32_t count=uint32_t(s.sectors.size());
-    a(count);
-    if(count>256 || !a.good) return false;
-    if constexpr(reading) for(uint32_t i=0;i<count;++i){
-        int64_t id=0;
-        a(id);
-        if(!a.good || !regionKeyValid(id,surface) || s.sectors.count(id) || s.sector==id) return false;
-        region(a,s.sectors[id],version,surface);
-    } else for(auto& entry:s.sectors){
-        int64_t id=entry.first;
-        if(!regionKeyValid(id,surface) || id==s.sector) return false;
-        a(id);
-        region(a,entry.second,version,surface);
+    if(!a.good) return false;
+    uint64_t count=s.inactiveCount();
+    if(version<18){
+        uint32_t legacy=uint32_t(count);
+        a(legacy);
+        if(legacy>256) return false;
+        count=legacy;
+    } else a(count);
+    // The address space excludes the active ID. Even the oldest record
+    // contains its key and four doubles of player/fieldwork state.
+    const uint64_t maxRegions=surface ? 6*surfaceFaceSize-1 : 300000;
+    if(!a.good || count>maxRegions || count>a.remaining/40) return false;
+    if constexpr(reading){
+        int64_t previous=INT64_MIN;
+        for(uint64_t i=0;i<count;++i){
+            int64_t id=0;
+            a(id);
+            if(!a.good || !regionKeyValid(id,surface) || id==s.sector ||
+               (version>=18 && id<=previous) || s.sectors.contains(id) || s.cold.contains(id)) return false;
+            previous=id;
+            Region entry;
+            region(a,entry,version,surface);
+            if(!a.good) return false;
+            if(s.sectors.size()<Checkpoint::residentLimit) s.sectors.emplace(id,std::move(entry));
+            else if(!s.archive(id,entry)) return false;
+        }
+    } else {
+        auto hot=s.sectors.begin();
+        auto cold=s.cold.begin();
+        while(hot!=s.sectors.end() || cold!=s.cold.end()){
+            bool resident=cold==s.cold.end() || (hot!=s.sectors.end() && hot->first<cold->first);
+            int64_t id=resident ? hot->first : cold->first;
+            if(!regionKeyValid(id,surface) || id==s.sector ||
+               (!resident && hot!=s.sectors.end() && hot->first==id)) return false;
+            a(id);
+            if(resident){
+                region(a,hot->second,version,surface);
+                ++hot;
+            } else {
+                if(!copyRecord(a,*cold->second)) return false;
+                ++cold;
+            }
+            if(!a.good) return false;
+        }
     }
-    return a.good;
+    return true;
 }
-} // namespace
+
+bool Checkpoint::archive(int64_t id,const Region& state){
+    if(!regionKeyValid(id,surfaceChart(*this)) || id==sector) return false;
+    if(!store){
+        auto scratch=std::make_shared<region_storage::Store>();
+        if(!scratch->file.create(std::filesystem::temp_directory_path(),true)) return false;
+        store=std::move(scratch);
+    }
+    auto record=std::make_shared<region_storage::Record>(store);
+    region_storage::Output buffer(*record);
+    std::ostream out(&buffer);
+    Archive<false> a{out,legacyLimit};
+    region(a,state,regionVersion,surfaceChart(*this));
+    if(!a.good || !out.flush()) return false;
+    record->check=a.check;
+    return cold.emplace(id,std::move(record)).second;
+}
+
+bool Checkpoint::prepareRegion(int64_t destination) try {
+    bool surface=surfaceChart(*this);
+    if(!regionKeyValid(sector,surface) || !regionKeyValid(destination,surface) ||
+       sectors.contains(sector) || cold.contains(sector)) return false;
+    if(destination==sector) return true;
+    auto page=cold.find(destination);
+    Region restored;
+    if(page!=cold.end()){
+        if(sectors.contains(destination)) return false;
+        const auto& record=*page->second;
+        region_storage::Input buffer(record);
+        std::istream in(&buffer);
+        Archive<true> a{in,record.bytes};
+        region(a,restored,regionVersion,surface);
+        if(!a.good || a.remaining || a.check!=record.check) return false;
+    }
+    // Reserve space for the sector we are about to leave. A hot
+    // destination trades places with it without requiring a disk write.
+    const size_t limit=sectors.contains(destination) ? residentLimit : residentLimit-1;
+    while(sectors.size()>limit){
+        auto victim=sectors.end();
+        auto oldest=recent.begin();
+        for(auto it=sectors.begin();it!=sectors.end();++it){
+            if(it->first==destination) continue;
+            auto rank=std::find(recent.begin(),recent.end(),it->first);
+            if(victim==sectors.end() || rank>oldest){ oldest=rank; victim=it; }
+        }
+        if(victim==sectors.end() || !archive(victim->first,victim->second)) return false;
+        sectors.erase(victim);
+    }
+    if(page!=cold.end()){
+        sectors.emplace(destination,std::move(restored));
+        cold.erase(page);
+    }
+    return true;
+} catch(const std::exception&){ return false; }
+
+void Checkpoint::enterRegion(int64_t destination){
+    if(destination==sector) return;
+    auto end=std::find(recent.begin(),recent.end(),sector);
+    if(end==recent.end()) --end;
+    std::move_backward(recent.begin(),end,end+1);
+    recent.front()=sector;
+    swapRegion(sectors[sector]);
+    sector=destination;
+    auto it=sectors.find(destination);
+    if(it!=sectors.end()){
+        swapRegion(it->second);
+        sectors.erase(it);
+    }
+}
 
 void Checkpoint::captureSettings(){
     settings.clear();
@@ -380,34 +513,29 @@ bool Checkpoint::applySettings() const {
     return true;
 }
 
-bool Checkpoint::save(const std::string& path) const {
-    const auto tmp=path+".tmp";
-    std::ofstream out(tmp,std::ios::binary);
-    if(!out) return false;
-    Archive<false> a{out,fileLimit-4};
-    bool ok=encode(a,*this);
-    if(ok) out.write(reinterpret_cast<const char*>(&a.check),4);
-    out.close();
-    std::error_code e;
-    if(ok && out){
-        std::filesystem::rename(tmp,path,e);
-        if(!e) return true;
-    }
-    std::filesystem::remove(tmp,e);
-    return false;
-}
+bool Checkpoint::save(const std::string& path) const try {
+    const std::filesystem::path target(path);
+    region_storage::File staged;
+    if(!staged.create(target.parent_path(),false)) return false;
+    region_storage::Output buffer(staged.handle);
+    std::ostream out(&buffer);
+    Archive<false> a{out,(inactiveCount()<=residentLimit ? legacyLimit : uint64_t(INT64_MAX))-4};
+    if(!CheckpointArchive::encode(a,*this)) return false;
+    out.write(reinterpret_cast<const char*>(&a.check),4);
+    return out.flush() && staged.publish(target);
+} catch(const std::exception&){ return false; }
 
-bool Checkpoint::load(const std::string& path) {
+bool Checkpoint::load(const std::string& path) try {
     std::ifstream in(path,std::ios::binary|std::ios::ate);
     const auto bytes=in.tellg();
-    if(bytes<12 || uint64_t(bytes)>fileLimit) return false;
+    if(bytes<12) return false;
     in.seekg(0);
     Archive<true> a{in,uint64_t(bytes)-4};
     Checkpoint copy;
-    if(!encode(a,copy) || a.remaining) return false;
+    if(!CheckpointArchive::encode(a,copy) || a.remaining) return false;
     uint32_t check=0;
     if(!in.read(reinterpret_cast<char*>(&check),4) || check!=a.check) return false;
     *this=std::move(copy);
     return true;
-}
+} catch(const std::exception&){ return false; }
 } // namespace tl

@@ -109,6 +109,7 @@ CASES = {
     "cpu_coast_archive": ["tests/cpu_coast_archive.cpp", *COAST],
     "coast_remap": ["tests/coast_remap.cpp", *COAST],
 }
+CASES["region_cache"] = ["tests/region_cache.cpp", *CASES["checkpoint"][1:]]
 
 
 def main():
