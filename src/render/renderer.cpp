@@ -169,6 +169,11 @@ VkRenderPass makeLdrSwapRP(Gpu& g, VkFormat colorFmt){
 }
 } // namespace
 
+bool Renderer::configureScale(int width,int height){
+    auto& p=Params::I();
+    return adaptive.configure(width,height,allowFeedback?p.get("render.targetFps",0):0,p.get("render.scale",1));
+}
+
 TargetPlan Renderer::targetPlan(int width, int height, int shadow) const {
     auto& p = Params::I();
     uint64_t user = uint64_t(std::clamp(p.get("render.textureMiB", 0), 0., 8192.) * textureMiB);
@@ -179,7 +184,8 @@ TargetPlan Renderer::targetPlan(int width, int height, int shadow) const {
     double reflection = p.get("refl.enabled", 1) > 0 ? std::clamp(p.get("refl.scale", 0.5), 0.25, 0.5) : 0;
     double bloom = p.get("post.bloom", 0.65) > 0 ? std::clamp(p.get("post.bloomScale", 0.5), 0.25, 0.5) : 0;
     auto plan = planTargets(width, height, std::min(adaptive.limit, p.get("render.scale", 1)),
-                            reflection, bloom, shadow, budget, int(std::lround(p.get("render.upscale",3))), !headless);
+                            reflection, bloom, shadow, budget, int(std::lround(p.get("render.upscale",3))),
+                            !headless,adaptive.floor);
     if(!hdr.image || W != width || H != height || VW != plan.vw || VH != plan.vh ||
        RW != plan.rw || RH != plan.rh || BW != plan.bw || BH != plan.bh || requestedShadow != plan.shadow || stagedPost != plan.staged){
         fprintf(stderr, "[vk] Texture estimate %llu MiB, budget %llu MiB (%s), scene %dx%d reflection %dx%d bloom %dx%d shadow %d%s\n",
@@ -197,7 +203,7 @@ bool Renderer::targetsReady() const {
 }
 
 // ---------------------------------------------------------------- init / shutdown
-bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& shot, bool headlessMode){
+bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& shot, bool headlessMode, bool benchmark){
     fprintf(stderr,"[dbg] renderer.init start\n"); fflush(stderr);
     gpu=&g; world=&w; W=width; H=height; shotPath=shot; headless=headlessMode;
     settlement.reset(w);
@@ -210,6 +216,9 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     }
     autoBudget = g.localTextureBudget();
     adaptive = {};
+    allowFeedback=!headless || benchmark;
+    configureScale(W,H);
+    submittedMs=0;
     const auto plan = targetPlan(W, H);
     VW = plan.vw; VH = plan.vh; RW = plan.rw; RH = plan.rh; BW = plan.bw; BH = plan.bh;
     stagedPost = plan.staged;
@@ -2078,6 +2087,7 @@ void Renderer::tsReadback(){
     bool logIt = Params::I().get("perf.log", 1.0) > 0.5 && (headless || (++perfFrameCounter % 120 == 0));
     if(logIt){
         if(breakdown){
+            fprintf(stderr,"[viewport] width=%d height=%d target=%.1f\n",VW,VH,adaptive.fps);
             fprintf(stderr,"[profile] clipmaps=%.3f pages=%.3f mirror_geo=%.3f mirror_sky=%.3f prepass=%.3f ground=%.3f rocks_actors=%.3f foliage=%.3f water=%.3f sky_clouds=%.3f particles=%.3f scene_post=%.3f output=%.3f\n",
                 dt(2,Clipmaps),dt(Clipmaps,Pages),dt(Pages,ReflectedGeometry),dt(ReflectedGeometry,3),
                 dt(3,WaterDepth),dt(WaterDepth,Ground),dt(Ground,Rocks),dt(Rocks,Canopy),dt(Canopy,Water),
@@ -2841,6 +2851,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     (void)uiPixels;
     if(!gpu) return false;
     auto& g = *gpu;
+    if(allowFeedback && adaptive.fps>0 && !updateTargets(submittedMs)) return false;
     if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
     beginProfile();
     consumeProbes();
@@ -2872,8 +2883,9 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     tsWrite(cmd, 1);
     cmdScene(cmd, cam, time, dt, advanceParticles);
     computeBloomAndPost(cmd, false);
-    double beforeSubmit=breakdown?profileMs():0;
+    double beforeSubmit=breakdown || !tsValid ? profileMs() : 0;
     g.submitCmd(cmd, true);
+    if(!tsValid) submittedMs=profileMs()-beforeSubmit;
     if(breakdown){
         cpu.record=beforeSubmit-cpu.start-cpu.prepare;
         cpu.wait=profileMs()-beforeSubmit;
@@ -3670,6 +3682,7 @@ bool Renderer::dumpSim(const std::string& prefix){
 bool Renderer::resizeTargets(int width, int height){
     if(!gpu) return false;
     width = std::max(width, 32); height = std::max(height, 32);
+    configureScale(width,height);
     auto plan = targetPlan(width, height);
     bool keepWindow = W == width && H == height;
     if(keepWindow && VW == plan.vw && VH == plan.vh && RW == plan.rw && RH == plan.rh &&
@@ -3779,7 +3792,7 @@ bool Renderer::createSwapExchange(int width, int height){
     if(ext.width == 0) ext.width = 1;
     if(ext.height == 0) ext.height = 1;
 
-    uint32_t imageCount = std::max(caps.minImageCount, 2u);
+    uint32_t imageCount = std::max(caps.minImageCount, 3u);
     if(caps.maxImageCount && imageCount > caps.maxImageCount) imageCount = caps.maxImageCount;
     VkCompositeAlphaFlagBitsKHR comp = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if(!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) &&
@@ -3849,7 +3862,16 @@ bool Renderer::createSwapObjects(int width, int height){
     swapImages.resize(count);
     swapViews.assign(count, VK_NULL_HANDLE);
     swapFbs.assign(count, VK_NULL_HANDLE);
+    // A frame fence covers rendering but the presentation engine may still be
+    // waiting on its binary semaphore. Reacquiring that image makes reuse safe.
+    semRender.assign(count,VK_NULL_HANDLE);
+    VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for(uint32_t i = 0; i < count; i++){
+        if(vkCreateSemaphore(g.device,&sci,nullptr,&semRender[i])!=VK_SUCCESS){
+            fprintf(stderr,"[vk] present semaphore creation failed\n");
+            destroySwapObjects();
+            return false;
+        }
         VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
         vci.image = swapImages[i];
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -3868,6 +3890,8 @@ void Renderer::destroySwapObjects(){
     auto& g = *gpu;
     for(auto fb : swapFbs) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
     for(auto v : swapViews) if(v) vkDestroyImageView(g.device, v, nullptr);
+    for(auto s : semRender) if(s) vkDestroySemaphore(g.device,s,nullptr);
+    semRender.clear();
     if(swapchain) vkDestroySwapchainKHR(g.device, swapchain, nullptr);
     swapFbs.clear(); swapViews.clear(); swapImages.clear();
     swapchain = VK_NULL_HANDLE;
@@ -3887,8 +3911,7 @@ bool Renderer::initSwapchain(VkSurfaceKHR surface, int width, int height){
     if(!createSwapRenderResources()){ shutdownSwapchain(); return false; }
 
     VkSemaphoreCreateInfo sci{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-    if(vkCreateSemaphore(g.device, &sci, nullptr, &semAcquire) != VK_SUCCESS ||
-       vkCreateSemaphore(g.device, &sci, nullptr, &semRender) != VK_SUCCESS){
+    if(vkCreateSemaphore(g.device, &sci, nullptr, &semAcquire) != VK_SUCCESS){
         fprintf(stderr, "[tideline] initSwapchain: semaphore creation failed\n");
         shutdownSwapchain(); return false;
     }
@@ -3899,11 +3922,14 @@ bool Renderer::initSwapchain(VkSurfaceKHR surface, int width, int height){
         shutdownSwapchain(); return false;
     }
     VkCommandBufferAllocateInfo ai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-    ai.commandPool = g.cmdPool; ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; ai.commandBufferCount = 1;
-    if(vkAllocateCommandBuffers(g.device, &ai, &frameCmd) != VK_SUCCESS){
+    ai.commandPool = g.cmdPool; ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; ai.commandBufferCount = 2;
+    VkCommandBuffer pair[2]{};
+    if(vkAllocateCommandBuffers(g.device, &ai, pair) != VK_SUCCESS){
         fprintf(stderr, "[tideline] initSwapchain: frame command buffer allocation failed\n");
         shutdownSwapchain(); return false;
     }
+    frameCmd=pair[0];
+    presentCmd=pair[1];
     if(!createSwapObjects((int)swapExtent.width, (int)swapExtent.height)){ shutdownSwapchain(); return false; }
 
     if(!resizeTargets((int)swapExtent.width, (int)swapExtent.height)){ shutdownSwapchain(); return false; }
@@ -3936,30 +3962,24 @@ void Renderer::shutdownSwapchain(){
     auto& g = *gpu;
     g.waitIdle();
     if(frameCmd){ vkFreeCommandBuffers(g.device, g.cmdPool, 1, &frameCmd); frameCmd = VK_NULL_HANDLE; }
+    if(presentCmd){ vkFreeCommandBuffers(g.device,g.cmdPool,1,&presentCmd); presentCmd=VK_NULL_HANDLE; }
     destroySwapObjects();
     if(pipeSwapResolve){ vkDestroyPipeline(g.device,pipeSwapResolve,nullptr); pipeSwapResolve=VK_NULL_HANDLE; }
     if(pipeSwapPost){ vkDestroyPipeline(g.device, pipeSwapPost, nullptr); pipeSwapPost = VK_NULL_HANDLE; }
     if(swapRP){ vkDestroyRenderPass(g.device, swapRP, nullptr); swapRP = VK_NULL_HANDLE; }
     if(semAcquire){ vkDestroySemaphore(g.device, semAcquire, nullptr); semAcquire = VK_NULL_HANDLE; }
-    if(semRender){ vkDestroySemaphore(g.device, semRender, nullptr); semRender = VK_NULL_HANDLE; }
     if(fence){ vkDestroyFence(g.device, fence, nullptr); fence = VK_NULL_HANDLE; }
     swapchainReady = false;
     everPresented = false;
     swapOutOfDate = false;
 }
 
-bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels){
-    if(!gpu || !swapchainReady) return false;
-    auto& g = *gpu;
-    swapOutOfDate = false;
-    if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
-    double waitStart=breakdown?profileMs():0;
-    if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
-    if(tsPending){
-        if(breakdown) cpu.wait=profileMs()-waitStart;
-        tsReadback();
-        tsPending = false;
-        adaptive.sample(Params::I().get("render.targetFps", 0), lastGpuMs, double(VW) / W);
+bool Renderer::updateTargets(double fallbackMs){
+    if(deferTargetResize) return true;
+    auto& g=*gpu;
+    if(!configureScale(W,H)){
+        double fixed=tsValid ? lastPassMs[0] + (stagedPost ? lastPassMs[5]*0.6 : 0) : 0;
+        adaptive.sample(tsValid ? lastGpuMs : fallbackMs,fixed,double(VW)/W);
     }
     // Poll infrequently, with a dead band to suppress allocator noise and
     // avoid resizing every frame on devices with shared system memory.
@@ -3976,13 +3996,36 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
        targets.bw != BW || targets.bh != BH || targets.staged != stagedPost){
         if(!resizeTargets(W, H)) return false;
     }
+    return true;
+}
+
+bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels){
+    if(!gpu || !swapchainReady) return false;
+    auto& g = *gpu;
+    swapOutOfDate = false;
+    if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    // Advance the CPU air column while the preceding offscreen draws run.
+    // It only needs the last catchment budget. Mapped uploads and both
+    // shoreline readbacks still occur after the fence.
+    const double airStart=profileMs();
+    advanceAtmosphere(advanceParticles ? dt : 0);
+    const double waitStart=profileMs();
+    if(vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
+    double elapsed=(!tsValid && submittedMs>0) ? profileMs()-submittedMs : 0;
+    submittedMs=0;
+    if(tsPending){
+        if(breakdown) cpu.wait=profileMs()-waitStart;
+        tsReadback();
+        tsPending = false;
+    }
+    if(!updateTargets(elapsed)) return false;
     beginProfile();
+    if(breakdown) cpu.start-=waitStart-airStart;
     consumeCoastTiles();
     consumeProbes();
     prepareDetail(cam);
     uploadActors();
     publishPores();
-    advanceAtmosphere(advanceParticles ? dt : 0);
     double foliageStart=breakdown?profileMs():0;
     stepFoliage(time, dt);
     double beforeAcquire=breakdown?profileMs():0;
@@ -4041,22 +4084,28 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     cmdPostScene(frameCmd);
     mark(frameCmd,ScenePost);
     if(!pendingShotPath.empty()) cmdPostLdr(frameCmd);
-    cmdPostSwap(frameCmd, img);
-    tsWrite(frameCmd, 6);
     if(vkEndCommandBuffer(frameCmd) != VK_SUCCESS) return false;
+    if(vkResetCommandBuffer(presentCmd,0)!=VK_SUCCESS || vkBeginCommandBuffer(presentCmd,&bi)!=VK_SUCCESS) return false;
+    cmdPostSwap(presentCmd, img);
+    tsWrite(presentCmd, 6);
+    if(vkEndCommandBuffer(presentCmd)!=VK_SUCCESS) return false;
     if(breakdown) cpu.record=profileMs()-cpu.start-cpu.prepare-cpu.acquire;
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    si.waitSemaphoreCount = 1; si.pWaitSemaphores = &semAcquire; si.pWaitDstStageMask = &waitStage;
-    si.commandBufferCount = 1; si.pCommandBuffers = &frameCmd;
-    si.signalSemaphoreCount = 1; si.pSignalSemaphores = &semRender;
-    r = vkQueueSubmit(g.queue, 1, &si, fence);
+    // Only final composition touches the acquired image. Let offscreen draws
+    // run while it is busy. Both batches share the simulation readback fence.
+    VkSubmitInfo si[2]{{VK_STRUCTURE_TYPE_SUBMIT_INFO},{VK_STRUCTURE_TYPE_SUBMIT_INFO}};
+    si[0].commandBufferCount=1; si[0].pCommandBuffers=&frameCmd;
+    si[1].waitSemaphoreCount=1; si[1].pWaitSemaphores=&semAcquire; si[1].pWaitDstStageMask=&waitStage;
+    si[1].commandBufferCount=1; si[1].pCommandBuffers=&presentCmd;
+    si[1].signalSemaphoreCount=1; si[1].pSignalSemaphores=&semRender[img];
+    if(!tsValid) submittedMs=profileMs();
+    r = vkQueueSubmit(g.queue, 2, si, fence);
     if(r != VK_SUCCESS){ fprintf(stderr, "[vk] present vkQueueSubmit failed: %s\n", vkResultStr(r)); return false; }
     tsPending = tsValid;
 
     VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
-    pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &semRender;
+    pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &semRender[img];
     pi.swapchainCount = 1; pi.pSwapchains = &swapchain; pi.pImageIndices = &img;
     r = vkQueuePresentKHR(g.presentQueue ? g.presentQueue : g.queue, &pi);
     everPresented = true;

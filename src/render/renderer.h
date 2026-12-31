@@ -71,7 +71,7 @@ public:
     // Per-pass GPU timestamp breakdown (ms): 0 swash,1 sky-gen/particles,2 reflection,3 main,4 bloom,5 post,6 total
     double lastPassMs[7]{};
 
-    bool init(Gpu& g, World& w, int width, int height, const std::string& shotPath, bool headlessMode);
+    bool init(Gpu& g, World& w, int width, int height, const std::string& shotPath, bool headlessMode, bool benchmark=false);
     void shutdown();
     bool resizeTargets(int width, int height);
     void setShadowSize(int size);
@@ -156,6 +156,7 @@ public:
     std::string pendingShotPath;      // if non-empty during presentFrame -> also renders offscreen LDR post; call saveScreenshot(path) afterwards
     bool saveScreenshot(const std::string& path);
     bool preferNoVsync = false;
+    bool deferTargetResize = false;   // coalesce render-size changes during an F1 drag
     VkSurfaceKHR vkSurface = VK_NULL_HANDLE;
     int frameInFlight = 0;
     UiImage* uiImage = nullptr;       // W x H RGBA8; uploaded when dirty (ignored if size != W,H)
@@ -402,9 +403,10 @@ private:
     VkRenderPass postSceneRP = VK_NULL_HANDLE;
     VkFramebuffer fbPostScene = VK_NULL_HANDLE;
     VkPipeline pipePostScene = VK_NULL_HANDLE, pipeResolve = VK_NULL_HANDLE, pipeSwapResolve = VK_NULL_HANDLE;
-    VkSemaphore semAcquire = VK_NULL_HANDLE, semRender = VK_NULL_HANDLE;
+    VkSemaphore semAcquire = VK_NULL_HANDLE;
+    std::vector<VkSemaphore> semRender;
     VkFence fence = VK_NULL_HANDLE;
-    VkCommandBuffer frameCmd = VK_NULL_HANDLE;
+    VkCommandBuffer frameCmd = VK_NULL_HANDLE, presentCmd = VK_NULL_HANDLE;
     Buf uiStaging;
     bool everPresented = false;
     std::string shotPath;
@@ -458,6 +460,10 @@ private:
     uint64_t autoBudget = 0;
     uint32_t budgetFrame = 0;
     AdaptiveScale adaptive;
+    bool allowFeedback=false;
+    double submittedMs=0;
+    bool configureScale(int width,int height);
+    bool updateTargets(double fallbackMs);
     TargetPlan targetPlan(int width, int height, int shadow = 0) const;
     bool targetsReady() const;
     void createSizeFramebuffers();

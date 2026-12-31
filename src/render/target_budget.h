@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -22,7 +23,8 @@ struct TargetPlan {
 };
 
 inline TargetPlan planTargets(int width, int height, double scale, double reflection,
-                              double bloom, int shadow, uint64_t budget, int upscale=3, bool hasUI=true){
+                              double bloom, int shadow, uint64_t budget, int upscale=3, bool hasUI=true,
+                              double minScale=0.25){
     shadow = 1 << int(std::round(std::log2(std::clamp(shadow, 512, 32768))));
     auto sizeAt = [&](double s){
         int w = std::max(32, int(std::lround(width * s)));
@@ -35,7 +37,8 @@ inline TargetPlan planTargets(int width, int height, double scale, double reflec
         if(plan.total(width,height)>budget) plan.staged=false;
         return plan;
     };
-    scale = std::clamp(scale, 0.25, 1.0);
+    minScale=std::clamp(minScale,0.125,0.25);
+    scale = std::clamp(scale, minScale, 1.0);
     auto fits = [&](double s){ return sizeAt(s).total(width, height) <= budget; };
     // Prefer a sharp primary view. Reduce oversized shadow maps and secondary
     // passes before sacrificing scene resolution. Never downsize physics or UI.
@@ -44,7 +47,7 @@ inline TargetPlan planTargets(int width, int height, double scale, double reflec
     if(!fits(scale)) reflection = std::min(reflection, 0.25);
     while(shadow > 512 && !fits(scale)) shadow /= 2;
     if(fits(scale)) return sizeAt(scale);
-    double low = 0.25;
+    double low = minScale;
     for(int i = 0; i < 16; ++i){
         double mid = (low + scale) / 2;
         if(fits(mid)) low = mid; else scale = mid;
@@ -52,25 +55,54 @@ inline TargetPlan planTargets(int width, int height, double scale, double reflec
     return sizeAt(low);
 }
 
-// A dead band and slow recovery keep isolated shader compilation stalls or
-// shadow refreshes from causing repeated target reallocations.
+// Act quickly when the initial load is excessive, then require sustained
+// headroom to increase resolution. One median window ignores shader warmup,
+// isolated shadow refreshes and occasional scheduler stalls.
 struct AdaptiveScale {
-    double limit = 1, average = 0;
-    int frames = 0;
+    static constexpr int window=7;
+    std::array<double,window> times{}, fixed{};
+    double limit=1, floor=0.25, cap=1, fps=0;
+    int width=0, height=0, frames=0, headroom=0;
 
-    void sample(double fps, double gpuMs, double current){
-        if(fps <= 0){ *this = {}; return; }
-        if(!(gpuMs > 0) || !std::isfinite(gpuMs)) return;
-        average = average > 0 ? average * 0.90 + gpuMs * 0.10 : gpuMs;
-        if(++frames < 45) return;
-        frames = 0;
-        double ratio = average * fps / 1000;
-        if(ratio > 1.08){
-            double desired = current / std::sqrt(ratio);
-            limit = std::clamp(std::floor(desired * 16) / 16, 0.25, 1.0);
-        } else if(ratio < 0.78){
-            limit = std::min(1.0, limit + 1.0 / 16);
+    bool configure(int w,int h,double target,double upper){
+        target=target>=1 ? std::min(target,144.0) : 0;
+        upper=std::clamp(upper,0.25,1.0);
+        if(w==width && h==height && target==fps && upper==cap) return false;
+        width=w; height=h; fps=target; limit=cap=upper;
+        frames=headroom=0;
+        floor=0.25;
+        if(fps>0){
+            const double pixels=std::max(1.,double(w)*h);
+            // Budget for a 720p first frame at 60 Hz, even on a 4K desktop.
+            // Keep the HUD native and never reduce the coast grid or its dt.
+            floor=std::clamp(std::sqrt(768.*432/pixels),0.125,cap);
+            limit=std::clamp(std::sqrt(1280.*720*60/(pixels*fps)),floor,cap);
         }
+        return true;
+    }
+
+    void sample(double gpuMs,double fixedMs,double current){
+        if(fps<=0 || !(gpuMs>0) || !std::isfinite(gpuMs)) return;
+        times[frames]=gpuMs;
+        fixed[frames]=std::clamp(fixedMs,0.,gpuMs);
+        if(++frames<window) return;
+        frames=0;
+        std::sort(times.begin(),times.end());
+        std::sort(fixed.begin(),fixed.end());
+        const double elapsed=times[window/2], target=1000./fps;
+        if(elapsed>target){
+            // Swash and the final output resolve do not scale with the 3D
+            // viewport. Avoid assuming a quarter as many pixels saves 75%.
+            const double baseline=std::min(fixed[window/2],elapsed*0.90);
+            const double ratio=std::max(0.,(target*0.91-baseline)/(elapsed-baseline));
+            limit=std::clamp(std::floor(current*std::sqrt(ratio)*64)/64,floor,cap);
+            headroom=0;
+        }else if(elapsed<target*0.76 && current+1./width>=limit){
+            if(++headroom>=6){
+                limit=std::min(cap,limit*1.125);
+                headroom=0;
+            }
+        }else headroom=0;
     }
 };
 } // namespace tl

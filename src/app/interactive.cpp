@@ -240,6 +240,17 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         if(session.coast.active()) cam.fovDeg=session.fov;
     }
 
+    // Apply the pack and command overrides before the first allocation, plant
+    // generation and present-mode selection, just as in the capture path.
+    if(!opt.execCmds.empty()){
+        std::vector<std::string> cmds;
+        splitCmds(opt.execCmds,cmds);
+        for(auto& c : cmds){
+            std::string out=P.exec(c);
+            fprintf(stderr,"> %s\n%s\n",c.c_str(),out.c_str());
+        }
+    }
+
     InputState in;
     WindowDesc wd;
     wd.width = opt.width; wd.height = opt.height;
@@ -283,7 +294,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     }
     P.onSet([&](const std::string& path, double){
         if(path.rfind("sun.", 0) == 0 || path.rfind("sky.", 0) == 0) renderer.skyDirty = true;
-        if(path == "shadow.size" || path == "shadow.atlasMax") renderer.setShadowSize((int)P.get("shadow.size",2048));
+        // Shadow targets are checked once per frame after slider release.
     });
     renderer.preferNoVsync = opt.noVsync || P.getf("window.vsync", 1.0f) < 0.5f;
     if(!renderer.initSwapchain(gpu.surface, initW, initH)){
@@ -313,16 +324,6 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     bool stepFoot = false;
     consoleAppend(console, "Tideline Engine ready.  F1 settings   ~ console   F12 screenshot   F walk   Esc release/quit",
                   consoleCols(ui));
-
-    // --exec commands before sim init (same order as headless --shot).
-    if(!opt.execCmds.empty()){
-        std::vector<std::string> cmds;
-        splitCmds(opt.execCmds, cmds);
-        for(auto& c : cmds){
-            std::string out = P.exec(c);
-            fprintf(stderr, "> %s\n%s\n", c.c_str(), out.c_str());
-        }
-    }
 
     if(opt.loaded) renderer.restoreTerrain(session);
     renderer.initSwash(opt.simInit, P.getf("ocean.tide", 0.0));
@@ -478,7 +479,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     uint64_t frame = 0, framesPresented = 0;
     int presentErrors = 0, outOfDateEvents = 0, resizeFails = 0;
     int screenshotCount = 0;
-    double fpsEma = 60.0, fpsDisplay = 60.0, msDisplay = 16.7;
+    double fpsDisplay = 60.0, msDisplay = 16.7;
     double titleT = 0.0, statT = 0.0, frameTimeSumMs = 0.0;
     std::string pendingShot;
     std::string lastHudLine, lastConsoleSig, lastConsoleInput;
@@ -517,14 +518,16 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         hud.W = ui.w; hud.H = ui.h;
         hud.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
         hud.status = hudStatus();
-        if(!session.survival) drawHud(ui,hud);
-        else if(!console.open && !gui.open && hud.status && *hud.status)
-            cv.textShadow(16,std::max(0,ui.h-32),ui.w>=1000 ? 2 : 1,hud.status,247,237,204);
-
         if(gui.open) settingsDraw(ui, gui);
+        else if(!session.survival) drawHud(ui,hud);
+        else if(!console.open && hud.status && *hud.status)
+            cv.textShadow(16,std::max(0,ui.h-32),ui.w>=1000 ? 2 : 1,hud.status,247,237,204);
         ui.dirty = true;
     };
 
+    bool settingsShown = false;
+    auto lastPresent = tPrev;
+    uint64_t statFrames = 0;
     while(true){
         auto now = Clock::now();
         double dtReal = std::chrono::duration<double>(now - tPrev).count();
@@ -568,7 +571,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(f == 144) windowMinimize(win, false);
             if(f > 144 && f <= 158 && in.minimized) windowMinimize(win, false);
             if(f == 161) key(VK_F1, true);
-            if(f == 163){ key(VK_F1, false); windowInjectMouseMove(win, 250, 77); windowInjectMouseButton(win, true); }
+            if(f >= 163 && f <= 168) windowInjectMouseMove(win, 250, 77);
+            if(f == 163){ key(VK_F1, false); windowInjectMouseButton(win, true); }
             if(f == 164) windowInjectMouseButton(win, false);
             if(f == 165) key(VK_F12, true);
             if(f == 166) key(VK_F12, false);
@@ -600,10 +604,17 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             fputc(10, stderr);
         }
 
+        // Apply the F1 request here so endFrame cannot discard the WM_SIZE edge.
+        if(gui.requestedPreset >= 0){
+            const auto& size = resolutions[gui.requestedPreset];
+            gui.requestedPreset = -1;
+            windowResizeClient(win, size.width, size.height);
+        }
         // Resize / out-of-date swapchain handling
         if(in.resized || renderer.swapchainOutOfDate()){
             in.resized = false;
             if(!in.minimized && in.clientW >= 32 && in.clientH >= 32){
+                renderer.preferNoVsync = opt.noVsync || P.getf("window.vsync", 1.0f) < 0.5f;
                 if(!renderer.resizeSwapchain(in.clientW, in.clientH)){
                     ++resizeFails; ++outOfDateEvents;
                     fprintf(stderr, "[tideline] resizeSwapchain(%d,%d) failed (%d)\n", in.clientW, in.clientH, resizeFails);
@@ -628,6 +639,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             ++frame;
             if(opt.maxFrames && (int)frame >= opt.maxFrames) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            lastPresent = Clock::now();
             continue;
         }
 
@@ -667,13 +679,13 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         if(gui.open){
             if(in.keyPressed[VK_ESCAPE]){ settingsOpen(gui, false, in); in.clearAll(); }
             else {
-                bool gch = settingsUpdate(gui, in, ui, dtReal);
-                if(gui.requestedPreset >= 0){
-                    const auto& size = resolutions[gui.requestedPreset];
-                    windowResizeClient(win, size.width, size.height);
-                    gui.requestedPreset = -1;
-                }
-                if(gch){ renderer.skyDirty = true; }
+                const auto prev = gui;
+                const bool changed = settingsUpdate(gui, in, ui, dtReal);
+                // The panel includes the pointer. A stationary drag has no
+                // visual changes. Parameter callbacks invalidate the sky.
+                gui.dirty = changed || gui.dragIndex != prev.dragIndex || gui.scroll != prev.scroll ||
+                            gui.mouseHasPos != prev.mouseHasPos || gui.mouseX != prev.mouseX ||
+                            gui.mouseY != prev.mouseY || gui.hoverRow != prev.hoverRow;
                 if(gui.requestScreenshot){ pendingShot = nextShotPath(); gui.requestScreenshot = false; }
                 if(gui.requestQuit){ in.quitRequested = true; gui.requestQuit = false; }
             }
@@ -1058,7 +1070,12 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         // ---------------- UI overlay redraw ----------------
         ctx.fps = (float)fpsDisplay; ctx.frameMs = msDisplay; ctx.W = renderer.W; ctx.H = renderer.H;
         ctx.simTime = tSim; ctx.walkMode = ctl.walkMode;
-        {
+        // Keep the full-resolution panel resident until its contents change.
+        // The HUD clock and console caret are hidden while settings are open.
+        const bool redrawSettings = gui.open && (ui.dirty || !settingsShown || gui.dirty);
+        if(gui.open){
+            if(redrawSettings) redrawUi(false);
+        } else {
             char hudLine[256];
             snprintf(hudLine, sizeof(hudLine), "%.1f|%dx%d|%d|%s|%d|%d|%.2f|%.2f|%.2f|%.1f|%.1f|%.1f|%s|%s",
                      fpsDisplay, renderer.W, renderer.H, presetIdx, world.presets[(size_t)presetIdx - 1].name.c_str(),
@@ -1068,15 +1085,15 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                      hudStatus(), console.open ? "C" : "N");
             char sig[256];
             snprintf(sig, sizeof(sig), "%d|%zu|%zu|%d|%zu|%s", (int)console.open, console.input.size(), console.cursor,
-                     (int)console.blinkOn, console.log.size(), console.status.c_str());
-            bool hudOnly = !gui.open && !console.open;
+                     (int)(console.open && console.blinkOn), console.log.size(), console.status.c_str());
+            bool hudOnly = !console.open;
             if(session.survival && hudOnly){
                 // Survival only draws contextual prompts. Camera movement and
                 // console caret blinking must not trigger a full UI upload.
                 snprintf(hudLine,sizeof(hudLine),"%s",hudStatus());
                 sig[0]=0;
             }
-            if(ui.dirty || gui.open || lastHudOnly != hudOnly ||
+            if(ui.dirty || settingsShown || lastHudOnly != hudOnly ||
                lastHudLine != hudLine || lastConsoleSig != sig || lastConsoleInput != console.input){
                 redrawUi(hudOnly);
                 lastHudLine = hudLine;
@@ -1084,6 +1101,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 lastConsoleInput = console.input;
             }
         }
+        settingsShown = gui.open;
+        renderer.deferTargetResize = gui.open && gui.dragIndex >= 0;
 
         if(!ctl.walkMode){
             phys::PlayerEnvironment ambient;
@@ -1099,11 +1118,16 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         bool ok = renderer.presentFrame(cam, tSim, dtSim, true);
         renderer.pendingShotPath.clear();
         if(ok){
+            // Measure successful presentations on the wall clock. The input
+            // delta is clamped to 250 ms, which used to hide slower frames.
+            const auto presented = Clock::now();
+            const double elapsed = std::chrono::duration<double>(presented - lastPresent).count();
+            lastPresent = presented;
             ++framesPresented;
-            frameTimeSumMs += dtReal * 1000.0;
-            double inst = (dtReal > 1e-5) ? (1.0 / dtReal) : 60.0;
-            if(inst > 240.0) inst = 240.0;
-            fpsEma = fpsEma * 0.90 + inst * 0.10;
+            frameTimeSumMs += elapsed * 1000.0;
+            statT += elapsed;
+            titleT += elapsed;
+            ++statFrames;
             if(!pendingShot.empty()){
                 if(renderer.saveScreenshot(pendingShot)){
                     ++screenshotCount;
@@ -1123,18 +1147,18 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 if(presentErrors > 10){ fatal = true; break; }
             }
         }
-        statT += dtReal;
-        titleT += dtReal;
         if(statT >= 0.2){
+            fpsDisplay = statFrames / statT;
+            msDisplay = 1000.0 * statT / statFrames;
             statT = 0.0;
-            fpsDisplay = fpsEma;
-            msDisplay = (fpsDisplay > 1.0) ? (1000.0 / fpsDisplay) : 0.0;
+            statFrames = 0;
         }
         if(titleT >= 0.25){
             titleT = 0.0;
             char title[160];
-            snprintf(title, sizeof(title), "Tideline Engine | %.0f fps | %dx%d | %s",
-                     fpsDisplay, renderer.W, renderer.H, world.presets[(size_t)presetIdx - 1].name.c_str());
+            snprintf(title, sizeof(title), "Tideline Engine | %.1f fps | %dx%d output | %dx%d scene | %s",
+                     fpsDisplay, renderer.W, renderer.H, renderer.VW, renderer.VH,
+                     world.presets[(size_t)presetIdx - 1].name.c_str());
             windowSetTitle(win, title);
         }
 
@@ -1237,6 +1261,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(f == 168){
                 std::string p = st.dir + "/selftest_shot_3.png";
                 st.check(gui.open && fileOk(p, 50000), "screenshot_settings_png", p);
+                st.check(gui.open && !redrawSettings, "settings_idle_cache", "stationary settings reused the uploaded panel");
             }
             if(f == 173){
                 st.check(!gui.open, "settings_gui_close", "F1 closed settings panel");

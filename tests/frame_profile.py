@@ -37,7 +37,9 @@ def measurements(log, frames):
     def med(group):
         return {k: statistics.median(x[k] for x in group) for k in group[0]}
 
+    views = rows("viewport")[-frames:]
     return dict(bench=bench[0], gpu=med(gpu), passes=med(detail), cpu=med(cpu),
+                viewports=sorted({(int(v["width"]), int(v["height"])) for v in views}),
                 device=next(line[16:] for line in log.splitlines() if line.startswith("[tideline] GPU: ")),
                 sizes=re.findall(r"\[vk\] Texture estimate (.*)", log))
 

@@ -21,7 +21,7 @@
 
 using namespace tl;
 
-static void defineParams(){
+static void defineParams(bool interactive){
     auto& P = Params::I();
     P.define("sun.elevation", 4.0, "deg", "Sun elevation above the horizon (0 = horizon)", -10.0, 90.0);
     P.define("sun.azimuth", -9.0, "deg", "Sun azimuth (0 = toward -Z ocean, positive toward +X)", -180.0, 180.0);
@@ -66,7 +66,7 @@ static void defineParams(){
     P.define("render.quality", 1.0, "1", "Render quality tier: 0 low, 1 medium, 2 high (cloud steps/flare taps)", 0.0, 2.0);
     P.define("render.sharpness", 0.35, "1", "Local contrast recovery when upscaling the scene (0 = off)", 0.0, 1.0);
     P.define("render.textureMiB", 0.0, "MiB", "Soft texture budget, 0 uses the GPU heap budget", 0.0, 8192.0);
-    P.define("render.targetFps", 0.0, "fps", "Interactive GPU frame target, 0 disables adaptive resolution", 0.0, 144.0);
+    P.define("render.targetFps", interactive ? 60.0 : 0.0, "fps", "Viewer and benchmark GPU frame target, 0 locks the requested scale", 0.0, 144.0);
     P.define("lod.enabled", 1.0, "1", "Adaptive detail for the active scene and its simulations", 0.0, 1.0);
     P.define("lod.errorPixels", 1.0, "px", "Target projected feature error in internal scene pixels", 0.1, 4.0);
     P.define("lod.near", 8.0, "m", "Always use full detail within this distance of the viewer", 2, 100);
@@ -79,7 +79,7 @@ static void defineParams(){
     P.define("render.terrainVariants", 1, "1", "Specialize the ordinary and reflected terrain passes", 0, 1);
     P.define("refl.scale", 0.5, "1", "Reflection width and height relative to scene", 0.25, 0.5);
     P.define("post.bloomScale", 0.5, "1", "Bloom width and height relative to scene", 0.25, 0.5);
-    P.define("render.scale", 1.0, "1", "3D scene render resolution scale (0.25..1.0), UI stays at output resolution", 0.25, 1.0);
+    P.define("render.scale", 1.0, "1", "3D scene scale, or upper limit with adaptive resolution. UI stays at output size", 0.25, 1.0);
     P.define("render.hands",1,"1","Show articulated hands while carrying an object",0,1);
     P.define("render.upscale",3,"1","At 80% scale or below, 0 full-size post, 1 linear, 2 cubic, 3 auto by quality",0,3);
     P.define("perf.log", 1.0, "1", "Log per-pass GPU timestamp diagnostics (1 = on)", 0.0, 1.0);
@@ -260,7 +260,7 @@ static void printHelp(){
     printf("  --preset <1..4>        camera/light preset\n");
     printf("  --seed N               generate a repeatable shoreline (uint32, default 1337)\n");
     printf("  --resolution PRESET    540p, 720p, 1080p, 1440p, 2160p or 4320p (16:9)\n");
-    printf("  --width W --height H   window / output resolution (default 3840x2160)\n");
+    printf("  --width W --height H   output size (viewer up to 1600x900, headless 3840x2160 by default)\n");
     printf("  --warmup N             warmup steps at 1/30 s for particles AND swash sim (default 100)\n");
     printf("  --sim-init <mode>      swash initial state: beach|dry|bowl|channel (default beach)\n");
     printf("  --live                 run the coupled 3D atmosphere in headless captures and benchmarks\n");
@@ -289,6 +289,7 @@ int main(int argc, char** argv){
     std::string shot;
     bool liveRequested=false;
     int presetIdx = 1, width = 3840, height = 2160, warmup = 100;
+    bool explicitW=false, explicitH=false;
     std::string execCmds, dumpRefl, dumpSimPrefix, simInit = "beach";
     uint32_t sceneSeed = 1337;
     Checkpoint session;
@@ -389,10 +390,10 @@ int main(int argc, char** argv){
                 fprintf(stderr, "Invalid --resolution '%s'. Expected 540p, 720p, 1080p, 1440p, 2160p or 4320p.\n", value);
                 return 1;
             }
-            width = it->width; height = it->height;
+            width = it->width; height = it->height; explicitW=explicitH=true;
         }
-        else if(a=="--width" && i+1<argc) width = atoi(argv[++i]);
-        else if(a=="--height" && i+1<argc) height = atoi(argv[++i]);
+        else if(a=="--width" && i+1<argc){ width=atoi(argv[++i]); explicitW=true; }
+        else if(a=="--height" && i+1<argc){ height=atoi(argv[++i]); explicitH=true; }
         else if(a=="--live") liveRequested=true;
         else if(a=="--warmup" && i+1<argc) warmup = atoi(argv[++i]);
         else if(a=="--exec" && i+1<argc) execCmds = argv[++i];
@@ -431,7 +432,15 @@ int main(int argc, char** argv){
         fprintf(stderr,"--bench-hz and --settle require --bench.\n");
         return 1;
     }
-    defineParams();
+    bool interactive=false;
+#ifndef TL_HEADLESS
+    interactive=shot.empty() && !benchFrames && exportPath.empty() && missionPath.empty() && !listParams;
+#endif
+    if(interactive){
+        if(!explicitW) width=1600;
+        if(!explicitH) height=900;
+    }
+    defineParams(interactive);
     if(!loadPath.empty()){
         if(!session.load(loadPath)){ fprintf(stderr,"Invalid checkpoint %s\n",loadPath.c_str()); return 1; }
         sceneSeed=session.seed;
@@ -547,7 +556,7 @@ int main(int argc, char** argv){
     Gpu gpu;
     if(!gpu.init(false, nullptr, gpuFilter.c_str(), validate)) return 2;
     Renderer renderer;
-    if(!renderer.init(gpu, world, width, height, shot, true)){
+    if(!renderer.init(gpu, world, width, height, shot, true, benchFrames>0)){
         gpu.shutdown();
         return 3;
     }
