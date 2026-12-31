@@ -310,9 +310,12 @@ std::optional<Seedling> requestSeedling(FoliageSystem& f,const FoliageWeather& e
 size_t insertPlant(FoliageSystem& f,Plant&& p){
     auto it=std::find_if(f.plants.begin(),f.plants.end(),[](const Plant& q){return q.construction || q.looseOrgan;});
     const size_t slot=it-f.plants.begin();
-    for(auto& item:f.detached) if(item.plant>=slot) ++item.plant;
-    for(auto& branch:f.branches) if(branch.plant>=slot) ++branch.plant;
-    for(auto& crab:f.crabs) if(crab.rig>=slot) ++crab.rig;
+    // A transported item can lack a source in this region. Advancing
+    // UINT32_MAX would spuriously attach it to the first plant.
+    auto shift=[&](uint32_t& index){ if(index!=UINT32_MAX && index>=slot) ++index; };
+    for(auto& item:f.detached) shift(item.plant);
+    for(auto& branch:f.branches) shift(branch.plant);
+    for(auto& crab:f.crabs) shift(crab.rig);
     if(slot<f.work.size()) f.work.insert(f.work.begin()+slot,FoliageSystem::PlantWork{});
     f.plants.insert(it,std::move(p));
     ++f.structureVersion;

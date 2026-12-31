@@ -289,12 +289,17 @@ void insertion(){
         f.branches.emplace_back().plant=i;
         f.crabs.emplace_back().rig=i;
     }
+    f.detached.emplace_back().plant=UINT32_MAX;
+    f.branches.emplace_back().plant=UINT32_MAX;
+    f.crabs.emplace_back().rig=UINT32_MAX;
     auto before=f.structureVersion;
     Plant p;
     p.seed=92;
     auto slot=insertPlant(f,std::move(p));
     assert(slot==2 && f.plants[slot].seed==92 && f.work[slot].seed==0);
     assert(f.plants.size()==5 && f.work.size()==5 && f.structureVersion==before+1);
+    assert(f.detached.back().plant==UINT32_MAX && f.branches.back().plant==UINT32_MAX);
+    assert(f.crabs.back().rig==UINT32_MAX);
     for(unsigned i=0;i<4;++i){
         unsigned j=i+(i>=slot);
         assert(f.detached[i].plant==j && f.branches[i].plant==j && f.crabs[i].rig==j);
