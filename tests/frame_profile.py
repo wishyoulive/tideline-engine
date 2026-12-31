@@ -56,12 +56,18 @@ def main():
     parser.add_argument("--hz", type=int, default=60)
     parser.add_argument("--preset", type=int, default=1)
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument("--surface", nargs=2, type=float, metavar=("LAT", "LON"))
+    parser.add_argument("--camera", nargs=5, type=float, metavar=("X", "Y", "Z", "YAW", "PITCH"))
     parser.add_argument("--exec", default="", dest="settings")
     parser.add_argument("--gpu", default="")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--validate", action="store_true")
     args = parser.parse_args()
     options = []
+    if args.surface:
+        options += ["--surface", *map(str, args.surface)]
+    if args.camera:
+        options += ["--camera", *map(str, args.camera)]
     if args.live:
         options.append("--live")
     if args.validate:

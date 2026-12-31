@@ -3210,6 +3210,7 @@ void Renderer::startCpuFallback(const char* reason){
 void Renderer::initSwash(const std::string& mode, float seaLevel){
     waveStep = {};
     openOcean = false;
+    dryWaterGrids = false;
     shoreMirrored=false;
     probes.clear(); pendingProbes.clear();
     swTileWater.clear(); swTileShoreValid = false; swTilePending = -1;
@@ -3330,12 +3331,27 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
     simInitVolume = r.volumeM3;
     simMinBed = r.minBed;
     openOcean=world->surfaceMode() && m==SwashInitMode::Beach && r.maxBed<-40;
+    // Both sides of the upload are zero above the initialization fringe.
+    // A separate river mesh can still carry freshwater through this chart.
+    dryWaterGrids=world->surfaceMode() && m==SwashInitMode::Beach && r.volumeM3==0 &&
+                  r.minBed>seaLevel+0.25f;
     simFrame = 0;
     swashInited = true;
     swashSubstepWarned = 0;
     writeSceneSwashDescriptors();
     fprintf(stderr,"[coast] backend=GPU compute grid=%dx%d cell=%.3f seaLevel=%.3f volume_m3=%.5f min_bed=%.3f max_bed=%.3f max_depth=%.3f wet_cells=%d\n",
             SWASH_NX, SWASH_NZ, SWASH_CELL, seaLevel, r.volumeM3, r.minBed, r.maxBed, r.maxDepth, r.wetCells);
+}
+
+bool Renderer::canSkipOcean(const SwashParams& sp) const {
+    if(!dryWaterGrids || sp.canonical<=0.5f) return false;
+    // A cut in the height map lowers minimumTerrain immediately. Include
+    // every possible bed depression, even at a newly exposed open face.
+    const float source=sp.seaLevel+std::max(0.f,sp.inflowMean);
+    const float margin=sp.maxDz+0.026f+std::max(sp.minDepth,sp.capillary);
+    const auto& p=Params::I();
+    return minimumTerrain>source+margin && p.get("lod.enabled",1)>0.5 &&
+           p.get("lod.dryCoast",1)>0.5;
 }
 
 int Renderer::swashSubstepsFor(float dt){
@@ -3354,6 +3370,12 @@ int Renderer::swashSubstepsFor(float dt){
     }
     if(coastBackend == 0) return 1;
     SwashParams sp = readSwashParams();
+    if(canSkipOcean(sp)){
+        // Retain one full-duration morphology step for rain, compaction,
+        // wind sorting, drying and catchment delivery on the shore image.
+        waveStep={};
+        return 1;
+    }
     int requested = std::max(1, (int)std::lround(sp.substeps));
     float hBound = std::max(1.0f, sp.seaLevel + std::fabs(sp.inflowMean) + std::fabs(sp.inflowAmp) + std::fabs(sp.inflowAmp2)
                                  - (float)simMinBed + 0.5f);
@@ -3501,6 +3523,10 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
     SwashParams sp = readSwashParams();
     if(world->riverMode() && swashInitMode==SwashInitMode::Beach)
         sp.river=riverInlet(world->site.river,Params::I().get("swash.runoff",1));
+    const bool shoreOnly=nsub==1 && canSkipOcean(sp);
+    // A pulse is applied *after* the final water solve. Once either side
+    // has accepted water, both must advance normally from the next frame.
+    dryWaterGrids=shoreOnly && !catchment.hasRunoff();
     { FoamUB fub; fillFoamUB(fub, sp); g.writeBuffer(uboFoam, &fub, sizeof(fub), 0); }
     float dtSub = dt / (float)nsub;
     bool canonical = sp.canonical > 0.5f;
@@ -3515,7 +3541,7 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
     }
     shoreMirrored=!canonical;
     const auto& params = Params::I();
-    waveStep.pending = canonical && waveSignals.mapped && params.get("lod.enabled",1)>0.5 &&
+    waveStep.pending = !shoreOnly && canonical && waveSignals.mapped && params.get("lod.enabled",1)>0.5 &&
                        params.get("lod.waveCfl",1)>0.5;
     if(!waveStep.pending) waveStep.measured=0;
     waveStep.gravity=sp.gravity;
@@ -3563,14 +3589,26 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
         auto toRO = [&](Img& im){ if(im.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) g.transition(cmd, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT); };
         toRO(swashTex[cur]); toRO(bedTex[cur]); toRO(foamTex[cur]); toRO(foamAuxTex[cur]); if(canonical) toRO(shoreTex[cur]);
         auto toGen = [&](Img& im){ g.transition(cmd, im, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT); };
-        toGen(swashTex[nxt]); toGen(bedTex[nxt]); toGen(foamTex[nxt]); toGen(foamAuxTex[nxt]); if(canonical) toGen(shoreTex[nxt]);
+        if(shoreOnly){
+            // Shore reads the zero state in place and may deposit runoff.
+            // It never touches foam. Leave both gas images shader-readable.
+            for(auto* im:{&swashTex[nxt],&bedTex[nxt]})
+                g.transition(cmd,*im,VK_IMAGE_LAYOUT_GENERAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+        }else{
+            toGen(swashTex[nxt]); toGen(bedTex[nxt]); toGen(foamTex[nxt]); toGen(foamAuxTex[nxt]);
+        }
+        if(canonical) toGen(shoreTex[nxt]);
         VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeSwash);
         uint32_t dyn = (uint32_t)s * swashUboStride;
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, swashPipeLayout, 0, 1, &dsetSwash[cur], 1, &dyn);
-        vkCmdDispatch(cmd, (SWASH_NX + 7) / 8, (SWASH_NZ + 7) / 8, 1);
+        if(!shoreOnly){
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeSwash);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, swashPipeLayout, 0, 1, &dsetSwash[cur], 1, &dyn);
+            vkCmdDispatch(cmd, (SWASH_NX + 7) / 8, (SWASH_NZ + 7) / 8, 1);
+        }
         if(canonical){
             VkMemoryBarrier mb2{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
             mb2.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb2.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -3580,7 +3618,9 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
             vkCmdDispatch(cmd, (SHORE_NX + 7) / 8, (SHORE_NZ + 7) / 8, 1);
         }
         auto toROall = [&](Img& im){ g.transition(cmd, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT); };
-        toROall(swashTex[nxt]); toROall(bedTex[nxt]); toROall(foamTex[nxt]); toROall(foamAuxTex[nxt]); if(canonical) toROall(shoreTex[nxt]);
+        toROall(swashTex[nxt]); toROall(bedTex[nxt]);
+        if(!shoreOnly){ toROall(foamTex[nxt]); toROall(foamAuxTex[nxt]); }
+        if(canonical) toROall(shoreTex[nxt]);
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
         cur = nxt;

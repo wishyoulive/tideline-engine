@@ -478,6 +478,8 @@ private:
     // Far offshore the spectral surface owns buoyancy and displacement.
     // Tide can vary by five metres, so leave a full shelf transition zone.
     bool openOcean = false;
+    bool dryWaterGrids = false; // both ping-pong copies are empty
+    bool canSkipOcean(const SwashParams& sp) const;
     float waterClock = 0, minimumTerrain = 0;
     bool shoreMirrored = false;
     SwashInitMode swashInitMode = SwashInitMode::Beach;

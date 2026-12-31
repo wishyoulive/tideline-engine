@@ -3,6 +3,7 @@
 #include "sim/cpu_coast_archive.h"
 #include "sim/coast_remap.h"
 #include "core/params.h"
+#include <algorithm>
 #include <cstring>
 
 namespace tl {
@@ -106,6 +107,8 @@ bool Renderer::restoreCoast(const State& s){
     std::vector<uint8_t> dust,raw;
     if(!unpackParticles(s.particles,dust)) return false;
     if((coastBackend==1 || s.backend==1 || !displayCells.mapped) && !ensureCoastStage()) return false;
+    bool emptyWater=coastBackend==1 && s.backend==1 && world->surfaceMode() &&
+                    s.mode==int(SwashInitMode::Beach) && s.initialVolume==0;
     auto restoreFields=[&](){
         std::array<float*,5> dst;
         for(int i=0;i<5;++i) dst[i]=static_cast<float*>(coastStage[i].mapped);
@@ -129,6 +132,10 @@ bool Renderer::restoreCoast(const State& s){
             std::array<const float*,5> src;
             for(int i=0;i<5;++i){
                 if(!unpackPlane(s.planes[i],i,raw)) return false;
+                // The fifth image stores independent wind, rain and footprint
+                // history. Only truly empty water/bed/gas planes can sleep.
+                if(i<4 && emptyWater)
+                    emptyWater=std::all_of(raw.begin(),raw.end(),[](uint8_t b){return b==0;});
                 std::memcpy(dst[i],raw.data(),State::planeBytes);
                 src[i]=dst[i];
             }
@@ -143,7 +150,25 @@ bool Renderer::restoreCoast(const State& s){
         if(coastBackend==1 || displayCells.mapped) releaseCoastStage();
         return false;
     }
-    g.immediateSubmit([&](VkCommandBuffer cmd){recordCoastUpload(cmd);});
+    g.immediateSubmit([&](VkCommandBuffer cmd){
+        recordCoastUpload(cmd);
+        if(emptyWater && !dryWaterGrids){
+            // Only the active fields are saved. The dormant solver also
+            // reads the spare images without a preceding swash dispatch.
+            VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+            VkClearColorValue clear{};
+            for(auto* im:{&swashTex[1],&bedTex[1],&foamTex[1],&foamAuxTex[1]}){
+                g.transition(cmd,*im,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+                vkCmdClearColorImage(cmd,im->image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&clear,1,&range);
+                g.transition(cmd,*im,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+            }
+        }
+    });
+    dryWaterGrids=emptyWater;
     if(coastBackend==1 || displayCells.mapped) releaseCoastStage();
     g.uploadToBuffer(particlesBuf,dust.data(),dust.size());
     swashCur=0;

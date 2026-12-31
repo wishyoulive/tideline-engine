@@ -75,6 +75,7 @@ static void defineParams(bool interactive){
     P.define("ocean.lod", 1.0, "1", "Offshore geometry error sensitivity", 0.5, 3.0);
     P.define("terrain.detail", 1.0, "1", "Terrain geometry error sensitivity", 0.5, 3.0);
     P.define("lod.waveCfl", 1.0, "1", "Plan coastal steps from measured wave speeds with a safety margin", 0.0, 1.0);
+    P.define("lod.dryCoast", 1, "1", "On dry inland charts advance soil and weather without the ocean flow solve", 0, 1);
     P.define("render.culling",1,"1","Cull geometry against each view volume, including the sun and reflection",0,1);
     P.define("render.waterPrepass", 1, "1", "Reject hidden material shading beneath opaque water", 0, 1);
     P.define("render.terrainVariants", 1, "1", "Specialize the ordinary and reflected terrain passes", 0, 1);

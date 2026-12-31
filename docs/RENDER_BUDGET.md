@@ -148,3 +148,35 @@ The frame rate includes CPU work. The post column is the GPU median.
 Run `python3 tests/upscale.py` for odd extents, both filters, automatic
 selection, grain, underwater rendering and native pixel equality. The
 test also checks Vulkan diagnostics when validation layers are available.
+
+## Dry inland charts
+
+With `lod.enabled 1` and `lod.dryCoast 1`, an empty GPU ocean grid on a planetary
+chart can skip the shallow-water solve. The terrain minimum, worst permitted
+erosion, footprints, capillary fringe, inlet level and tide must leave the
+whole chart above water. A single full-frame soil step still evolves wind
+sorting, drying, compaction, wet footprints, rain and runoff. A rising tide,
+an exposed open face or a runoff delivery reactivates the solver. Once
+water has entered either buffer, full stepping continues. Load checks
+the saved water, sediment and gas inventories before allowing suspension.
+An inland river uses its own mean-flow surface and does not depend on this
+optimization.
+
+At commit `067a560` plus this change, an RX 640 on Linux at 1280 × 720
+measured the following on the same 24.44 m river. The frame time includes
+CPU work. The coastal time is the median GPU measurement.
+
+| Dry coast | Coastal pass | Median frame | 95th percentile | Mean FPS |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 8.24 ms | 27.04 ms | 27.79 ms | 37.02 |
+| On | 0.61 ms | 19.43 ms | 20.26 ms | 51.41 |
+
+```sh
+python3 tests/frame_profile.py --frames 80 --surface 27.51422482502 -27.49544837798 \
+  --camera -15.437 23.557 20.084 -32.462 -9 --exec "set sun.elevation 26; set lod.dryCoast 1"
+```
+
+Use `set lod.dryCoast 0` for the paired control. Both trials ran at a fixed
+simulation rate of 60 Hz with 8 warmup and 32 settling frames. The test
+`dry_coast` in `tests/run_water_contact.py` covers rain films, footprint
+compaction, tide, incoming runoff and restoring dry fields over a wet grid.
