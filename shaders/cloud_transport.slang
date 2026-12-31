@@ -8,7 +8,7 @@ float phaseHG(float cosT, float g) {
 
 // Finite ice veil above the lower deck. A camera crossing it samples only
 // the remaining column. Downward rays see its light in front of the clouds.
-float4 highIceClouds(float3 dir, float3 sd, float3 sunRad, float cover) {
+float4 highIceClouds(float3 dir, float3 sd, float3 sunRad, float cover, float surfaceDistance) {
     float up = abs(dir.y);
     if (up < 0.04) return 0;
     float height = max(8200.0, u.p15.y + 1300.0) - u.camPosTime.y;
@@ -16,7 +16,8 @@ float4 highIceClouds(float3 dir, float3 sd, float3 sunRad, float cover) {
     float halfDepth = 130.0 / up;
     if (t <= -halfDepth) return 0;
     float enter = max(0.0, t - halfDepth);
-    float exit = t + halfDepth;
+    float exit = min(t + halfDepth, surfaceDistance);
+    if (exit <= enter) return 0;
     float2 p = (u.camPosTime.xz + dir.xz * (0.5 * (enter + exit)) - u.p15.zw * cloudTime()) / 21000.0;
     float2 wind = u.p15.zw;
     float2 stretch = wind * dot(wind, p) / max(dot(wind, wind), 0.25);
@@ -73,20 +74,21 @@ float cloudGridCoord(float t) {
 
 // Returns premultiplied radiance and apparent opacity after aerial
 // perspective. Solar visibility uses the unblurred optical depth.
-float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float cloudTrans) {
+float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float cloudTrans,
+                             float surfaceDistance) {
     cloudTrans = 1.0;
     float depth = u.p15.y - u.p15.x;
     if (depth <= 10.0 || u.p3.w < 0.002) return 0;
     float3 cam = u.camPosTime.xyz;
-    float t0 = 0.0, t1 = CLOUD_CUTOFF;
+    float t0 = 0.0, t1 = min(CLOUD_CUTOFF, surfaceDistance);
     if (abs(dir.y) < 1e-6) {
         if (cam.y <= u.p15.x || cam.y >= u.p15.y) return 0;
     } else {
         float2 hit = (u.p15.xy - cam.y) / dir.y;
         t0 = max(0.0, min(hit.x, hit.y));
         t1 = min(t1, max(hit.x, hit.y));
-        if (t1 <= t0 + 0.05) return 0;
     }
+    if (t1 <= t0 + 0.05) return 0;
 
     int maxSteps = max(8, int(u.p13.y + 0.5) * 2);
     int shadowSteps = max(1, int(u.p13.w + 0.5));

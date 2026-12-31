@@ -88,14 +88,14 @@ float4 skyRadiance(float3 dir, float3 sunRad) {
     }
     bool lowHorizon = u.weather.x > 0.0 && up > -0.025 && u.camPosTime.y < u.p15.x;
     if (cloudCover >= 0.002 && (up > 0.0 || lowHorizon)) {
-        float4 ice = highIceClouds(dir, sd, sunRad, cloudCover);
+        float4 ice = highIceClouds(dir, sd, sunRad, cloudCover, 1e8);
         col = col * (1.0 - ice.a) + ice.rgb;
         cloudT *= 1.0 - ice.a;
 
         float3 ambient = skyAmbientUp(skyTex, sampSky) * u.p16.w;
         col = shadedHaze(col, ambient, up);
         float deckT;
-        float4 cl = marchVolumetricClouds(dir, sd, ambient, deckT);
+        float4 cl = marchVolumetricClouds(dir, sd, ambient, deckT, CLOUD_CUTOFF);
         col = col * (1.0 - cl.a) + cl.rgb;
         cloudT *= deckT;
     }

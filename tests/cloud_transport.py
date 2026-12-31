@@ -10,16 +10,16 @@ from run_swash_tests import EXE, read_png
 WIDTH, HEIGHT = 384, 216
 
 
-def capture(exe, folder, name, camera, options):
+def capture(exe, folder, name, camera, options, site=()):
     shot = folder / (name + ".png")
     settings = ("set swash.enabled 0; set post.grain 0; set post.flare 0; set post.godrays 0; "
                 "set post.bloom 0; set post.vignette 0; set sun.elevation 35; set sun.azimuth 45; "
                 "set sky.clouds 0.45; " + options)
     proc = subprocess.run([str(exe), "--seed", "1337", "--preset", "1", "--warmup", "0",
                            "--width", str(WIDTH), "--height", str(HEIGHT), "--shot", str(shot),
-                           "--camera", *map(str, camera), "--exec", settings],
+                           *site, "--camera", *map(str, camera), "--exec", settings, "--validate"],
                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-    if proc.returncode:
+    if proc.returncode or "VUID-" in proc.stdout or "Validation Error" in proc.stdout:
         raise RuntimeError(proc.stdout)
     image = read_png(str(shot))
     assert (image["w"], image["h"]) == (WIDTH, HEIGHT)
@@ -85,6 +85,20 @@ def check(exe, folder):
     contrast = (sum(patch[2::3]) - sum(patch[::3])) / (255 * len(patch) / 3)
     print(f"Blue minus red over the sea from above the haze layer {contrast:.5f}")
     assert contrast > 0.10
+
+    # Within a cloud slab the bank is only a few metres from the eye.
+    # Integrating to the distant cloud exit painted white billows on it.
+    site = ("--surface", "-11.72275642933", "-37.96850692575")
+    bank = (-0.235, 1881.37, 9.016, -54.772, -9)
+    common = "set sun.elevation 26; set sun.azimuth -10; set sky.clouds "
+    clear = capture(exe, folder, "valley", bank, common + "0", site)
+    mist = capture(exe, folder, "mist", bank, common + "0.16", site)
+    def ground(image):
+        return bytes(c for y in range(97, 137) for c in image[(y*WIDTH+48)*3:(y*WIDTH+216)*3])
+    near = mae(ground(clear), ground(mist))
+    sky = mae(clear[:WIDTH*64*3], mist[:WIDTH*64*3])
+    print(f"Cloud contrast over the bank {near:.5f}, in the sky {sky:.5f}")
+    assert near < 0.065 and sky > 0.004
 
 
 if __name__ == "__main__":

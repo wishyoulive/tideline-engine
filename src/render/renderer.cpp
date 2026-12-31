@@ -35,6 +35,7 @@ static inline void setRows(UboData& d, int base, const float rows[4][4]){
 static inline void setVec4(UboData& d, int idx, float x, float y, float z){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=0; }
 
 static const int SKY_W = 1024, SKY_H = 512;
+static constexpr float cameraNear=0.15f, cameraFar=30000.f;
 // No floating ambient dust: type 0 = fine wind-lifted sand grains, type 1 = saltating sand,
 // type 2 = breaking-wave spray droplets (emitted from the swash state), type 3 = footstep splash.
 
@@ -86,11 +87,14 @@ VkRenderPass makeColorDepthRP(Gpu& g, VkFormat colorFmt, VkFormat depthFmt, VkIm
     sub.colorAttachmentCount=1; sub.pColorAttachments=&colorRef; sub.pDepthStencilAttachment=&depthRef;
     VkSubpassDependency deps[2]{};
     deps[0].srcSubpass=VK_SUBPASS_EXTERNAL; deps[0].dstSubpass=0;
-    deps[0].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    deps[0].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|
+                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[0].srcAccessMask=VK_ACCESS_SHADER_READ_BIT;
     deps[0].dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
     deps[0].dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     deps[1].srcSubpass=0; deps[1].dstSubpass=VK_SUBPASS_EXTERNAL;
-    deps[1].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[1].srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|
+                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     deps[1].dstStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_VERTEX_SHADER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT;
     deps[1].srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     deps[1].dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT;
@@ -303,6 +307,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(7, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     swashLayout = g.createSetLayout(DescLayoutBuilder()
@@ -530,7 +535,8 @@ void Renderer::createSizeDependentImages(){
     if(stagedPost) postScene = g.createImage(VW, VH, VK_FORMAT_R16G16B16A16_SFLOAT,
                                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
     hdr = g.createImage(VW, VH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-    depthImg = g.createImage(VW, VH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    depthImg = g.createImage(VW, VH, VK_FORMAT_D32_SFLOAT,
+                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     reflImg = g.createImage(RW, RH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     reflDepth = g.createImage(RW, RH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     bloomA = g.createImage(BW, BH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -746,7 +752,8 @@ void Renderer::createRenderPasses(){
     auto& g = *gpu;
     shadowRP = makeDepthOnlyRP(g, VK_FORMAT_D32_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     reflRP = makeColorDepthRP(g, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    mainRP = makeColorDepthRP(g, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    mainRP = makeColorDepthRP(g, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                              true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     postSceneRP = makeLdrRP(g, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     ldrRP = makeLdrRP(g, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     fbShadow = makeFB(g, shadowRP, {shadowImg.view}, SH, SH);
@@ -1451,6 +1458,7 @@ void Renderer::writeDescriptors(){
         writeImg(g, set, 6, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, set, 7, sampNoise);
         writeImg(g, set, 8, skyLut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g, set, 9, depthImg.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     };
     writePost(dsetPost, hdr.view);
     writePost(dsetResolve, stagedPost ? postScene.view : hdr.view);
@@ -1681,7 +1689,7 @@ void Renderer::buildClipMatrices(const CameraState& cam){
     V3 fwd, right, up; World::cameraBasis(cam.yawDeg, cam.pitchDeg, fwd, right, up);
     float fov = radians(cam.fovDeg);
     float aspect = (float)W/(float)H;
-    M4 proj = perspective(fov, aspect, 0.15f, 30000.0f);
+    M4 proj = perspective(fov, aspect, cameraNear, cameraFar);
     M4 view = lookAt(cam.pos, cam.pos + fwd, up);
     M4 clip = proj * view;
     matRows(clip, clipMain);
@@ -2024,7 +2032,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
         lastCamUnder = camUnderFlag > 0.5f;
         lastCamDepth = std::max(0.0f, camSurf - cam.pos.y);
     }
-    set4(d, U_P6, 0.15f, channel, (float)P.get("debug.view", 0.0), camUnderFlag);
+    set4(d, U_P6, cameraNear, channel, (float)P.get("debug.view", 0.0), camUnderFlag);
     set4(d, U_P7, P.getf("shadow.bias", 0.000004f), 1.0f/SH,
          fbSunPages ? 56.f/SunClipmaps::resolution(int(P.get("shadow.size",2048))) : 0.f,
          (float)P.get("swash.foam.population", 1.0));
@@ -2214,7 +2222,7 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     }
     int filter = int(std::lround(Params::I().get("render.upscale",3)));
     if(filter==3) filter = d.f[U_P13][0] < 0.5f ? 1 : 2;
-    set4(d, U_P9, float(VW), float(VH), float(filter), 0);
+    set4(d, U_P9, float(VW), float(VH), float(filter), cameraFar);
     g.writeBuffer(uboPost, &d, sizeof(d));
     set4(d, U_P9, (float)BW, (float)BH, 0, 0);
     g.writeBuffer(uboBloomPre, &d, sizeof(d));
@@ -2926,7 +2934,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         }
         vkCmdEndRenderPass(cmd);
         hdr.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        depthImg.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthImg.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
     }
     tsWrite(cmd, 4);
 }

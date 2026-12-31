@@ -10,6 +10,7 @@
 [[vk::binding(6, 0)]] Texture3D<float4> cloudShapeTex;
 [[vk::binding(7, 0)]] SamplerState sampNoise;
 [[vk::binding(8, 0)]] Texture2D<float4> skyTex;
+[[vk::binding(9, 0)]] Texture2D<float> sceneDepth;
 
 struct PostVSOut {
     float4 pos : SV_Position;
@@ -87,18 +88,27 @@ float4 develop(float2 uv) {
     float3 bloom = bloomTex.SampleLevel(sampClamp, uv, 0.0).rgb;
     float3 col = hdr + bloom * u.p4.y * 0.46;
 
-    // A downward ray can cross cloud before hitting terrain or water.
-    // Composite it once here. Upward rays were already integrated in sky.
-    if (u.p3.w >= 0.002 && u.camPosTime.y > u.p15.x) {
+    // At altitude an entire cloud bank can be behind a nearby rock or
+    // stream. End the ray at the visible surface. Only the upward sky
+    // background was integrated already. Use scene pixels before upscale.
+    if (u.p3.w >= 0.002 && u.camPosTime.y > u.p15.x && u.p6.w < 0.5 && u.p6.z < 0.5) {
         float3 dir = skyRayFromUV(uv);
-        if (dir.y <= 0.0) {
+        int2 ip = min(int2(uv*u.p9.xy),int2(u.p9.xy)-1);
+        float depth = sceneDepth.Load(int3(ip,0));
+        if (dir.y <= 0.0 || depth < 1.0) {
+            // Vulkan perspective, depth in [0,1]. Invert to forward
+            // distance, then convert to distance along the unit ray.
+            float nearZ = u.p6.x;
+            float forward = nearZ / ((1.0-depth) + depth*nearZ/u.p9.w);
+            float limit = depth < 1.0 ? forward / max(dot(dir,u.camFwd.xyz),1e-5) : 1e8;
             float3 sd = normalize(u.sunDir.xyz);
             float3 ambient = skyAmbientUp(skyTex, sampClamp) * u.p16.w;
             float cloudT;
-            float4 cl = marchVolumetricClouds(dir, sd, ambient, cloudT);
-            col = col * (1.0 - cl.a) + cl.rgb;
-            float4 ice = highIceClouds(dir, sd, sunLightRadiance(), saturate(u.p3.w));
-            col = col * (1.0 - ice.a) + ice.rgb;
+            float4 cl = marchVolumetricClouds(dir, sd, ambient, cloudT, limit);
+            float4 ice = highIceClouds(dir, sd, sunLightRadiance(), saturate(u.p3.w), limit);
+            float4 front = dir.y <= 0.0 ? ice : cl;
+            float4 back = dir.y <= 0.0 ? cl : ice;
+            col = (col * (1.0 - back.a) + back.rgb) * (1.0 - front.a) + front.rgb;
         }
     }
 
