@@ -179,7 +179,22 @@ version.
   live shadow-map resize, rain audio driven by weather, cloud shadows, extreme-state test suite,
   selftests modernised.
 
-### Latest planetary / physics rebuild pass (through `a27ea8e`)
+### Current rendering and simulation
+
+- The viewer fits the desktop up to 1600 × 900 and aims for 60 fps with adaptive scene
+  resolution. Output size and the simulation grids stay fixed. See
+  [frame budgets and profiling](docs/RENDER_BUDGET.md) for full-resolution settings.
+- [Ray-traced terrain lighting](docs/RAY_LIGHTING.md) adds short sun and sky visibility
+  rays over terrain and rocks. Switch it on in F1 Graphics or use `set render.rayTracing 1`.
+  Unsupported devices keep the raster path.
+- [Rivers](docs/SURFACE_RIVERS.md) share stage, current, immersion and shorelines with
+  the player. [Regional saves](docs/REGION_CACHE.md) page inactive areas to disk.
+  [Wet sediment](docs/OXYGEN.md) exchanges oxygen with air and couples respiration
+  to heat, acidity and mineral reactions.
+- [Acoustic propagation](docs/AUDIO.md) tests moving foliage, detached parts and
+  clasts at the time of each sound update.
+
+### Planetary and physics rebuild through `a27ea8e`
 
 - Foam material/age advection, wind whitecaps driven by breakers, moving volumetric clouds shared
   across sky/sea/shadow/aerial passes, spectral ocean scattering and capillary ripple variance.
@@ -221,13 +236,9 @@ version.
 - [ ] **Fix rock surface detail regression** seen in the latest golden-shore capture (large boulder
   appeared smoother/flatter than the previous pass): audit rock mesh/normals/strata/cavity/AO and
   grain/salt shading, restore close-up detail and add a repeatable boulder capture/test.
-- [ ] Wire the negotiated optional Vulkan ray-query path (`TriangleScene` + budgeted acceleration
-  structures) into active lighting and add an RT toggle; the default frame is still rasterized.
-- [ ] **Fix performance:** default settings currently run at roughly **4–30 fps on an RTX 2050**
-  (default 4K output, `render.scale 1.0`, `render.targetFps 0`). Profile coast sim, shadow
-  pages/clipmaps, clouds, reflections and main/foliage passes, remove bottlenecks and make defaults
-  playable near the 4K60 target while keeping full quality selectable; record measurements in
-  `docs/RENDER_BUDGET.md`.
+- [ ] Measure the new defaults on the RTX 2050 that originally ran at 4–30 fps with
+  fixed 4K rendering. Test ray-query speed on a supported discrete GPU and record
+  native and adaptive results separately in [the frame budget](docs/RENDER_BUDGET.md).
 - [ ] Verify sustained 4K60 and full suites on native Windows with real audio playback and on
   more GPUs; measure 4320p/shadow-atlas memory limits and thermals, then refresh
   `releases/tideline.exe` + `releases/README.txt` (release binary is still the older build).

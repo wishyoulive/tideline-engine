@@ -8,7 +8,11 @@ texture estimate, memory budget and chosen dimensions at startup and on changes.
 | `render.textureMiB` | 0 | Auto, or select 256 to 8192 MiB in F1. A manual budget can lower the automatic ceiling. |
 | `render.scale` | 1 | Upper bound on scene resolution along each axis. The output and UI stay full size. |
 | `render.upscale` | 3 | At scale 0.8 and below, select 0 for full-size post, 1 linear, 2 cubic or 3 automatic. |
-| `render.targetFps` | 0 | Opt in to adaptive resolution in the interactive viewer. Set 0 for fixed resolution. |
+| `render.targetFps` | 60 viewer, 0 headless | GPU time target. Set 0 for fixed resolution. |
+| `render.cloudScale` | 0 | Auto selects 0.5 with adaptive scaling or 1 otherwise. A fixed value of 0.25–1 scales only cloud radiance and transmission. |
+| `render.rayTracing` | 0 | [Local ray-query contact shadows and sky visibility](RAY_LIGHTING.md). |
+| `render.rayMiB` | 64 | Working budget for local ray geometry, acceleration data and build buffers. |
+| `sim.workers` | 0 | Automatic plant worker count, 1 for serial updates or 2–8 for an explicit pool. |
 | `refl.scale` | 0.5 | Fraction of scene width and height for planar reflections, down to 0.25. |
 | `post.bloomScale` | 0.5 | Same range for both bloom buffers. |
 | `shadow.size` | 2048 | Requested inner shadow density over 56 m, from 512 to 32768 texels. |
@@ -39,14 +43,34 @@ hardware and content.
   driver padding. The limit is soft. If minimum targets exceed it, the renderer
   logs a warning. Reduce output dimensions on a memory-constrained device.
 - The renderer reduces oversized shadows, then bloom and reflection dimensions,
-  then remaining shadows and finally the scene down to 25% per axis.
+  then remaining shadows and finally the scene down to its configured floor.
   Disabling reflections or setting bloom strength to zero leaves only placeholder
   targets. Changing scene scale reuses the full-resolution UI and LDR images.
-- The interactive controller reads GPU timestamps every frame and evaluates a
-  smoothed time every 45 samples. It lowers resolution under sustained GPU load
-  and raises it slowly when spare time returns. It cannot fix CPU bottlenecks or
-  guarantee a minimum frame rate. Headless renders and benchmarks ignore this
-  controller.
+- The interactive viewer fits the desktop up to 1600 × 900 unless given a size.
+  At 60 Hz the starting scene fits a 1280 × 720 pixel budget. Every seven frames
+  the controller checks median GPU time, separating fixed simulation and output
+  costs from scene costs. It reduces scale when over budget and raises it after
+  six consecutive windows with headroom. The adaptive floor aims to retain
+  768 × 432 pixels, subject to the requested scale cap and a minimum of 1/8
+  per axis. Fixed scale uses a 1/4 floor for memory pressure.
+- Screenshots keep fixed scene scale. Headless benchmarks opt into feedback with
+  `--exec "set render.targetFps 60"`. Full-size output can contain a lower
+  resolution 3D scene. Check the actual viewports in the report. A GPU budget
+  cannot guarantee wall-clock frame rate on a CPU-bound scene.
+
+## Reproducible pass timings
+
+```sh
+python3 tests/frame_profile.py --width 1600 --height 900 --live --exec "set render.targetFps 60" --out build/viewer.json
+python3 tests/frame_profile.py --width 3840 --height 2160 --live --exec "set render.targetFps 60" --out build/adaptive.json
+python3 tests/frame_profile.py --width 3840 --height 2160 --live --exec "set render.targetFps 0" --out build/fixed.json
+```
+
+The report includes CPU preparation, vegetation, command recording and fence
+waits, plus GPU timestamps for the coast, atlas updates, mirror, ground,
+foliage, water, sky, particles, bloom and output. `--hz 60` fixes the simulated
+time per frame. Frame rate is measured separately. Use `--settle` to exclude
+initial scale changes and `--frames` to select the measured interval.
 
 ## Tiled shadows
 

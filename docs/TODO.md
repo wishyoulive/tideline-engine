@@ -5,16 +5,15 @@
   large boulder looking smoother/flatter than the previous pass. Audit rock mesh/triangulation,
   vertex normals, strata/cavity/AO and grain/salt shaders and restore close-up rock detail; add a
   repeatable boulder close-up capture/test so this cannot silently regress again.
-- [ ] **Ray tracing is infrastructure only.** Optional Vulkan ray-query negotiation and budgeted
-  `TriangleScene` acceleration structures exist and are tested, but active lighting still uses the
-  raster path. Wire `TriangleScene` into lighting/shadows, add an RT on/off setting + console/F1
-  toggle, and document the fallback.
-- [ ] **Performance: 4–30 fps on RTX 2050 at default settings.** Default output is 4K
-  (`3840x2160`, `render.scale 1.0`, `render.targetFps 0`) with full clouds/shadows/reflections and
-  currently runs at roughly 4–30 fps on an RTX 2050. Profile GPU/CPU frame time (coast sim, shadow
-  pages/clipmaps, clouds, reflections, main/foliage passes), remove the bottleneck and make defaults
-  hit playable frame time / the 4K60 target while keeping quality available (e.g. sensible default
-  adaptive scene scale or preset) — record measurements in `RENDER_BUDGET.md`.
+- [x] **Ray tracing in active lighting.** [Local sun and sky rays](RAY_LIGHTING.md) use
+  `TriangleScene` geometry. The F1 toggle and `render.rayTracing` command use the same
+  setting. The software ray driver and raster fallback passed image and runtime tests.
+- [x] **Profile individual passes and change the viewer defaults.** See
+  [timings, settings and test commands](RENDER_BUDGET.md). The viewer starts at up
+  to 1600 × 900 and targets 60 fps. The screenshot path retains fixed resolution.
+- [ ] **Measure the RTX 2050 again.** The original fixed 4K viewer ran at 4–30 fps.
+  Verify native 4K and adaptive outputs separately on that GPU. Record ray-query cost
+  on a supporting discrete device.
 - [ ] **Native Windows / release verification.** Run the full feature + physics suites on native
   Windows with real audio playback, verify 4K60 (and 4320p / 16K–32K shadow atlas memory + thermals),
   test more GPUs, then refresh `releases/tideline.exe` + `releases/README.txt` (currently still the
@@ -143,8 +142,8 @@ The older milestone notes below are historical. The universe section is a resear
 
 ## Remaining engineering work
 - **Audio.** Contact-work synthesis, plume/aeration tracing and solver boundary blending are in.
-  Still open: native Windows playback-device verification, broader material/contact catalogues,
-  and exact occlusion for moving canopy/debris.
+  [Moving canopy and debris](AUDIO.md) now use posed triangles. Native Windows playback,
+  more contact materials and diffraction around multiple edges remain open.
 - **Clouds and weather.** Moving volumetric clouds, droplet spectra, radiative extinction,
   restartable moist atmosphere and cloud shadows are in. Still open: exact multiple scattering,
   aerosol/precipitation chemistry beyond the Kessler/droplet slice, and long-run weather validation
@@ -156,9 +155,8 @@ The older milestone notes below are historical. The universe section is a resear
   connected-basin runoff/erosion are in. Still open: arbitrary-length nested-resolution routes and
   continuous evolving water/vegetation/atmosphere state across many chart transitions.
 - **Rendering.** 32K paged shadows, clipmaps, grain detail, moving clouds and scene-resolution
-  colour/lighting are in. Still open: wire optional ray-query TriangleScene into active lighting
-  with an RT toggle, deeper GPU profiling on native Windows, larger forest workloads and sustained
-  4K60.
+  colour/lighting and optional ray-query contact shadows are in. Deeper GPU profiling on native
+  Windows, larger forest workloads and sustained 4K60 remain open.
 - **DONE — extreme-state verification retained:** `tests/extreme_state.py` (4/4), swash T0/T2,
   selftest and the expanded feature/physics suites listed in `PHYSICS_REBUILD.md` (friend's release
   notes report 18 feature + 27 standalone physics suites passing on Linux/Radeon RX 640; native
