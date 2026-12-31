@@ -135,7 +135,10 @@ bool Hydrology::restoreCarbonate(const CarbonateField::State& saved) {
     next.state=saved;
     next.changes.resize(count);
     carbonate=std::move(next);
-    reactiveStep=[](Hydrology& h,const Forcing& f){ h.tick<true>(f); };
+    reactiveStep=[](Hydrology& h,const Forcing& f){
+        h.carbonate.reuse=f.reuse;
+        h.tick<true>(f);
+    };
     dirty=true;
     return true;
 }
@@ -156,6 +159,7 @@ double CarbonateField::infiltrationRatio(int i,ColumnMaterial substrate) const n
 }
 
 void CarbonateField::begin(double rainKgM2,double tempC,double wind,bool atmosphere) {
+    for(auto& sample:marineMemo) sample.mass=0;
     rain=carbonateRain(rainKgM2,tempC,state.co2Pa);
     book(state.budget.rain,rain,count*area);
     windMs=atmosphere ? wind : 0;
@@ -190,6 +194,7 @@ double CarbonateField::exchange(int i,double water,double salt,double tempC,doub
     f.grainDiameterM=state.grainDiameterM;
     f.co2Pa=state.co2Pa;
     CarbonateState contact;
+    CarbonateFlux x;
     if(marine) {
         // A fixed ocean renews a grain-deep boundary layer. Equal water
         // masses enter and leave, and only dissolved differences are booked.
@@ -199,15 +204,26 @@ double CarbonateField::exchange(int i,double water,double salt,double tempC,doub
                                     state.grainDiameterM : column_detail::skinM);
         const double mass=1000*layer;
         f.waterKgM2=mass*(1-0.001*f.salinity);
-        contact=source(f.waterKgM2,mass*f.salinity,seaC,state.co2Pa);
-        contact.calcite=cell.film.calcite;
+        // The ocean end member, temperature, salinity and grain diameter
+        // are uniform within this tick. Only bath mass, elapsed wet time
+        // and the exact mineral inventory can differ between marine cells.
+        auto& sample=marineMemo[cell.film.calcite>0];
+        if(reuse && sample.mass==mass && sample.dt==dt && sample.calcite==cell.film.calcite){
+            x=sample.flux;
+            contact.calcite=sample.remaining;
+        } else {
+            contact=source(f.waterKgM2,mass*f.salinity,seaC,state.co2Pa);
+            contact.calcite=cell.film.calcite;
+            x=advanceCarbonate(contact,f,dt);
+            if(reuse) sample={mass,dt,cell.film.calcite,contact.calcite,x};
+        }
     } else {
         f.tempC=tempC;
         f.waterKgM2=water;
         f.salinity=column_detail::salinity(water,columnDissolvedGm2(water,salt));
         f.gasTransferMs=carbonateGasTransfer(windMs,tempC,f.salinity);
+        x=advanceCarbonate(cell.film,f,dt);
     }
-    auto x=advanceCarbonate(marine ? contact : cell.film,f,dt);
     if(!x.water.valid || !x.water.wet) return 0;
     cell.pH=float(x.water.pH);
     cell.omega=float(x.water.omega);

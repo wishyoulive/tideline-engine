@@ -89,6 +89,8 @@ CASES = {
     "carbonate": ["tests/carbonate.cpp", "src/physics/engine/carbonate.cpp"],
     "carbonate_field": ["tests/carbonate_field.cpp", "src/physics/engine/carbonate_field.cpp",
                         "src/physics/engine/carbonate.cpp"],
+    "carbonate_cache": ["tests/carbonate_cache.cpp", "src/physics/engine/carbonate_field.cpp",
+                        "src/physics/engine/carbonate.cpp"],
     "fragments": ["tests/fragment_motion.cpp", *MOTION],
     "settings": ["tests/settings_input.cpp", "src/ui/settings.cpp", "src/ui/ui.cpp", "src/core/params.cpp"],
     "hud": ["tests/hud_upload.cpp", "src/ui/ui.cpp"],

@@ -54,6 +54,13 @@ private:
     CarbonateState rain;
     double windMs=0;
 
+    // Per-tick scratch. Keep separate entries for bare rock and grains.
+    struct MarineReaction {
+        double mass=0, dt=0, calcite=0, remaining=0;
+        CarbonateFlux flux;
+    } marineMemo[2];
+    bool reuse=false;
+
     void begin(double rainKgM2,double tempC,double wind,bool atmosphere);
     void deposit(int i,double sprayGm2);
     double exchange(int i,double water,double salt,double tempC,double seaC,
