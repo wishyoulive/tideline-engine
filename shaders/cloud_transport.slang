@@ -60,13 +60,29 @@ float4 highIceClouds(float3 dir, float3 sd, float3 sunRad, float cover, float su
 // is clipped to the slab before evaluating its midpoint.
 float cloudLightDepth(float3 q, float3 lightStep, float threshold, float density,
                       float sigma, float reach, int shadowSteps, float3 uvw, float3 climateStep,
-                      float volume) {
+                      float volume, bool proceduralOnly) {
     float exitDist = (1.0 - q.y) / max(lightStep.y, 1e-7);
     float end = min(exitDist, reach);
     // At the default medium and high settings the first cubic bin
     // spans at most 76 m. Reuse the detailed local extinction.
     bool reuse = volume >= 1.0 && shadowSteps > 2;
     float invSteps = 1.0 / float(shadowSteps);
+    // At the usual three procedural shadow steps all midpoints are known
+    // before the first sample. Issue the independent texture reads together,
+    // keeping the runtime step spacing and front-to-back integration order.
+    if (proceduralOnly && shadowSteps == 3) {
+        float3 f = float3(1, 2, 3) * invSteps;
+        precise float3 edge = f*f*end;
+        float3 mid = 0.5 * (float3(0, edge.xy) + edge);
+        float a = cloudBulkDensity(q + lightStep*mid.x, threshold);
+        float b = cloudBulkDensity(q + lightStep*mid.y, threshold);
+        float c = cloudBulkDensity(q + lightStep*mid.z, threshold);
+        float front = min(42.0, 0.31*edge.x);
+        float path = a*(edge.x - front) + front*density;
+        path += b*(edge.y - edge.x);
+        path += c*(edge.z - edge.y);
+        return sigma * path;
+    }
     float start = reuse ? end*invSteps*invSteps*invSteps : 0.0;
     float thickness = density*start;
     for (int j = reuse ? 1 : 0; j < shadowSteps; ++j) {
@@ -185,7 +201,7 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
         if (density > (live ? 1e-6 : 0.001)) {
             float tau = 0.0;
             if (sd.y > 0.0)
-                tau = cloudLightDepth(q, dl, threshold, density, sigma, reach, shadowSteps, uvw, climateSun, volume);
+                tau = cloudLightDepth(q, dl, threshold, density, sigma, reach, shadowSteps, uvw, climateSun, volume, proceduralOnly);
             float direct = exp(-tau);
             float t2 = sqrt(direct), t3 = sqrt(t2);
             float powder = 1.0 - exp(-density * sigma * 180.0);
