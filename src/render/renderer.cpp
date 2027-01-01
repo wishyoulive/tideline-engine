@@ -498,6 +498,7 @@ void Renderer::shutdown(){
     gpu->waitIdle();
     shutdownSwapchain();
     destroyRayLighting();
+    forest.shutdown(*gpu);
     if(pipeRiver) vkDestroyPipeline(gpu->device,pipeRiver,nullptr);
     pipeRiver=VK_NULL_HANDLE;
     gpu->destroyBuffer(riverVB);
@@ -1103,6 +1104,7 @@ void Renderer::generateMeshes(bool rocksOnly){
 void Renderer::initFoliage(){
     if(!gpu || !world) return;
     auto& P = Params::I();
+    forest.sites.reset({},{});
     if(P.get("foliage.enabled", 1.0) <= 0.5){
         foliage.clear(); foliageReady = false; return;
     }
@@ -1235,6 +1237,11 @@ void Renderer::stepFoliage(double time, float dt){
     double growth = std::max(0.0, (double)P.getf("foliage.growth", 1.0f));
     // Cellular growth and rigid contacts run on independent fixed clocks.
     const int plantsDue = phys::consumeTicks(foliageAccum,dt,0.05,5);
+    if(dt>0 && forest.sites.size()){
+        const auto limit=uint32_t(std::clamp(P.get("ecology.plantLimit",384),0.,4096.));
+        const auto n=forest.sites.promote(foliage,detailView.eye,P.getf("ecology.treeRadius",14),limit);
+        if(n && !plantsDue) foliage.updateSnapshot();
+    }
     if(plantsDue){
         const int requested=int(std::clamp(P.get("sim.workers",0),0.,8.));
         if(requested!=requestedWorkers){
@@ -2153,6 +2160,10 @@ void Renderer::tsReadback(){
     if(logIt){
         if(breakdown){
             fprintf(stderr,"[viewport] width=%d height=%d target=%.1f\n",VW,VH,adaptive.fps);
+            if(forest.sites.size())
+                fprintf(stderr,"[forest] total=%zu living=%u visible=%u,%u,%u,%u triangles=%u\n",
+                        forest.sites.size(),forest.sites.active(),forest.counts[0],forest.counts[1],
+                        forest.counts[2],forest.counts[3],forest.triangles);
             fprintf(stderr,"[profile] clipmaps=%.3f pages=%.3f mirror_geo=%.3f mirror_sky=%.3f prepass=%.3f ground=%.3f rocks_actors=%.3f foliage=%.3f water=%.3f sky_clouds=%.3f particles=%.3f scene_post=%.3f output=%.3f\n",
                 dt(2,Clipmaps),dt(Clipmaps,Pages),dt(MirrorLayer,ReflectedGeometry),
                 dt(Pages,MirrorLayer)+dt(ReflectedGeometry,3),
@@ -2696,12 +2707,21 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         // shader. Shelters, hands, gravel and clasts stay in world space.
         if(count) vkCmdDrawIndexed(cmd, count, 1, first, 0, grid?0:1);
     };
-    // foliage draw ranges visible in the active camera / shadow region (spatial cell culling)
+    forest.begin();
+    const float forestRange=params.getf("foliage.forestRange",500);
+    // Foliage draw ranges visible in the active camera and shadow regions.
     auto drawFoliagePass = [&](VkCommandBuffer c, int pass, VkPipeline pipe, VkDescriptorSet ds){
         const bool shadowPass=pass>=2;
-        if(!foliageReady || foliageIndexCount == 0 || !pipe) return;
-        vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        if(!foliageReady) return;
         vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &ds, 0, nullptr);
+        if(forest.sites.size()){
+            ForestView::Pass view{cull,pass==1,forestRange,mirrorHeight};
+            if(pass==1) view.pixelRatio=float(RH)/VH;
+            if(shadowPass) view.shadowTexel=pass==pageView ? sunPages.table.params[3] : tiles[pass-2].texel;
+            forest.draw(*gpu,c,detailView,volumes[pass],view);
+        }
+        if(foliageIndexCount==0 || !pipe) return;
+        vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         VkDeviceSize offsets[2] = {0, foliageInstanceOffset};
         VkBuffer buffers[2] = {foliageVB.handle, foliageVB.handle};
         vkCmdBindVertexBuffers(c, 0, 2, buffers, offsets);

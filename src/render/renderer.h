@@ -25,6 +25,7 @@
 #include "sim/coast_gpu_support.h"
 #include "physics/engine/foliage.h"
 #include "render/canopy_upload.h"
+#include "render/forest_draw.h"
 #include "physics/engine/root_water.h"
 #include <array>
 #include <memory>
@@ -134,6 +135,7 @@ public:
     bool rayLightingActive() const { return rays.active; }
     uint64_t rayBytes() const { return rays.scene.residentBytes(); }
     uint64_t rayBuilds() const { return rays.builds; }
+    const ForestDraw& forestView() const { return forest; }
     float cameraUnderDepth() const { return lastCamDepth; }
     bool renderFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels = nullptr);
     bool saveLdrPng(const std::string& path);
@@ -359,6 +361,7 @@ private:
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
     // Procedural cellular foliage
     phys::fol::FoliageSystem foliage;
+    ForestDraw forest;
     std::unique_ptr<phys::RangeWorkers> simWorkers;
     int requestedWorkers=-1;
     phys::fol::FoliageWeather foliageWeather{};

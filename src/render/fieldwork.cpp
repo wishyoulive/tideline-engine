@@ -108,6 +108,7 @@ bool Renderer::restoreSession(Checkpoint& s) {
         if(!unpackState(s.canopy,bytes,plant_archive::maxBytes) ||
            !decodePlants(candidate,bytes) || !bindPlantActors(candidate,s.crabs,s.items)) return false;
         foliage=std::move(candidate);
+        forest.sites.reconcile(foliage);
         foliageReady=true;
     }
     foliageAccum=s.plantTime;

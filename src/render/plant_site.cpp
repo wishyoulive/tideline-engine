@@ -32,6 +32,10 @@ void Renderer::seedCanopy(){
         // Establish the canopy during the growing season. The next live
         // tick uses the actual weather, including winter dormancy.
         auto plants=surfacePlants(*world,*world->planet(),frame,density,limit,&season,world->rivers());
+        auto stand=forestStand(*world,*world->planet(),frame,plants,density,500,
+                               season.cloudCover,world->rivers());
+        forest.sites.reset(std::move(stand),season);
+        forest.prepare(*gpu,mainRP,shadowRP,scenePipeLayout);
         foliage.initialize(plants,season);
         return;
     }
