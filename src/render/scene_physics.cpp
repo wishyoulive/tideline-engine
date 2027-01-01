@@ -19,10 +19,14 @@ phys::SceneQuery Renderer::sceneQuery() {
         return static_cast<Renderer*>(user)->surfaceAt(x,z);
     };
     scene.overlap = [](void* user, phys::rd::Vec3 p, double radius, phys::Obstacle& out) {
+        auto& renderer=*static_cast<Renderer*>(user);
         RockMesh::Hit hit;
-        if (!static_cast<Renderer*>(user)->rockAudioMesh.overlap(
-                {float(p.x),float(p.y),float(p.z)},float(radius),hit)) return false;
-        out = {{hit.normal.x,hit.normal.y,hit.normal.z},hit.t,hit.material};
+        bool stone=renderer.rockAudioMesh.overlap({float(p.x),float(p.y),float(p.z)},float(radius),hit);
+        phys::Obstacle timber;
+        if(renderer.wood.overlap(p,radius,timber) && (!stone || timber.penetration>hit.t))
+            out=timber;
+        else if(stone) out={{hit.normal.x,hit.normal.y,hit.normal.z},hit.t,hit.material};
+        else return false;
         return true;
     };
     return scene;

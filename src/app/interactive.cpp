@@ -989,19 +989,19 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             World::cameraBasis(cam.yawDeg,cam.pitchDeg,f,r,u);
             if(incident>0.00025){
                 const auto surface = renderer.surfaceAt(hit.point.x,hit.point.z);
-                const auto& material=world.materialRec(hit.material);
                 if(hit.water){
                     FootstepContact c;
                     c.impactSpeed = float(hit.speed);
                     c.effectiveMassKg = float(hit.effectiveMass);
                     c.contactAreaM2 = float(0.15*PI*hit.radius*hit.radius);
                     c.pan = clampf(dot(normalize(delta),r),-1,1);
-                    applyShoreContact(c,material,{},float(surface.bed),float(surface.elevation()));
+                    applyShoreContact(c,world.materialRec(hit.material),{},float(surface.bed),float(surface.elevation()));
                     c.moisture=1;
                     audio.triggerFootstep(c,0.7f/(1+distance));
                 }else{
-                    const bool stone=hit.stoneDiameter>0 || (uint32_t(material.p[5].x)&MF_ROCK);
-                    renderer.contacts.emit({cam.pos+delta,stone?ContactMaterial::Rock:ContactMaterial::Sand,
+                    const bool timber=hit.material==phys::Obstacle::timber;
+                    const bool stone=hit.stoneDiameter>0 || (!timber && (uint32_t(world.materialRec(hit.material).p[5].x)&MF_ROCK));
+                    renderer.contacts.emit({cam.pos+delta,timber?ContactMaterial::Timber:stone?ContactMaterial::Rock:ContactMaterial::Sand,
                         float(hit.energy()),float(hit.stoneDiameter>0 ? hit.stoneDiameter : 2*hit.radius),
                         surface.depth>0.001 ? 1.0f : float(surface.wetness)});
                 }

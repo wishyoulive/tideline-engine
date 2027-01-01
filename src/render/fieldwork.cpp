@@ -109,6 +109,7 @@ bool Renderer::restoreSession(Checkpoint& s) {
            !decodePlants(candidate,bytes) || !bindPlantActors(candidate,s.crabs,s.items)) return false;
         foliage=std::move(candidate);
         forest.sites.reconcile(foliage);
+        wood.rebuild(foliage);
         foliageReady=true;
     }
     foliageAccum=s.plantTime;
@@ -199,6 +200,7 @@ bool Renderer::restoreSession(Checkpoint& s) {
     restoreGrip({s.eye,s.yaw,s.pitch,s.fov},s.player);
     updateFieldwork(s,0);
     foliage.updateSnapshot();
+    wood.rebuild(foliage);
     if(foliage.plants.size()!=plantCount || !s.work.camps.empty() || !s.work.planted.empty()){
         ++foliage.structureVersion;
         rebuildFoliageMesh();
@@ -222,6 +224,7 @@ void Renderer::updateFieldwork(Checkpoint& s,double dt) {
         }
     }
     size_t camp=0;
+    bool falling=false;
     for(auto& p:foliage.plants) {
         if(p.animal || p.looseOrgan) continue;
         if(p.construction){
@@ -242,8 +245,10 @@ void Renderer::updateFieldwork(Checkpoint& s,double dt) {
         p.fallAngle=cut.angle; p.fallYaw=cut.yaw;
         p.dead=true;
         computeTransforms(p);
+        falling=true;
         shadowDirty=true;
     }
+    if(falling) wood.rebuild(foliage);
 }
 
 void Renderer::refreshGround(float cx,float cz,bool all) {
@@ -374,6 +379,7 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         if(!creator) work.edge=std::max(0.,work.edge-0.009);
         bool released=foliage.strikeBranch(hit->plant,hit->node,hit->point,
                                          hit->direction*blow.impulseNs,blow.durationS);
+        if(released) wood.rebuild(foliage);
         shadowDirty=true;
         return released ? "Branch broke free" : "Branch flexed";
     }

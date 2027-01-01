@@ -24,6 +24,7 @@
 #include "sim/coast_world.h"
 #include "sim/coast_gpu_support.h"
 #include "physics/engine/foliage.h"
+#include "physics/engine/woody_contact.h"
 #include "render/canopy_upload.h"
 #include "render/forest_draw.h"
 #include "physics/engine/root_water.h"
@@ -361,6 +362,7 @@ private:
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
     // Procedural cellular foliage
     phys::fol::FoliageSystem foliage;
+    phys::fol::WoodyContact wood;
     ForestDraw forest;
     std::unique_ptr<phys::RangeWorkers> simWorkers;
     int requestedWorkers=-1;

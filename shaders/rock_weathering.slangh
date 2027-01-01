@@ -1,0 +1,22 @@
+// Signed etch height (w) and its gradient (xyz) in units of one cell.
+// Differentiating the smooth interpolation weights avoids 2x2 derivative
+// blocks on narrow highlights. A relief amplitude of s*pitch metres
+// consequently contributes s*xyz to the slope in material space.
+float4 rockEtchBand(float3 fabric, float pitch, float footprint, uint seed, float3 axis) {
+    float fade = 1.0 - smoothstep(0.23, 0.95, footprint / pitch);
+    if (fade <= 0.0) return float4(0.0);
+    // A different orthonormal frame per scale avoids aligned lattice
+    // ridges. The reflection is its own inverse for transforming slopes.
+    float3 p = reflect(fabric,axis) / pitch;
+    float3 cell = floor(p), f = p - cell;
+    float3 w = f*f*(3.0 - 2.0*f);
+    float4 a = float4(hash31(cell,seed), hash31(cell+float3(1,0,0),seed),
+                      hash31(cell+float3(0,1,0),seed), hash31(cell+float3(1,1,0),seed));
+    float4 b = float4(hash31(cell+float3(0,0,1),seed), hash31(cell+float3(1,0,1),seed),
+                      hash31(cell+float3(0,1,1),seed), hash31(cell+float3(1,1,1),seed));
+    float4 z = lerp(a,b,w.z);
+    float2 y = lerp(z.xz,z.yw,w.x);
+    float2 dz = lerp(b.xz-a.xz,b.yw-a.yw,w.x);
+    float3 slope = float3(lerp(z.y-z.x,z.w-z.z,w.y), y.y-y.x, lerp(dz.x,dz.y,w.y));
+    return float4(reflect(slope * (6.0*f*(1.0-f)),axis), lerp(y.x,y.y,w.y)-0.5) * fade;
+}

@@ -61,6 +61,21 @@ int main(){
     });
     assert(it!=live.plants.end() && !it->cells.empty());
     auto seed=it->seed;
+    auto trunk=[&](const Plant& tree){
+        auto scene=r.sceneQuery();
+        int checks=0;
+        for(const auto& n:tree.nodes){
+            if(n.kind!=NodeKind::Stem || n.radiusBase<.04 || n.separated()) continue;
+            auto* q=n.worldQuat;
+            auto centre=phys::rd::Vec3{n.worldPos[0],n.worldPos[1],n.worldPos[2]}+
+                phys::rd::Quat(q[3],q[0],q[1],q[2]).rotate({0,.5*n.length,0});
+            phys::Obstacle hit;
+            if(scene.overlap(scene.user,centre,.025,hit) && hit.material==phys::Obstacle::timber)
+                ++checks;
+        }
+        assert(checks>0);
+    };
+    trunk(*it);
     CameraState cutter{{float(it->x),float(it->y+1.5),float(it->z+1.6)},0,0,63};
     session.survival=false;
     r.useTool(session,cutter,'H');
@@ -95,6 +110,7 @@ int main(){
     unsigned felled=0;
     for(const auto& tree:restored.plants) if(tree.seed==seed){
         assert(tree.dead && tree.fallAngle>=1.52);
+        trunk(tree);
         ++felled;
     }
     assert(felled==1 && restored.plants.size()==initial.size()+visited);

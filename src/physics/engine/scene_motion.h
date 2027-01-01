@@ -16,6 +16,7 @@ struct Surface {
     double elevation() const { return bed + depth; }
 };
 struct Obstacle {
+    static constexpr int timber=-1; // shore material indices are nonnegative
     rd::Vec3 normal{};  // points from the closest feature towards the sphere
     double penetration = 0;
     int material = 0;

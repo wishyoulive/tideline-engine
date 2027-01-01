@@ -1105,6 +1105,7 @@ void Renderer::initFoliage(){
     if(!gpu || !world) return;
     auto& P = Params::I();
     forest.sites.reset({},{});
+    wood.clear();
     if(P.get("foliage.enabled", 1.0) <= 0.5){
         foliage.clear(); foliageReady = false; return;
     }
@@ -1124,6 +1125,7 @@ void Renderer::initFoliage(){
     foliageWeather.soilMoisture = 0.58;
     foliageWeather.saltSpray = 0.08;
     seedCanopy();
+    wood.rebuild(foliage);
     if(P.get("ecology.enabled",1.0)>0.5) foliage.seedWildlife(world->seed,sceneQuery());
     foliageReady = true;
     foliageMeshVersion = 0;
@@ -1213,6 +1215,7 @@ void Renderer::stepFoliage(double time, float dt){
     auto& P = Params::I();
     static_cast<phys::SceneQuery&>(foliageWeather) = sceneQuery();
     if(!foliageReady || P.get("foliage.enabled", 1.0) <= 0.5){
+        if(wood.size()) wood.clear();
         advanceLooseBodies(dt);
         return;
     }
@@ -1321,6 +1324,7 @@ void Renderer::stepFoliage(double time, float dt){
         foliage.updateSnapshot();
     }
     const bool structureChanged = foliage.structureVersion != foliageMeshVersion;
+    if(plantsDue || structureChanged) wood.rebuild(foliage);
     // Construction and planting can change node indices between growth ticks.
     if(foliage.structureVersion != foliageMeshVersion){
         rebuildFoliageMesh();

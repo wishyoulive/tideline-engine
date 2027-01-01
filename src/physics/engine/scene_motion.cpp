@@ -22,7 +22,7 @@ Surface SceneQuery::sample(double x, double z, double ground) const {
 }
 
 namespace {
-enum Boundary { Sand, WetSand, Rock, Person, Count };
+enum Boundary { Sand, WetSand, Rock, Wood, Person, Count };
 // Keep multiple supports engaged while the solver redistributes their
 // load. The contact skin spans one 120 Hz gravity step (0.68 mm).
 constexpr double supportSkin=0.0008;
@@ -108,10 +108,15 @@ void SceneMotion::advance(double elapsed, std::span<RoundBody*> objects, const S
     // is disabled, so moving a hand cannot inject unbounded collision impulses.
     if (world.bodies.empty()) {
         for (int i = 0; i < Count; ++i) {
-            auto ground = makeStaticBody(Shape::sphere(0.01), i==Rock ? RIGID_GRANITE : RIGID_SAND);
+            auto ground = makeStaticBody(Shape::sphere(0.01), i==Rock ? RIGID_GRANITE :
+                                         i==Wood ? RIGID_OAK : RIGID_SAND);
             ground.externalShape = true;
             ground.restitution = i==Rock ? 0.48 : (i==WetSand ? 0.025 : 0.08);
             ground.staticFriction = i==WetSand ? 0.5 : 0.78;
+            if(i==Wood){
+                ground.restitution=0.35;
+                ground.staticFriction=0.59;
+            }
             ground.dynamicFriction = ground.staticFriction*0.8;
             world.addBody(ground);
         }
@@ -307,8 +312,9 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
             }
             Obstacle hit;
             if(scene.overlap && scene.overlap(scene.user,center,radius,hit)){
-                contact(Rock,hit.normal,hit.penetration,center-hit.normal*radius);
-                s.material=hit.material;
+                bool timber=hit.material==Obstacle::timber;
+                contact(timber ? Wood : Rock,hit.normal,hit.penetration,center-hit.normal*radius);
+                if(!timber) s.material=hit.material;
             }
         };
         if(i<geometry.size() && !geometry[i].supports.empty()){
@@ -348,10 +354,11 @@ void SceneMotion::substep(std::span<RoundBody*> objects, const SceneQuery& scene
         auto& b = world.bodies[m.bodyB];
         const size_t index = m.bodyB-Count;
         auto& p = *objects[index];
-        record({cp.point,-cp.initialVn,cp.normalMass,b.shape.radius,surfaces[index].material,false});
+        int material=m.bodyA==Wood ? Obstacle::timber : surfaces[index].material;
+        record({cp.point,-cp.initialVn,cp.normalMass,b.shape.radius,material,false});
         if (m.bodyA >= Person || m.normal.y < 0.35 || cp.normalImpulse <= 0) continue;
         // Rolling resistance torque, limited to the momentum needed to stop.
-        double rolling = m.bodyA==Rock ? 0.024 : (m.bodyA==WetSand ? 0.075 : 0.135);
+        double rolling = m.bodyA==Rock ? 0.024 : m.bodyA==Wood ? 0.045 : (m.bodyA==WetSand ? 0.075 : 0.135);
         const double loss = rolling * cp.normalImpulse * b.shape.radius;
         b.angMom *= std::max(0.0,1.0-loss/std::max(1e-16,length(b.angMom)));
         if (lengthSq(b.linVel) < 0.018*0.018 && lengthSq(b.angularVelocity()) < 0.16*0.16)

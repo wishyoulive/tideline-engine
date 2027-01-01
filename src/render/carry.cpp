@@ -35,15 +35,18 @@ bool Renderer::carry(phys::fol::DetachedPart& part, const CameraState& cam, V3 v
     float clearance=radius;
     if(stem) clearance=std::max(clearance,0.25f*float(part.length)*std::max(up.y,0.f)+0.045f);
     if(part.shape==uint8_t(Shape::PineCone)) clearance=std::max(clearance,0.088f);
+    const auto scene=sceneQuery();
     auto separate=[&](V3 p){
         RockMesh::Hit hit;
         const V3 delta=p-cam.pos;
         if(length(delta)>1e-5f && rockAudioMesh.intersect(cam.pos,normalize(delta),length(delta)+radius,hit))
             p=cam.pos+normalize(delta)*std::max(0.0f,hit.t-radius);
+        p=point(wood.reach(vec(cam.pos),vec(p),radius));
         for(int j=0;j<3;++j){
             p.y=std::max(p.y,float(surfaceAt(p.x,p.z).bed)+clearance);
-            if(!rockAudioMesh.overlap(p,radius,hit)) break;
-            p+=hit.normal*hit.t;
+            phys::Obstacle block;
+            if(!scene.overlap(scene.user,vec(p),radius,block)) break;
+            p+=point(block.normal*block.penetration);
         }
         return p;
     };

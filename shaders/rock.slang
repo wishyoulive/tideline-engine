@@ -5,6 +5,7 @@
 #include "common.slang"
 #include "rock_aggregate.slangh"
 #include "rock_salt.slangh"
+#include "rock_weathering.slangh"
 
 [[vk::binding(1, 0)]] SamplerState sampClamp;
 [[vk::binding(2, 0)]] Texture2D<float4> skyTex;
@@ -151,15 +152,17 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float3 alb = lerp(baseAlb, layerCol, contrast * layerAA);
     alb *= 1.0 + contrast * (0.17*lamina - 0.36*bedding.seam*layerAA);
 
-    // The optical response averages over subpixel grains. At intermediate
-    // scales the matrix is naturally mottled by differential weathering.
-    float aaPit = 1.0 - smoothstep(0.004,0.018,pix);
-    float aaDust = 1.0 - smoothstep(0.0012,0.0048,pix);
-    float pits = 0.5, dust = 0.5;
-    if (aaPit > 0.0) pits = fbm3(fabric*54.0,2,seed+213u);
-    if (aaDust > 0.0) dust = vnoise3(fabric*256.0,seed+559u);
-    float etching = (pits-0.5)*aaPit + (dust-0.5)*aaDust;
-    float3 facetSlope = float3(0.0);
+    // Patches of less resistant matrix weather across several clusters.
+    // Keep their physical scale between the metre-sized body and grains,
+    // including on a fragment that has separated from its parent.
+    float4 wear = rockEtchBand(fabric, 2.4*pitch, pix, seed+129u, normalize(float3(2,-1,3)));
+    float4 pit = rockEtchBand(fabric, 0.018, pix, seed+213u, normalize(float3(-3,2,1)));
+    float4 dust = rockEtchBand(fabric, 0.004, pix, seed+559u, normalize(float3(1,3,2)));
+    float etching = 0.72*wear.w + pit.w + 0.92*dust.w;
+    float hollow = 1.0 - smoothstep(-0.37,-0.04,etching);
+    float weathering = (1.0 - 0.58*fresh) * (1.0 - 0.64*cement);
+    float softness = weathering * (0.76 + 0.52*porosity + 0.42*bedding.seam);
+    float3 facetSlope = softness * (0.42*wear.xyz + 0.33*pit.xyz + 0.32*dust.xyz);
     float boundary = 0.0, poreMask = 0.0, grainRoughness = 0.0;
     float relief = 0.0;
     if (aaCluster > 0.0) {
@@ -178,11 +181,14 @@ float4 rock_fs_main(VSOut i) : SV_Target {
         float3 coarse = mineralColor(a.host);
         float3 crystal = lerp(coarse, mineralColor(a.mineral), aaGrain);
         float variation = lerp(rockUnit(cluster.id), rockUnit(grain.id), aaGrain);
-        facetSlope = (cluster.contact * boundary + grain.contact * a.boundary * aaGrain)
+        facetSlope += (cluster.contact * boundary + grain.contact * a.boundary * aaGrain)
                    * (0.04 + 0.09*fresh);
         crystal *= 0.84 + 0.32*variation;
-        float visible = lerp(0.08,0.52,aaGrain) + 0.10*fresh + 0.45*a.inclusion;
-        visible *= 0.28 + 0.94*erosion;
+        // The grain mix changes gradually across clusters of crystals.
+        // Reserve sharp interfaces for the resolved individual grains.
+        float core = smoothstep(0.0,0.24,cluster.gap);
+        float visible = lerp(0.08 + 0.22*core,0.60,aaGrain) + 0.10*fresh + 0.45*a.inclusion;
+        visible *= 0.57 + 0.78*erosion;
         visible *= (1.0 - a.matrix*0.82) * (1.0 - R.clast.z*0.75);
         alb = lerp(alb, crystal, saturate(visible) * aaCluster);
         alb *= 1.0 - (0.11 - 0.08*cement)*boundary;
@@ -218,11 +224,11 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     alb *= lerp(float3(1.0),float3(1.15,0.84,0.61),iron*weathered);
     float lichen = smoothstep(0.58,0.77,mott*0.6 + macro*0.4 + 0.24*etching) * upFacing * weathered;
     alb = lerp(alb,float3(0.24,0.255,0.159),lichen*0.58);
-    alb *= max(0.14,0.62 + 0.38*(macro-0.5) + 0.41*(mott-0.5) + 0.12*fresh + 0.46*etching);
+    alb *= max(0.14,0.88 + 0.49*(macro-0.5) + 0.64*(mott-0.5) + 0.10*fresh + 0.68*etching);
 
     // Screen-space derivatives of the physical height field recover the
     // tangent gradient on chips, sloped faces and nonuniformly scaled rocks.
-    relief += (pits-0.5)*0.0026*aaPit + (dust-0.5)*0.00064*aaDust - 0.0014*crack;
+    relief -= 0.0014*crack;
     relief += (mott-0.5)*0.006 - 0.002*bedding.seam*layerAA;
     float3 tx = cross(dy,N), ty = cross(N,dx);
     float det = dot(dx,tx);
@@ -236,6 +242,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     if (!loose && R.cavity2.w > 0.001) cavD = min(cavD, abs(length(lq - R.cavity2.xyz) - R.cavity2.w));
     float cavityAO = 1.0 - 0.55 * (1.0 - smoothstep(0.0, 0.22, cavD));
     float ao = clamp(i.info.x, 0.25, 1.0) * (1.0 - 0.34*crack - 0.32*poreMask) * cavityAO;
+    ao *= 1.0 - 0.34*weathering*hollow;
 
     // ---------------- canonical wetness (shoreTex.r) + capillary wet band + algae ----------------
     float bed = heightSample(heightTex, sampClamp, p);
@@ -274,7 +281,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float algaeN = fbm2(p * 9.0 + wp.y * 4.0, 3, 731u);
     float algae = saturate(band * (0.30 + 0.85 * algaeN) + wet * 0.22 * algaeN * marineReach) * (1.0 - 0.5 * fresh);
     alb = lerp(alb, float3(0.070, 0.080, 0.042), algae * 0.46);
-    float fleck = smoothstep(0.77, 0.94, pits + (dust-0.5)*aaDust*0.5) * band * (1.0-fresh);
+    float fleck = smoothstep(0.77, 0.94, 0.5 + pit.w + dust.w*0.5) * band * (1.0-fresh);
     alb = lerp(alb, float3(0.58, 0.56, 0.50), fleck * 0.55);
     // wet darkening (porosity + material wet darkening), sand contact darkening
     float rain = saturate(u.p18.z * (1.0 - u.p18.w));
@@ -295,7 +302,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     // Match the refracted sand bed. The near-sun horizon is a poor estimate
     // of diffuse skylight, especially when the sun is close to the water.
     float3 skyAmb = skyIrradiance(skyTex, sampSky, L) / PI;
-    float3 amb = skyAmb * (0.64 + 0.32*N.y);
+    float3 amb = skyAmb * (0.64 + 0.36*N.y);
     bool camUnder = (passMode < 0.5) && (u.p6.w > 0.5);
     float wDepth = max(surfHere - wp.y, 0.0);
     float3 depthT = exp(-WATER_SIGMA * (0.35 + 1.25 * wDepth));
@@ -345,16 +352,15 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float fresnel = FresnelSchlick(saturate(dot(V,normalize(L+V))),f0);
     float spec = ggxSpec(N, L, V, rough);
     col += sunRad * spec * fresnel * ndl * sh;
-    if (!camUnder && wet > 0.02) {
-        float cosT = saturate(dot(N, V));
-        // Rough wet surfaces average over a range of viewing angles.
-        float F = FresnelSchlick(cosT,0.020) * (1.0 - rough);
-        // A sloping wet mineral facet reflects the sky lobe around its
-        // own normal. The horizontal sea reflection is invalid here.
+    if (!camUnder) {
+        // A dry dielectric also reflects its environment. The broader
+        // lobe averages more of the hemisphere and softens grazing light.
+        float nv = saturate(dot(N, V));
+        float F = lerp(f0, 1.0-rough, pow(1.0-nv,5.0));
         float3 reflected = reflect(-V,N);
         float3 skyRefl = sampleSky(skyTex,sampSky,reflected);
-        float3 refl = lerp(amb,skyRefl,(1.0-rough*rough)*smoothstep(0.0,0.55,reflected.y));
-        col = lerp(col,refl,saturate(F*wet*0.74));
+        float3 refl = lerp(amb,skyRefl,(1.0-rough*rough)*smoothstep(0.0,0.45,reflected.y));
+        col = lerp(col, refl*ao, F);
     }
 
     // ---------------- haze / underwater fog ----------------
