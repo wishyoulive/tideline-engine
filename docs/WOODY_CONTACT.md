@@ -43,9 +43,13 @@ result against other obstacles in the scene before resolving the
 contact. The wood identifier `WoodyContact::material` is -1 and must
 be handled separately from terrain material indices.
 
-These are kinematic shapes sampled at each query. The query supplies
-no swept time of impact, reaction torque or automatic fracture. The
-caller controls time stepping, collision response and tool strikes.
+The renderer rebuilds the index after plant steps, felling, successful
+tool strikes and checkpoint restoration. Players and loose objects
+share the deepest rock or wood contact. Wood uses its own restitution,
+friction and timber impact sound. A carried object also checks the path
+from the eye to the grip by advancing through successive clear spheres.
+The live trees are kinematic obstacles. Loose bodies sample them at
+120 Hz. Automatic fracture and impact torque on the tree remain open.
 
 ## Checks and cost
 

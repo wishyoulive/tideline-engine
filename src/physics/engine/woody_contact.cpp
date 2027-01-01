@@ -113,8 +113,8 @@ rd::Vec3 WoodyContact::reach(Vec3 from, Vec3 to, double radius) const {
     if(!(distance>1e-7) || !std::isfinite(distance)) return to;
     const Vec3 dir=(to-from)/distance;
     // Inflating the query by the remaining reach returns the nearest
-    // clearance even when neither endpoint touches. Advance to its tangent
-    // plane, a lower bound because each individual hull is convex.
+    // clearance even when neither endpoint touches. The entire ball of
+    // this clearance is free, so advancing by that distance is safe.
     double left=distance;
     for(int i=0;i<32 && left>1e-6;++i){
         Obstacle hit;
