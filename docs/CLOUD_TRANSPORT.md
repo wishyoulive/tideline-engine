@@ -4,6 +4,10 @@ The sky, planar mirror, aerial view and shadows on the coast now share one wind-
 The cloud layer casts moving shadows on the water. Flying through the layer reveals the same
 clouds from inside and above.
 
+Use `--live` for the [evolving weather grid](LIVE_CLOUDS.md) and
+[multiple scattering](CLOUD_LIGHT.md). The examples below use the
+procedural field that also supplies distant clouds outside the grid.
+
 ## See it in the renderer
 
 Run these commands from the repository root after building. Use `build/tideline.exe` on Windows.
@@ -80,7 +84,7 @@ exit intervals keep adjacent rays continuous when a shell enters or leaves the s
 Empty samples skip erosion and lighting. Opaque rays stop early, with a tighter cutoff
 near the solar disc. Paths have a finite reach and lose contrast between 21 and 50 km.
 
-[Sky](../shaders/sky.slang) handles upward rays. [Post](../shaders/post.slang) integrates
-downward rays from above the base in front of terrain and water. Each direction crosses
-the lower deck once. This assumes the rendered coast is below the condensation base.
+[Sky](../shaders/sky.slang) handles sky rays. [Post](../shaders/post.slang) integrates
+the cloud path to visible terrain and water when the camera is above the base.
+The scene depth clips the path at the first surface, including banks in the cloud layer.
 Scene colour and the direct solar disc retain their existing HDR and post-processing path.

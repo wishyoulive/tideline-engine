@@ -91,6 +91,7 @@ const Item kWater[] = {
     {"wind.speed", "Wind speed (m/s)"},
     {"wind.angle", "Wind angle (rad)"},
     {"swash.enabled", "Swash sim on/off"},
+    {"swash.initialWaves", "Incident waves (world start)"},
     {"swash.inflow.mean", "Swash mean level"},
     {"wind.fetch", "Wind fetch"},
     {"ocean.salinity", "Sea spray salinity"},
@@ -99,6 +100,7 @@ const Item kWater[] = {
     {"weather.humidity", "Humidity (-1 live)"},
     {"weather.live", "3D weather (-1 auto)"},
     {"weather.volume", "Cloud volume blend"},
+    {"weather.lightSweeps", "Cloud light sweeps (0 off)"},
     {"weather.nuclei", "Droplets per cubic cm"},
     {"weather.timeScale", "Atmospheric time scale"},
     {"weather.variability", "Humidity contrast"},
@@ -225,7 +227,7 @@ bool isToggle(const Param* p){
     if(!p) return false;
     const auto& key = p->path;
     return key == "render.rayTracing" || key == "render.hands" || key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
-           key == "swash.enabled" || key == "swash.foam.population" || key == "foliage.enabled" ||
+           key == "swash.enabled" || key == "swash.initialWaves" || key == "swash.foam.population" || key == "foliage.enabled" ||
            key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "lod.dryCoast" || key == "surface.energy" ||
            key == "surface.groundwater" || key == "surface.chemistry" || key=="ecology.succession";
 }
@@ -323,7 +325,7 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
                 if(p->path == "fabric.substeps" || p->path == "render.quality" || p->path == "swash.substeps" ||
                    p->path == "render.upscale" || p->path == "ecology.plantLimit" || p->path == "ecology.youngLimit" ||
-                   p->path == "lod.maxLevel" || p->path == "debug.surface") nv = std::round(nv);
+                   p->path == "lod.maxLevel" || p->path == "weather.lightSweeps" || p->path == "debug.surface") nv = std::round(nv);
                 if(p->path == "render.textureMiB"){
                     int index = (int)std::round(frac * 6.0f);
                     nv = index ? (128 << index) : 0;

@@ -60,7 +60,9 @@ struct FrameUB {
     float4 p19;          // wind response, near texel (m), depth range (m), tan(solar radius)
     float4 shadowTile[3]; // offset xy, relative scale, texel pitch (m)
     float4 weather;       // grid blend, model time, mean extinction, fractional model time
-    float4 skyWeight[10]; // xyz Planck bands, [0].w salt extinction in 1/m, [1].w litter density
+    // xyz Planck bands. Spare w channels store [0] salt extinction in 1/m,
+    // [1] litter density, [2] diffuse light sweeps, [3] droplet radius in µm.
+    float4 skyWeight[10];
     float4 waterBeam;     // beam loss per metre, red index
     float4 waterDiffuse;  // diffuse loss per metre, green index
     float4 waterReturn;   // asymptotic reflectance per sr, blue index

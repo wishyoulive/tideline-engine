@@ -145,8 +145,10 @@ The older milestone notes below are historical. The universe section is a resear
   more contact materials and diffraction around multiple edges remain open.
 - **Clouds and weather.** Moving clouds, droplet spectra, radiative extinction,
   restartable moist atmosphere and [marine salt transport](MARINE_AEROSOL.md) are in.
-  Higher scattering orders, aerosol species beyond sea salt and long-run weather
-  validation against observations remain open.
+  The [diffuse lighting solve](CLOUD_LIGHT.md) integrates repeated collisions in
+  each cell and exchanges light across the local weather grid. Finer angular
+  sampling, aerosol species beyond sea salt and long-run weather validation
+  against observations remain open.
 - **Coupled water/chemistry.** Coastal heat/brine/carbon/carbonate, shallow aquifer/springs, root
   uptake and rock-pore gas/heat are coupled and persisted. Still open: full reactive multi-species
   chemistry, quantitative conservation audits across every transition, and oceanic-scale coupling.

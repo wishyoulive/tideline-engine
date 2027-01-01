@@ -208,7 +208,12 @@ private:
     // discharges when a single long frame advances more than one tick.
     std::array<phys::Hydrology::Fallout,10> fallout{};
     size_t falloutCount=0;
+    // Two stacked 8³ bricks. Extinction and updrafts in the first,
+    // diffuse photon flux and angular integral in the second.
     Img climateTex;
+    V3 lightGridSun{};
+    int lightGridSweeps=-1;
+    int requestedLightSweeps() const;
     Buf climateStaging;
     Atmosphere::Forcing airForcing() const;
     void resetAtmosphere();

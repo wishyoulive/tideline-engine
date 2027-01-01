@@ -201,6 +201,8 @@ version.
 - [Incoming swell](docs/INCIDENT_WAVES.md) reaches the sand during the first
   few seconds. The starting waves redistribute the existing water. Breaking,
   run-up and stranded foam then come from the shallow-water solver.
+- [Cloud lighting](docs/CLOUD_LIGHT.md) transports scattered sunlight through
+  the live weather grid in 14 directions. F1 controls the number of passes.
 
 ### Planetary and physics rebuild through `a27ea8e`
 

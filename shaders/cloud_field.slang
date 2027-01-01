@@ -87,8 +87,9 @@ float cloudDensity(float3 q, float threshold, float detail) {
 
 // The atmospheric grid holds liquid, ice and precipitation extinction
 // (inverse metres), and the vertical air velocity in metres per second.
-// Texture axes are world x, world z, altitude. The weather grid is
-// finite and must never wrap at its upper or lower face.
+// Texture axes are world x, world z, altitude. The first eight layers
+// contain weather, the next eight hold the diffuse radiation moments.
+// Both bricks are finite. Never interpolate across the common face.
 [[vk::binding(32,0)]] Texture3D<float4> climateTex;
 
 float3 climateCoord(float3 wp) {
@@ -102,7 +103,9 @@ float3 climateDelta(float3 direction) {
 
 // Total, ice and precipitation extinction. The light probes need only
 // the first component and can discard the phase calculation entirely.
-float3 climateExtinction(float3 q, float3 uvw, float threshold, float detail, bool fine) {
+float3 climateSample(float3 q, float3 uvw, float threshold, float detail, bool fine,
+                     out float4 transport) {
+    transport=0;
     // Rounded footprint. Warping the interior transition with the same eddies
     // as the condensate keeps an edge from cutting arcs into distant clouds.
     float2 d = 2.0*uvw.xy - 1.0;
@@ -130,7 +133,10 @@ float3 climateExtinction(float3 q, float3 uvw, float threshold, float detail, bo
     // A small curl on cell boundaries avoids straight vertical cutoffs.
     lookup += a.w * float3(0.021, -0.017, 0.012);
     // The shared noise sampler repeats. Keep all taps between cell centres.
-    float4 water = climateTex.SampleLevel(sampNoise, clamp(lookup, 0.0625, 0.9375), 0);
+    lookup=clamp(lookup,0.0625,0.9375);
+    lookup.z*=.5;
+    float4 water = climateTex.SampleLevel(sampNoise, lookup, 0);
+    transport=float4(lookup+float3(0,0,.5),blend);
     float cloud = max(water.x + water.y, 0.0);
     float3 resolved = float3(water.z, 0.0, water.z);
     if (cloud > 0.0) {
@@ -172,7 +178,14 @@ float3 climateExtinction(float3 q, float3 uvw, float threshold, float detail, bo
         resolved.x += shape * effective;
         if (fine) resolved.y = (water.y/cloud) * (shape * effective);
     }
-    return lerp(farField,resolved,blend);
+    float3 mix=lerp(farField,resolved,blend);
+    transport.w*=resolved.x/max(mix.x,1.e-7);
+    return mix;
+}
+
+float3 climateExtinction(float3 q, float3 uvw, float threshold, float detail, bool fine) {
+    float4 ignored;
+    return climateSample(q,uvw,threshold,detail,fine,ignored);
 }
 
 // Under a weather deck some of the beam that illuminates distant marine

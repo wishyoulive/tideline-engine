@@ -715,9 +715,9 @@ void Renderer::createImages(int width, int height){
     footprintStamps = 0;
     // 3D tileable cloud shape/detail volume (64^3 RGBA8): R=base fbm, G=mid fbm/billow,
     // B=inverted 3D Worley puffs, A=high-frequency erosion detail. Generated once on CPU.
-    climateTex=g.createImage3D(8,8,8,VK_FORMAT_R32G32B32A32_SFLOAT,
+    climateTex=g.createImage3D(8,8,16,VK_FORMAT_R32G32B32A32_SFLOAT,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-    climateStaging=g.createBuffer(sizeof(air.volume),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
+    climateStaging=g.createBuffer(2*sizeof(air.volume),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
     if(!climateTex.image || !climateStaging.mapped) return;
     climateDirty=true;
     g.immediateSubmit([&](VkCommandBuffer cmd){uploadAtmosphere(cmd);});
@@ -2124,6 +2124,8 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
         const float throughSalt=float(std::exp(-out.aerosolOpticalDepth*mass));
         for(int channel=1;channel<4;++channel) d.f[U_P8][channel]*=throughSalt;
         d.f[U_SPECTRUM][3]=float(out.aerosolExtinction);
+        d.f[U_SPECTRUM+2][3]=float(requestedLightSweeps());
+        d.f[U_SPECTRUM+3][3]=float(c.liquidRadiusM*1.e6);
         d.f[U_P3][3]=float(c.cloudFraction);
         if(c.cloudTopM>c.cloudBaseM){
             set4(d,U_P15,c.cloudBaseM,c.cloudTopM,out.cloudX,out.cloudZ);

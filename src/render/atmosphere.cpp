@@ -1,5 +1,6 @@
 #include "render/renderer.h"
 #include "core/params.h"
+#include "physics/engine/cloud_light.h"
 
 namespace tl {
 namespace {
@@ -136,16 +137,41 @@ void Renderer::advanceAtmosphere(double dt){
     }
 }
 
+int Renderer::requestedLightSweeps() const {
+    auto& p=Params::I();
+    if(!weatherCoupled() || air.now.optics.cloudFraction<.002 || p.get("weather.volume",1)<=0 ||
+       lightDir.y<=0 || sunDirIntensity.w<=0) return 0;
+    return int(std::round(std::clamp(p.get("weather.lightSweeps",phys::CloudLight::defaultSweeps),
+                                     0.,double(phys::CloudLight::maxSweeps))));
+}
+
 void Renderer::uploadAtmosphere(VkCommandBuffer cmd){
-    if(!climateDirty) return;
+    const int sweeps=requestedLightSweeps();
+    const V3 delta=lightDir-lightGridSun;
+    if(!climateDirty && lightGridSweeps==sweeps && (!sweeps || dot(delta,delta)==0)) return;
     auto& g=*gpu;
-    g.writeBuffer(climateStaging,air.volume.data(),sizeof(air.volume));
+    static_assert(Atmosphere::side==8);
+    std::array<F4,2*8*8*8> packed{};
+    std::copy(air.volume.begin(),air.volume.end(),packed.begin());
+    if(sweeps){
+        constexpr phys::CloudLight::Grid grid{8,8,8,Atmosphere::dx,Atmosphere::dz,Atmosphere::dx};
+        const auto b=phys::CloudLight::solve(grid,air.volume,{lightDir.x,lightDir.y,lightDir.z},
+                                            std::span(packed).subspan(air.volume.size()),sweeps);
+        if(Params::I().get("perf.breakdown",0)>.5 && b.incident>0 && headless){
+            std::fprintf(stderr,"[cloud-light] sweeps=%u direct=%.7f diffuse=%.7f absorbed=%.7f pending=%.7f error=%.4g\n",
+                b.sweeps,b.directEscape/b.incident,b.diffuseEscape/b.incident,b.absorbed/b.incident,
+                b.remaining/b.incident,b.imbalance()/b.incident);
+        }
+    }
+    lightGridSweeps=sweeps;
+    lightGridSun=lightDir;
+    g.writeBuffer(climateStaging,packed.data(),sizeof(packed));
     g.transition(cmd,climateTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     VkBufferImageCopy c{};
     c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
-    c.imageExtent={8,8,8};
+    c.imageExtent={8,8,16};
     vkCmdCopyBufferToImage(cmd,climateStaging.handle,climateTex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&c);
     g.transition(cmd,climateTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,

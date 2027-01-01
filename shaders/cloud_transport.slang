@@ -6,6 +6,20 @@ float phaseHG(float cosT, float g) {
     return (1.0 - g2) / (4.0 * PI * d * sqrt(d));
 }
 
+// Compress the angular distribution into its total and first moment.
+// The nonnegative quadratic is the second-order Legendre expansion
+// of the delta-scaled phase function, using a forward axis along the
+// computed flux. A path to the eye travels in the opposite ray direction.
+float diffuseSource(float4 transport,float3 dir,float ice){
+    float4 moment=climateTex.SampleLevel(sampNoise,transport.xyz,0);
+    float3 anisotropy=moment.xyz/max(moment.w,1.e-7);
+    float g=lerp(.85,.80,ice);
+    float3 forward=anisotropy*(g/(1.+g));
+    float mu=-dot(forward,dir);
+    float phase=1.+3.*mu+2.5*(3.*mu*mu-dot(forward,forward));
+    return moment.w*phase/(4.*PI);
+}
+
 // Finite ice veil above the lower deck. A camera crossing it samples only
 // the remaining column. Downward rays see its light in front of the clouds.
 float4 highIceClouds(float3 dir, float3 sd, float3 sunRad, float cover, float surfaceDistance) {
@@ -148,8 +162,9 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
         float density;
         float3 uvw = climateOrigin + climateDir*t;
         float3 medium = 0;
+        float4 transport=0;
         if (live) {
-            medium = climateExtinction(q, uvw, threshold, detail, true);
+            medium = climateSample(q, uvw, threshold, detail, true,transport);
             density = medium.x;
         } else density = cloudDensity(q, threshold, detail);
         if (density > (live ? 1e-6 : 0.001)) {
@@ -164,12 +179,19 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
             scatter += (0.079 + 0.19 * powder) * t3;
             float3 ambient = skyAmb * (0.55 + 0.52*q.y + 0.52*t3) + ground;
             if (live) {
-                // A slow diffuse tail approximates repeated scattering in
-                // dense cells. Falling drops darken both terms.
+                // Outside the finite weather grid retain the local estimate.
+                // The diffuse solve already contains paths from the sun that
+                // have scattered once or more. Keep only uncollided sunlight
+                // in the direct source to avoid counting energy twice.
                 float2 phases = medium.yz / density;
                 float tail = 1.0 / (1.0 + 0.22*tau);
                 float diffuse = 0.63 + 0.54*powder;
                 scatter += 0.129*diffuse*(tail - t3)*(u.weather.x + 0.40*phases.x);
+                if(transport.w>.0 && u.skyWeight[2].w>.0) {
+                    float field=diffuseSource(transport,dir,phases.x);
+                    float w0=lerp(.999,.995,phases.x);
+                    scatter=lerp(scatter,w0*(ph*direct+field),saturate(transport.w));
+                }
                 scatter *= 1.0 - 0.42*phases.y;
                 ambient *= lerp(1.0, 0.94 + 0.21*tail + 0.16*q.y, u.weather.x) * (1.0 - 0.34*phases.y);
             }

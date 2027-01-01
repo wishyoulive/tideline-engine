@@ -41,13 +41,15 @@ the default for headless captures without `--live`.
 | `weather.nuclei` | Initial activated droplet concentration in cm⁻³. More droplets at fixed liquid mass have a larger total cross section. |
 | `weather.timeScale` | Model seconds per scene second. Both 0 and 1 run at real time. |
 | `weather.volume` | Blend between the procedural field at 0 and the local simulated grid at 1. Both ends keep the solver's layer, mean extinction and wind. |
+| `weather.lightSweeps` | [Diffuse light transport](CLOUD_LIGHT.md) across the 3D grid. Default 16, maximum 64. Zero uses the local approximation. |
 | `sky.cloud.scale` | Size of the unresolved billows. The atmospheric grid keeps its physical size. |
 
 ## From water to light
 
 [The atmosphere](../src/sim/atmosphere.cpp) divides each layer's optical depths
-by its 375 m thickness. The renderer uploads 8 × 8 × 8 RGBA32F texels, 8 KiB
-per weather update. RGB stores extinction in m⁻¹ due to liquid droplets, ice
+by its 375 m thickness. The renderer stacks two 8 × 8 × 8 RGBA32F fields in
+a 16 KiB volume. The second field carries diffuse light. In the first,
+RGB stores extinction in m⁻¹ due to liquid droplets, ice
 and falling rain or snow respectively. Alpha stores vertical air velocity in
 m/s. The horizontal axes are world x and z. The centre of column (4, 4) lies
 over the world origin. The lowest texel centre is at 187.5 m.
@@ -76,9 +78,10 @@ ice keep their original fractions in the simulated region. Rain and snow
 add extinction directly within the cloud layer.
 
 [Lighting](../shaders/cloud_transport.slang) samples the same material on
-the way to the sun, concentrating probes near illuminated edges. A diffuse
-tail approximates repeated scattering. Its strength changes with the ice
-fraction. Falling drops attenuate the diffuse light. The four probes used for
+the way to the sun, concentrating probes near illuminated edges. A
+[14-direction solve](CLOUD_LIGHT.md) estimates repeated scattering between
+cells. A local approximation takes over beyond the weather grid or when
+the solve is disabled. Falling drops attenuate the diffuse light. The four probes used for
 [surface shadows](../shaders/cloud_shadow.slang) keep the same locations
 across quality settings, with a broader filter for unresolved wisps.
 
@@ -94,7 +97,8 @@ solar visibility remain independent of this adjustment.
 
 A fully local sample reads the turbulence texture once, the atmosphere once,
 a second turbulence scale in cloudy cells, and optionally a finer scale for
-the eye ray. Light rays and surface shadows filter the finer scales using
+the eye ray. Each occupied view interval inside the grid also reads one
+diffuse light sample when the solve is enabled. Light rays and surface shadows filter the finer scales using
 one shape texture lookup and one atmosphere lookup inside the grid. With
 `weather.volume 1` and at least three light probes the innermost interval
 reuses the local eye sample. The transition band evaluates both fields.

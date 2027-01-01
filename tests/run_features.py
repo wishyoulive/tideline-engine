@@ -89,6 +89,7 @@ CASES = {
     "motion": ["tests/scene_motion.cpp", *MOTION],
     "contact_sleep": ["tests/contact_sleep.cpp", *MOTION],
     "droplets": ["tests/droplets.cpp", "src/physics/engine/weather3d.cpp"],
+    "cloud_light": ["tests/cloud_light.cpp", "src/physics/engine/cloud_light.cpp"],
     "weather_projection": ["tests/weather_projection.cpp", "src/physics/engine/weather3d.cpp"],
     "atmosphere": ["tests/atmosphere.cpp", "src/sim/atmosphere.cpp", "src/sim/marine_aerosol.cpp", "src/physics/engine/weather3d.cpp"],
     "aerosol": ["tests/aerosol.cpp", "src/sim/atmosphere.cpp", "src/sim/marine_aerosol.cpp", "src/physics/engine/weather3d.cpp"],
