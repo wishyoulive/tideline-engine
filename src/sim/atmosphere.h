@@ -1,5 +1,6 @@
 #pragma once
 #include "physics/engine/weather3d.h"
+#include "sim/marine_aerosol.h"
 #include "core/precipitation.h"
 #include "world/shore_state.h"
 #include <memory>
@@ -10,7 +11,7 @@ namespace tl {
 // Surface exchanges are integrated kg and J. Domain fallout is kg/m².
 class Atmosphere {
 public:
-    static constexpr int side=8, mid=4;
+    static constexpr int side=MarineAerosol::side, mid=side/2;
     static constexpr double dx=1000,dz=375,area=dx*dx;
     using Model=phys::w3d::WeatherModel3D;
     struct Site {
@@ -24,12 +25,15 @@ public:
         double resolvedM2=0,seaC=18;
         double vapourKg=0,sensibleJ=0;
         double rate=1, relaxation=3600;
+        double seaSalinity=35, marineFraction=1; // g/kg, regional marine fraction [0,1]
     };
     struct Reading {
         double airC=20,humidity=0.76,pressure=101325,wind=0,heading=0;
         double cloudX=0,cloudZ=0,extinction=0;
         double solar=0,longwave=0,liquid=0,snow=0;
         phys::w3d::CloudOptics optics;
+        double drySalt=0, wetSalt=0; // central delivery, kg salt/m²/s of caller time
+        double aerosolExtinction=0, aerosolOpticalDepth=0, saltUgM3=0; // 1/m, 1, µg/m³
     } now;
     struct Inventory {
         double localVapourKg=0, localSensibleJ=0;
@@ -42,6 +46,9 @@ public:
     bool advance(double dt,const Forcing&);
     bool ready() const { return bool(grid); }
     const Model& model() const { return *grid; }
+    MarineAerosol::Budget aerosolBudget() const {
+        return spray ? spray->budget() : MarineAerosol::Budget{};
+    }
     double elapsed() const { return grid ? grid->simTime : 0; }
     double fractionalTime() const { return accumulated; }
     void setWind(double speed,double radians);
@@ -50,6 +57,7 @@ public:
     bool restore(std::span<const double> data);
 private:
     std::unique_ptr<Model> grid;
+    std::unique_ptr<MarineAerosol> spray;
     double surfaceK=293.15,pressure=101325,gravity=9.81,nuclei=1e8,coriolis=0;
     double cosine=0.45,solar=1361,resolved=0;
     double targetX=0,targetZ=0,relativeHumidity=0.76;

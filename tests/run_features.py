@@ -25,7 +25,7 @@ COAST = ["src/physics/engine/coastal.cpp", "src/physics/engine/physics_engine.cp
 CASES = {
     "checkpoint": ["tests/checkpoint.cpp", "src/sim/checkpoint.cpp", "src/core/params.cpp",
                    "src/physics/engine/mechanics.cpp", "src/physics/engine/fabric.cpp", *PLANTS,
-                   "src/physics/engine/fracture_gas.cpp", "src/sim/atmosphere.cpp",
+                   "src/physics/engine/fracture_gas.cpp", "src/sim/atmosphere.cpp", "src/sim/marine_aerosol.cpp",
                    "src/physics/engine/weather3d.cpp",
                    "src/physics/engine/carbonate_field.cpp", "src/physics/engine/carbonate.cpp",
                    "-ffunction-sections", "-Wl,--gc-sections"],
@@ -87,7 +87,8 @@ CASES = {
     "contact_sleep": ["tests/contact_sleep.cpp", *MOTION],
     "droplets": ["tests/droplets.cpp", "src/physics/engine/weather3d.cpp"],
     "weather_projection": ["tests/weather_projection.cpp", "src/physics/engine/weather3d.cpp"],
-    "atmosphere": ["tests/atmosphere.cpp", "src/sim/atmosphere.cpp", "src/physics/engine/weather3d.cpp"],
+    "atmosphere": ["tests/atmosphere.cpp", "src/sim/atmosphere.cpp", "src/sim/marine_aerosol.cpp", "src/physics/engine/weather3d.cpp"],
+    "aerosol": ["tests/aerosol.cpp", "src/sim/atmosphere.cpp", "src/sim/marine_aerosol.cpp", "src/physics/engine/weather3d.cpp"],
     "radiometry": ["tests/radiometry.cpp", "src/render/radiometry.cpp", "src/physics/engine/optics.cpp",
                    "src/physics/engine/spectral_rt.cpp"],
     "carbonate": ["tests/carbonate.cpp", "src/physics/engine/carbonate.cpp"],

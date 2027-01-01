@@ -33,6 +33,7 @@ void Atmosphere::setup(){
     for(int j=0;j<=mid;++j) for(int i=0;i<side;++i)
         cfg.surfaceType[j*side+i]=1;
     grid=std::make_unique<Model>(cfg);
+    spray=std::make_unique<MarineAerosol>();
     grid->setResolvedSurface(mid,mid,resolved);
 }
 
@@ -106,6 +107,7 @@ void Atmosphere::init(const Site& site,const Forcing& f){
         for(int j=0;j<=side;++j) for(int i=0;i<side;++i) a.v[a.vidx(i,j,k)]=targetZ*shear;
     }
     a.computeRadiation();
+    spray->initialize(a,{f.seaSalinity,f.marineFraction,resolved,windFactor()});
     describe();
 }
 
@@ -144,7 +146,7 @@ void Atmosphere::advectBoundary(double dt,double relaxation){
 
 bool Atmosphere::advance(double dt,const Forcing& f){
     if(!grid || !(dt>0 && dt<=1) || !std::isfinite(f.rate+f.solar+f.seaC+f.cosine+
-       f.resolvedM2+f.vapourKg+f.sensibleJ+f.relaxation)) return false;
+       f.resolvedM2+f.vapourKg+f.sensibleJ+f.relaxation+f.seaSalinity+f.marineFraction)) return false;
     auto& a=*grid;
     const int cell=a.cidx(mid,mid,0);
     const double mass=a.rho0Cell[cell]*area*dz;
@@ -164,14 +166,18 @@ bool Atmosphere::advance(double dt,const Forcing& f){
     accumulated+=dt*rate;
     // Bound per-call work while retaining unadvanced time. Never increase
     // the physical timestep to catch up with a requested acceleration.
-    double advanced=0;
+    double advanced=0,drySalt=0;
+    MarineAerosol::Source source{f.seaSalinity,f.marineFraction,resolved,windFactor()};
+    std::array<double,side*side> priorPrecip;
     for(int i=0;i<16 && accumulated>tolerance;++i){
         double h=std::min({accumulated,12.,a.stableTimeStep()*0.72});
         if(!(h>1.e-7)) return false;
         advectBoundary(h,f.relaxation);
         for(size_t k=0;k<a.surfaceT.size();++k)
             if(a.surfaceType[k]) a.surfaceT[k]=std::clamp(f.seaC+273.15,265.,323.);
+        std::copy(a.surfacePrecip.begin(),a.surfacePrecip.end(),priorPrecip.begin());
         a.step(h);
+        drySalt+=spray->step(a,source,h,priorPrecip);
         sum.marineVapourKg+=a.latHeatCol[col]*h*area/w::Lv0;
         sum.marineSensibleJ+=a.sensHeatCol[col]*h*area;
         accumulated=std::max(0.,accumulated-h);
@@ -187,6 +193,8 @@ bool Atmosphere::advance(double dt,const Forcing& f){
     const double portion=delivery>0 ? std::min(1.,Precipitation::maxFlux*dt/delivery) : 0.;
     now.liquid=liquidHold*portion/dt;
     now.snow=snowHold*portion/dt;
+    now.drySalt=drySalt/dt;
+    now.wetSalt=spray->deliverWet(portion)/dt;
     liquidHold-=liquidHold*portion;
     snowHold-=snowHold*portion;
     sum.liquidKgM2+=falling-ice;
@@ -194,7 +202,8 @@ bool Atmosphere::advance(double dt,const Forcing& f){
     sum.suppliedLiquid+=now.liquid*dt;
     sum.suppliedSnow+=now.snow*dt;
     describe();
-    return advanced>0 && std::isfinite(a.simTime+now.pressure+now.wind+now.solar+now.extinction);
+    return advanced>0 && std::isfinite(a.simTime+now.pressure+now.wind+now.solar+now.extinction+
+                                      now.drySalt+now.wetSalt+now.aerosolOpticalDepth);
 }
 
 void Atmosphere::describe(){
@@ -223,6 +232,10 @@ void Atmosphere::describe(){
     const auto& cl=now.optics;
     double depth=(cl.cloudTopM-cl.cloudBaseM)*cl.cloudFraction;
     now.extinction=depth>0 ? cl.opticalDepth/depth : 0;
+    const auto haze=spray->optics(a);
+    now.aerosolExtinction=haze.extinction;
+    now.aerosolOpticalDepth=haze.opticalDepth;
+    now.saltUgM3=haze.saltUgM3;
 }
 
 template<class Self,class V> void Atmosphere::fields(Self& s,V&& visit){
@@ -253,15 +266,18 @@ std::vector<double> Atmosphere::snapshot() const {
     if(!grid) return {};
     auto data=grid->snapshot();
     std::vector<double> result;
-    result.reserve(data.size()+32);
-    result.push_back(1.);
+    result.reserve(data.size()+32+MarineAerosol::stateSize);
+    result.push_back(2.);
     fields(*this,[&](double v,double,double){ result.push_back(v); });
     result.insert(result.end(),data.begin(),data.end());
+    result.push_back(now.drySalt);
+    result.push_back(now.wetSalt);
+    spray->save(result);
     return result;
 }
 
 bool Atmosphere::restore(std::span<const double> data){
-    if(data.empty() || data.front()!=1) return false;
+    if(data.empty() || (data.front()!=1 && data.front()!=2)) return false;
     size_t n=1;
     bool ok=true;
     Atmosphere tmp;
@@ -272,6 +288,24 @@ bool Atmosphere::restore(std::span<const double> data){
     });
     if(!ok || tmp.now.liquid+tmp.now.snow>Precipitation::maxFlux+1e-12) return false;
     tmp.setup();
+    // Version 1 has no salt or salinity history. Preserve its complete
+    // water and radiation state and start with a clean aerosol field.
+    if(data.front()==2){
+        constexpr size_t suffix=MarineAerosol::stateSize+2;
+        if(data.size()-n<suffix) return false;
+        const auto extra=data.last(suffix);
+        tmp.now.drySalt=extra[0];
+        tmp.now.wetSalt=extra[1];
+        if(!(tmp.now.drySalt>=0 && tmp.now.drySalt<=1 && tmp.now.wetSalt>=0 &&
+            tmp.now.wetSalt<=MarineAerosol::maxLoading*(tmp.now.liquid+tmp.now.snow)+1e-15) ||
+            !tmp.spray->restore(extra.subspan(2))) return false;
+        const auto salt=tmp.spray->budget();
+        if((tmp.now.drySalt>0 && salt.dryKgM2==0) || (tmp.now.wetSalt>0 && salt.suppliedWetKgM2==0) ||
+           salt.heldWetKgM2>MarineAerosol::maxLoading*(tmp.liquidHold+tmp.snowHold)+1e-12 ||
+           salt.suppliedWetKgM2>MarineAerosol::maxLoading*(tmp.sum.suppliedLiquid+tmp.sum.suppliedSnow)+1e-12)
+            return false;
+        data=data.first(data.size()-suffix);
+    }
     if(!tmp.grid->restore(data.subspan(n))) return false;
     tmp.describe();
     *this=std::move(tmp);
