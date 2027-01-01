@@ -415,31 +415,41 @@ MieAngularResult mieAngular(double radiusM, double lambdaM, cplx relativeIndex,
         double mu = std::cos(theta);
         res.thetaRad[static_cast<size_t>(j)] = theta;
         res.cosTheta[static_cast<size_t>(j)] = mu;
-        cplx S1(0.0, 0.0), S2(0.0, 0.0);
-        double pi_nm2 = 0.0; // pi_0
-        double pi_nm1 = 1.0; // pi_1
+    }
+    // Each angle has its own recurrence. Work on a block together so
+    // adjacent lanes share the series coefficients and divide only once
+    // per order. Keep the summation order and double precision per lane.
+    auto evaluate = [&]<int count>(int base) {
+        double mu[count], prev[count]{}, current[count];
+        double r1[count]{}, i1[count]{}, r2[count]{}, i2[count]{};
+        for (int j=0;j<count;++j) {
+            mu[j] = res.cosTheta[base+j];
+            current[j] = 1.; // pi_1, with prev = pi_0
+        }
         for (int n = 1; n <= s.nmax; ++n) {
-            double pi_n, tau_n;
-            if (n == 1) {
-                pi_n = 1.0;
-                tau_n = mu;
-                // keep pi_nm2 = pi_0 = 0 and pi_nm1 = pi_1 = 1 for n = 2
-            } else {
-                pi_n = ((2.0 * n - 1.0) / (n - 1.0)) * mu * pi_nm1 -
-                       (static_cast<double>(n) / (n - 1.0)) * pi_nm2;
-                tau_n = n * mu * pi_n - (n + 1.0) * pi_nm1;
-                pi_nm2 = pi_nm1;
-                pi_nm1 = pi_n;
-            }
-            double w = (2.0 * n + 1.0) / (static_cast<double>(n) * (n + 1.0));
+            const double w = (2.0 * n + 1.0) / (static_cast<double>(n) * (n + 1.0));
+            const double a = (2.0*n+1.0)/n, b = (n+1.0)/n;
             const cplx& an = s.a[static_cast<size_t>(n)];
             const cplx& bn = s.b[static_cast<size_t>(n)];
-            S1 += w * (an * pi_n + bn * tau_n);
-            S2 += w * (an * tau_n + bn * pi_n);
+            for (int j=0;j<count;++j) {
+                const double p = current[j];
+                const double t = n*mu[j]*p - (n+1.0)*prev[j];
+                r1[j] += w * (an.real()*p + bn.real()*t);
+                i1[j] += w * (an.imag()*p + bn.imag()*t);
+                r2[j] += w * (an.real()*t + bn.real()*p);
+                i2[j] += w * (an.imag()*t + bn.imag()*p);
+                current[j] = a*mu[j]*p - b*prev[j];
+                prev[j] = p;
+            }
         }
-        res.S1[static_cast<size_t>(j)] = S1;
-        res.S2[static_cast<size_t>(j)] = S2;
-    }
+        for (int j=0;j<count;++j) {
+            res.S1[base+j] = {r1[j],i1[j]};
+            res.S2[base+j] = {r2[j],i2[j]};
+        }
+    };
+    int j=0;
+    for (;res.nTheta-j>=16;j+=16) evaluate.template operator()<16>(j);
+    for (;j<res.nTheta;++j) evaluate.template operator()<1>(j);
     return res;
 }
 
