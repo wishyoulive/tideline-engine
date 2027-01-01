@@ -1,0 +1,158 @@
+// Reuse the interface packets in the ray footprint where sunlight
+// entered the water. They are evaluated at the light ray's entry point,
+// which generally differs from the visible point on the interface.
+#include "caustic_math.slangh"
+
+struct PacketBudget {
+    float2 pressure; // acceleration variance and frequency-weighted moment
+    float2 slopes;   // resolved crosswind and along-wind slope variance
+};
+
+// Gravity-capillary packets fill the angular and frequency intervals below
+// the geometry spacing. Their envelopes move at group speed d(omega)/dk,
+// while each carrier travels at phase speed omega/k. A complex envelope
+// gives each packet independent amplitude and phase without per-frame noise.
+// xy is surface slope, zw is the vertical acceleration in g and quadrature.
+float4 windPacket(float2 p, float3 footprint, float time, float wavelength,
+                  float2 direction, float phase, float slope, inout PacketBudget stats) {
+    float k = TAU / wavelength;
+    float along = dot(direction,footprint.xy);
+    // The finite-width packet spreads energy around its carrier. Include
+    // the envelope bandwidth on a very elongated grazing footprint.
+    float variance = along*along + footprint.z;
+    // The pixel and finite packet envelope both broaden the footprint.
+    // The residual budget receives all power removed by this filter.
+    float filter = exp((-1.0/16.0)*k*k*variance);
+    float tension = 0.000072*k*k;
+    float g = gravAccel();
+    float omega = sqrt((g+tension)*k);
+    float cg = (g+3.0*tension)/(2.0*omega);
+    float x = dot(direction,p);
+    float y = dot(float2(-direction.y,direction.x),p);
+    // Rotate the two low-frequency channels of the generated noise
+    // lattice away from the travel direction, elongating the crests.
+    float2 uv = float2(x-cg*time,y*0.92)/wavelength;
+    uv = float2(dot(uv,float2(0.8,0.6)),dot(uv,float2(-0.6,0.8)));
+    float4 texel = cloudNoiseTex.SampleLevel(sampNoise,uv*0.115+phase,0);
+    // Centre each quadrature on the generated 512x512 tile, then
+    // normalise to variance 1/2. A DC offset leaves parallel rows.
+    float2 envelope = (texel.rg-float2(0.51385,0.49457))*float2(4.497,4.126);
+    // Crests bend and disperse inside a packet. Advect this modulation
+    // at group speed alongside the two quadratures.
+    float ph = omega*time - x*k + phase;
+    float twist = 1.9*(texel.b-0.429);
+    envelope += float2(-envelope.y,envelope.x)*twist;
+    float c = cos(ph), s = sin(ph);
+    float2 z = float2(dot(envelope,float2(s,c)),dot(envelope,float2(c,-s)));
+    // RMS of the twisted complex envelope is 1.112 on this tile.
+    z *= (0.8994*slope)*filter;
+    float v = 0.5*slope*slope*filter*filter;
+    stats.pressure += v*float2(1.0,2.0*omega);
+    stats.slopes += direction*direction*v;
+    return float4(-direction*z.y,z);
+}
+
+// One table supplies the interface slope, breaker moment and light rays.
+// The call sites use constant indices so the compiler can fold each k.
+struct WaveBand {
+    float wavelength;
+    float2 direction;
+    float phase;
+    float slope;
+};
+static const WaveBand BANDS[12] = {
+    {4.87, float2( 0.92,0.39), 0.8, 0.30},
+    {3.45, float2(-0.23,0.97), 3.3, 0.41},
+    {2.23, float2(-0.81,0.53), 2.9, 0.36},
+    {1.45, float2( 0.34,0.94), 3.6, 0.45},
+    {0.86, float2(-0.85,0.52), 0.3, 0.39},
+    {0.56, float2( 0.10,1.00), 2.9, 0.40},
+    {0.33, float2( 0.63,0.78), 1.1, 0.37},
+    {0.23, float2(-0.32,0.91), 3.2, 0.32},
+    {0.134, float2(-0.65,0.76), 1.8, 0.31},
+    {0.086, float2( 0.81,0.58), 5.9, 0.28},
+    {0.045, float2(-0.22,0.87), 4.4, 0.24},
+    {0.023, float2(-0.96,0.28), 0.6, 0.19}
+};
+
+float4 surfaceBand(float2 q, float3 fp, float t, int i, inout PacketBudget stats) {
+    WaveBand b = BANDS[i];
+    return windPacket(q,fp,t,b.wavelength,normalize(b.direction),b.phase,b.slope,stats);
+}
+
+float windDrive(float speed, float depth) {
+    return min(u.p2.y*1.55,1.0)*sqrt(saturate(speed/1.5))*smoothstep(0.006,0.21,depth);
+}
+
+float packetStrength(float2 p, float depth) {
+    float sim = swashDomainWeight(p,18.0);
+    float tail = u.wave.hdr[1].w;
+    return sqrt(tail*tail + sim*(2.0-sim)*u.p18.x) * windDrive(u.wave.hdr[0].y,depth);
+}
+
+// For eta = a/k sin(phase), the negative Hessian projected onto a
+// carrier is a*k sin(phase). The trace of (I + beta beta^T)*(-H)
+// therefore contributes k*(1+dot(beta,d)^2) times the packet height
+// quadrature. Accumulate the filtered variance with the same coefficient.
+float3 rayBand(float2 q, float3 fp, float t, float2 beta, int i, inout PacketBudget moments) {
+    WaveBand b = BANDS[i];
+    float2 d = normalize(b.direction);
+    float projection = dot(d,beta);
+    float weight = (TAU/b.wavelength)*(1.0+projection*projection);
+    float3 packet = windPacket(q,fp,t,b.wavelength,d,b.phase,b.slope*weight,moments).xyz;
+    return float3(packet.xy/weight,packet.z);
+}
+
+// Surface variance not resolved by the carriers broadens the angular
+// footprint. Each unit sine uses half of its squared amplitude in power.
+float unresolvedPower() {
+    float power = 1.0;
+    [unroll] for (int i=0;i<8;++i)
+        power -= 0.5*BANDS[i].slope*BANDS[i].slope;
+    return power;
+}
+
+float focusedSunlight(float2 bottom, float t, float depth, float footprint, float strength, float2 largeSlope = 0) {
+    float3 L = u.sunDir.xyz;
+    if (depth<=0.012 || strength<=0.0 || footprint>=0.45 || L.y<=0.0) return 1.0;
+    float3 beam = waterSunDir(L);
+    float path = depth/beam.y;
+    if (path>=8.0) return 1.0;
+    float bend = slopeBend(depth,L.y,beam.y,WATER_IOR);
+    float2 wind = u.wave.hdr[2].xy;
+    float2 across = float2(wind.y,-wind.x);
+    float2 beta = float2(dot(across,beam.xz),dot(wind,beam.xz))/beam.y;
+    float2 q = float2(dot(across,bottom),dot(wind,bottom)) + depth*beta;
+    // The long-wave slope moves the entry point of the ray across the
+    // short-wave carriers. Keep the correction local near wet edges.
+    float2 tilt = float2(dot(across,largeSlope),dot(wind,largeSlope));
+    q -= bend*(tilt+beta*dot(tilt,beta));
+    float scale = bend*strength;
+    float spread = scale*sqrt(unresolvedPower());
+    float blur = beamVariance(depth,beam.y,WATER_IOR,u.waterReturn.w-u.waterBeam.w,u.p19.w,spread);
+    // windPacket's Gaussian is exp(-k*k*fp.z/16).
+    float3 fp = float3(0,0,footprint*footprint+8.0*blur);
+    PacketBudget stats = {0,0};
+    float3 coarse = rayBand(q,fp,t,beta,3,stats) + rayBand(q,fp,t,beta,4,stats)
+                  + rayBand(q,fp,t,beta,5,stats);
+    float c = coarse.z;
+    // One backward step through the larger carriers. Their phase
+    // displaces the fine foci along with the mean refracted beam.
+    if (fp.z<0.218) {
+        q -= scale*(coarse.xy+beta*dot(coarse.xy,beta));
+        c += rayBand(q,fp,t,beta,6,stats).z + rayBand(q,fp,t,beta,7,stats).z;
+    }
+    float gain = focusedFlux(c*scale,stats.pressure.x*scale*scale);
+    float visible = (1.0-smoothstep(0.20,0.45,footprint))*(1.0-smoothstep(4.0,8.0,path));
+    return lerp(1.0,gain,visible);
+}
+
+float causticGain(float2 bottom, float t, float depth, float footprint) {
+    return focusedSunlight(bottom,t,depth,footprint,packetStrength(bottom,depth));
+}
+
+// The entering beam loses Fresnel reflection once. The outgoing
+// interface already handles the camera's angle and reflected sky.
+float solarEntry(float cosine) {
+    return 1.0-fresnelDielectric(saturate(cosine),1.0,WATER_IOR);
+}

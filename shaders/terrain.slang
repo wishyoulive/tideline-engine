@@ -25,6 +25,7 @@
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
 [[vk::binding(18, 0)]] SamplerState sampNoise;
 #include "cloud_shadow.slang"
+#include "water_packets.slangh"
 // The ordinary camera and its planar reflection have fixed control flow.
 // Specialize them from a single module so the driver can drop unused work
 // and keep fewer intermediates live. Zero keeps the complete diagnostic
@@ -392,15 +393,22 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // of diffuse skylight, especially when the sun is close to the water.
     float3 skyAmb = i.sky;
     float3 amb = skyAmb + sunRad * saturate(L.y) * float3(0.020, 0.014, 0.008);
-    if (camUnder) {
-        float wpSurf = u.p6.y>sea ? u.p6.y :
-            waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
-        float wDepth = max(wpSurf - wp.y, 0.0);
+    bool showBeam = dbg>22.5 && dbg<24.5;
+    if (camUnder || showBeam) {
+        float wDepth = h;
+        if (domBlend<1.0) {
+            float surf = waterSurfaceElevation(p,t,sea,u.p2.x,heightTex,sampClamp,
+                                               swashTex,swashElevTex,shoreTex,footprintTex);
+            wDepth = max(surf-wp.y,0.0);
+        }
         // Account for the air-to-water cosine change in the beam. A low
         // sun has much less energy per square metre, even after refraction.
         float3 beam = waterSunDir(L);
-        float gain = causticGain(p, t, wDepth, pix);
-        sunRad *= exp(-WATER_SIGMA * (wDepth / beam.y)) * (gain * saturate(L.y) / beam.y);
+        float2 tilt = clamp(g+swashHeightGrad(swashTex,p,0.5),-0.35,0.35)*domBlend;
+        float gain = solarEntry(L.y)*focusedSunlight(p,t,wDepth,pix,packetStrength(p,wDepth),tilt);
+        float3 illumination = exp(-WATER_SIGMA*(wDepth/beam.y))*gain;
+        if (showBeam) return float4(saturate(illumination),1.0);
+        sunRad *= illumination*(saturate(L.y)/beam.y);
         L = beam;
         amb = skyAmb * exp(-WATER_KD * wDepth) * 0.92;
     }
@@ -611,20 +619,24 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float3 Nw = normalize(float3(-(hg.x + waterMicro.x), 1.0, -(hg.y + waterMicro.y)));
         float popOn = u.p7.w;
         float2 foamBubbles = float2(foamState.Gb, foamState.a_b);
-        // Shallow-water caustics on the sandy bed seen through the swash sheet (moving light net)
-        float3 bedCaustic = litSand;
-        if (h > 0.01 && h < 1.4) {
-            float cf1 = fbm2(p * float2(1.15, 1.40) + float2(0.12 * t, -0.09 * t), 3, 593u);
-            float cf2 = fbm2(p * float2(2.30, 2.65) + float2(-0.10 * t, 0.13 * t), 2, 594u);
-            float ridge = abs(cf1 * 1.55 + cf2 * 0.60 - 1.05);
-            float caust = pow(saturate(1.0 - ridge), 3.0) * 2.1 * noiseAA(pixFoot, 1.3);
-            float cFade = exp(-h * 1.7) * smoothstep(0.01, 0.08, h);
-            bedCaustic += litSand * float3(0.70, 0.92, 1.0) * caust * cFade * 0.55 * (0.35 + 0.65 * sh);
+        // Focus the direct beam only. A shallow film inherits the
+        // local wet sediment, with a vanishing footprint at its dry edge.
+        float3 beam = waterSunDir(L);
+        float focus = 1.0;
+        if (sh>0.0 && h>0.012) {
+            float3 T = refract(-V,Nw,1.0/WATER_IOR);
+            float2 surface = p+V.xz*(h/max(0.15,V.y-dot(hg,V.xz)));
+            float2 bottom = surface+T.xz*bedRayLength(h,-T.y,dot(T.xz,g));
+            float gain = focusedSunlight(bottom,t,h,pixFoot,packetStrength(p,h),hg);
+            focus = lerp(1.0,gain,1.0-simFoamOpacity(foamF));
         }
+        float projected = saturate(dot(Ns,beam))*saturate(L.y)/beam.y;
+        float3 bedSun = sand*sunRad*(sh*sunMask*solarEntry(L.y)*focus*projected/PI);
+        float3 bedCaustic = sand*(0.92*amb)+bedSun;
         float3 waterCol = shadeWaterSurfaceCore(p, wp, Nw, V, dist, h, vel, simFoamOpacity(foamF), sedTint, t,
                                                 bedCaustic, sunRad, skyAmb, L, sh, 0.78, uvS,
                                                 skyTex, sampSky, reflTex, sampClamp,
-                                                foamState, foamBubbles, popOn, pixFoot);
+                                                foamState, foamBubbles, popOn, pixFoot,false,0,bedSun,h);
         col = lerp(col, waterCol, sheetCover);
     }
 
@@ -667,13 +679,6 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         if (dbg < 1.5) return float4(sheetCover, wet, reflWeight, 1.0);
         if (dbg < 2.5) return float4(Ns * 0.5 + 0.5, 1.0);
         if (dbg > 4.5 && dbg < 5.5) return float4(reflPlanarS, 1.0);
-        if (dbg > 22.5 && dbg < 24.5) {
-            float wsurf = waterSurfaceElevation(p, t, sea, u.p2.x, heightTex, sampClamp, swashTex, swashElevTex, shoreTex, footprintTex);
-            float wdepth = max(wsurf - wp.y, 0.0);
-            float3 depthT = exp(-WATER_SIGMA * (wdepth / waterSunDir(u.sunDir.xyz).y));
-            float caustic = causticGain(p, t, wdepth, pix);
-            return float4(saturate(depthT * caustic), 1.0);
-        }
     }
     float uncovered = (1.0-sheetCover)*(1.0-saturate(reflWeight));
 #ifdef TL_TERRAIN_RAYS

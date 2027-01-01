@@ -12,7 +12,7 @@
 
 struct CoverIn {
     [[vk::location(0)]] float3 wp : TEXCOORD0;
-    [[vk::location(1)]] float2 simSlope : TEXCOORD1;
+    [[vk::location(1)]] float4 simSlope : TEXCOORD1;
 };
 
 [shader("fragment")]

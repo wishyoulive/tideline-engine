@@ -20,18 +20,52 @@
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
 [[vk::binding(18, 0)]] SamplerState sampNoise;
 #include "cloud_shadow.slang"
+#include "water_packets.slangh"
+
+// The shallow ray intersects the same material map as the exposed
+// beach. Only resolve bands large enough to survive the round trip.
+[[vk::binding(14, 0)]] Texture2D<float4> matTex;
+#include "sand.slang"
+bool surfaceChart() {
+    return dot(sandWorld[0].materialBasis.xy,sandWorld[0].materialBasis.xy)>0.0;
+}
+float3 bedColour(float2 p, float width) {
+    float2 uv = (p-float2(SWASH_X0,SWASH_Z0))/float2(SWASH_X1-SWASH_X0,SWASH_Z1-SWASH_Z0);
+    float d = lerp(0.00025,matD50FromTex(matTex.SampleLevel(sampClamp,uv,0)),swashDomainWeight(p,2.0));
+    float dune = 1.0-smoothstep(0.00018,0.000247,d);
+    float gravel = smoothstep(0.00045,0.012,d);
+    float4 bulk = sedimentBlend(2,dune,gravel);
+    float3 colour = bulk.rgb*(1.0-bulk.w*float3(0.95,1.0,1.04));
+    float2 q = p;
+    if (surfaceChart()) {
+        float4 b = sandWorld[0].materialBasis;
+        q = float2(dot(p,b.xy),dot(p,b.zw)) + sandWorld[0].materialOrigin.xy;
+    }
+    float patch = sandRelief(q,0.21,float2(1,0),402u).x;
+    float mound = sandRelief(q,0.65,float2(0.96,0.28),425u).x;
+    float mask = 1.01+0.12*patch+0.14*mound;
+    if (width<0.32)
+        mask += 0.12*sandRelief(q,3.9,float2(0.6,-0.8),421u).x*noiseAA(width,3.9);
+    if (width<0.07) {
+        float clump = sandRelief(q,17.0,float2(0.28,0.96),422u).x*noiseAA(width,17.0);
+        mask += 0.20*clump;
+        if (width<0.019)
+            mask += 0.34*sandRelief(q,64.0,float2(0.8,0.6),423u).x*noiseAA(width,64.0);
+    }
+    return colour*mask;
+}
 
 struct VSIn { [[vk::location(0)]] float2 xz : POSITION; };
 struct VSOut {
     float4 pos : SV_Position;
     [[vk::location(0)]] float3 wp : TEXCOORD0;
-    [[vk::location(1)]] float2 simSlope : TEXCOORD1;
+    [[vk::location(1)]] float4 simSlope : TEXCOORD1; // surface XZ, bed XZ
     [[vk::location(2)]] nointerpolation float3 irradiance : TEXCOORD2;
 };
 
 // Continuous bilinear sample of the obstacle-baked swash bed (cell centres at integer texels).
 // Eliminates the 0.25 m nearest-texel stair-step in the ocean vertex drape.
-float swashBedAt(float2 p, out float2 slope, out float waterDepth, out float relief) {
+float swashBedAt(float2 p, out float4 slope, out float waterDepth, out float relief) {
     relief = 0.0;
     slope = 0; waterDepth = 0;
     float2 g = (p - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL - 0.5;
@@ -70,7 +104,14 @@ float swashBedAt(float2 p, out float2 slope, out float waterDepth, out float rel
     }
     float2 gx = (eta.yw - eta.xz) * wet.yw * wet.xz;
     float2 gz = (eta.zw - eta.xy) * wet.zw * wet.xy;
-    slope = clamp(float2(lerp(gx.x,gx.y,t.y), lerp(gz.x,gz.y,t.x)) / SWASH_CELL, -0.5, 0.5);
+    // Keep a continuous tangent at the camera ray's entry point.
+    // Differentiating the cell depth per fragment would jump at every
+    // 25 cm boundary. Interpolate the two derivatives from wet vertices.
+    float2 hx = (h.yw - h.xz) * wet.yw * wet.xz;
+    float2 hz = (h.zw - h.xy) * wet.zw * wet.xy;
+    float2 surface = float2(lerp(gx.x,gx.y,t.y),lerp(gz.x,gz.y,t.x));
+    float2 depth = float2(lerp(hx.x,hx.y,t.y),lerp(hz.x,hz.y,t.x));
+    slope = clamp(float4(surface,surface-depth)/SWASH_CELL,-0.5,0.5);
     return e;
 }
 
@@ -147,67 +188,12 @@ VSOut ocean_vs_main(VSIn i) {
     return o;
 }
 
-struct PacketBudget {
-    float2 pressure; // acceleration variance and frequency-weighted moment
-    float2 slopes;   // resolved crosswind and along-wind slope variance
-};
-
-// Gravity-capillary packets fill the angular and frequency intervals below
-// the geometry spacing. Their envelopes move at group speed d(omega)/dk,
-// while each carrier travels at phase speed omega/k. A complex envelope
-// gives each packet independent amplitude and phase without per-frame noise.
-// xy is surface slope, zw is the vertical acceleration in g and quadrature.
-float4 windPacket(float2 p, float3 footprint, float time, float wavelength,
-                  float2 direction, float phase, float slope, inout PacketBudget stats) {
-    float k = TAU / wavelength;
-    float along = dot(direction,footprint.xy);
-    // The finite-width packet spreads energy around its carrier. Include
-    // the envelope bandwidth on a very elongated grazing footprint.
-    float variance = along*along + footprint.z;
-    // The pixel and finite packet envelope both broaden the footprint.
-    // The residual budget receives all power removed by this filter.
-    float filter = exp((-1.0/16.0)*k*k*variance);
-    float tension = 0.000072*k*k;
-    float g = gravAccel();
-    float omega = sqrt((g+tension)*k);
-    float cg = (g+3.0*tension)/(2.0*omega);
-    float x = dot(direction,p);
-    float y = dot(float2(-direction.y,direction.x),p);
-    // Rotate the two low-frequency channels of the generated noise
-    // lattice away from the travel direction, elongating the crests.
-    float2 uv = float2(x-cg*time,y*0.92)/wavelength;
-    uv = float2(dot(uv,float2(0.8,0.6)),dot(uv,float2(-0.6,0.8)));
-    float4 texel = cloudNoiseTex.SampleLevel(sampNoise,uv*0.115+phase,0);
-    // Centre each quadrature on the generated 512x512 tile, then
-    // normalise to variance 1/2. A DC offset leaves parallel rows.
-    float2 envelope = (texel.rg-float2(0.51385,0.49457))*float2(4.497,4.126);
-    // Crests bend and disperse inside a packet. Advect this modulation
-    // at group speed alongside the two quadratures.
-    float ph = omega*time - x*k + phase;
-    float twist = 1.9*(texel.b-0.429);
-    envelope += float2(-envelope.y,envelope.x)*twist;
-    float c = cos(ph), s = sin(ph);
-    float2 z = float2(dot(envelope,float2(s,c)),dot(envelope,float2(c,-s)));
-    // RMS of the twisted complex envelope is 1.112 on this tile.
-    z *= (0.8994*slope)*filter;
-    float v = 0.5*slope*slope*filter*filter;
-    stats.pressure += v*float2(1.0,2.0*omega);
-    stats.slopes += direction*direction*v;
-    return float4(-direction*z.y,z);
-}
-
-float4 windPacket(float2 p, float3 footprint, float time, float wavelength,
-                  float2 direction, float phase, float slope) {
-    PacketBudget unused = {0,0};
-    return windPacket(p,footprint,time,wavelength,direction,phase,slope,unused);
-}
-
 float2 windSlope(float2 p, float3 footprint, float t, float depth, float energy,
                  float fill, float pixFoot, inout float4 moment, out float2 residual, out float strength) {
     float speed = u.wave.hdr[0].y;
     float rms = u.wave.hdr[0].z, tail = u.wave.hdr[1].w;
     float budget = tail*tail+fill;
-    float drive = min(u.p2.y*1.55,1.0)*sqrt(saturate(speed/1.5))*smoothstep(0.006,0.21,depth);
+    float drive = windDrive(speed,depth);
     float2 axes = float2(0.5,0.5)+float2(-0.1,0.1)*saturate(speed/1.5);
     // Long waves use a separate screen-space transition. Apply it
     // only to the part of the slope budget outside the short bands.
@@ -225,29 +211,29 @@ float2 windSlope(float2 p, float3 footprint, float t, float depth, float energy,
     // The largest packets add to the pressure moment that locates breaking.
     // Capillary waves affect only the interface normal.
     PacketBudget stats = {0,0};
-    float4 packet = windPacket(q,fp,t,4.87,normalize(float2( 0.92,0.39)),0.8,0.30,stats)
-                  + windPacket(q,fp,t,3.45,normalize(float2(-0.23,0.97)),3.3,0.41,stats)
-                  + windPacket(q,fp,t,2.23,normalize(float2(-0.81,0.53)),2.9,0.36,stats)
-                  + windPacket(q,fp,t,1.45,normalize(float2( 0.34,0.94)),3.6,0.45,stats);
+    float4 packet = surfaceBand(q,fp,t,0,stats)
+                  + surfaceBand(q,fp,t,1,stats)
+                  + surfaceBand(q,fp,t,2,stats)
+                  + surfaceBand(q,fp,t,3,stats);
     float2 dg = packet.xy;
     float2 pressure = stats.pressure;
     // Cull adjacent pairs at twice the longer squared wavelength.
     // Even the best-aligned amplitude then falls below exp(-pi^2/2).
     if (blur2 < 1.48) {
-        dg += windPacket(q,fp,t,0.86,normalize(float2(-0.85,0.52)),0.3,0.39,stats).xy
-            + windPacket(q,fp,t,0.56,normalize(float2( 0.10,1.00)),2.9,0.40,stats).xy;
+        dg += surfaceBand(q,fp,t,4,stats).xy
+            + surfaceBand(q,fp,t,5,stats).xy;
     }
     if (blur2 < 0.218) {
-        dg += windPacket(q,fp,t,0.33,normalize(float2( 0.63,0.78)),1.1,0.37,stats).xy
-            + windPacket(q,fp,t,0.23,normalize(float2(-0.32,0.91)),3.2,0.32,stats).xy;
+        dg += surfaceBand(q,fp,t,6,stats).xy
+            + surfaceBand(q,fp,t,7,stats).xy;
     }
     if (blur2 < 0.036) {
-        dg += windPacket(q,fp,t,0.134,normalize(float2(-0.65,0.76)),1.8,0.31,stats).xy
-            + windPacket(q,fp,t,0.086,normalize(float2( 0.81,0.58)),5.9,0.28,stats).xy;
+        dg += surfaceBand(q,fp,t,8,stats).xy
+            + surfaceBand(q,fp,t,9,stats).xy;
     }
     if (blur2 < 0.0041) {
-        dg += windPacket(q,fp,t,0.045,normalize(float2(-0.22,0.87)),4.4,0.24,stats).xy
-            + windPacket(q,fp,t,0.023,normalize(float2(-0.96,0.28)),0.6,0.19,stats).xy;
+        dg += surfaceBand(q,fp,t,10,stats).xy
+            + surfaceBand(q,fp,t,11,stats).xy;
     }
     // Gust and breaker modulation vanish continuously with the drive
     // and before the final packet leaves the projected footprint.
@@ -262,36 +248,6 @@ float2 windSlope(float2 p, float3 footprint, float t, float depth, float energy,
     // along its own direction. Filtered and skipped power stays in the lobe.
     residual = axes*(local+distant)-stats.slopes*variance;
     return (crossWind*dg.x + wind*dg.y)*strength;
-}
-
-// The determinant of the refracted ray map controls the irradiance on
-// the bed. Reuse the same travelling packets as the interface. The local
-// curvature is -k times the pressure quadrature along the carrier direction.
-float focusedSunlight(float2 bottom, float t, float depth, float pixCaust, float strength) {
-    float3 beam = waterSunDir(u.sunDir.xyz);
-    float path = depth / beam.y;
-    // Once the beam loses contrast, the ray-map determinant cannot change the bed light.
-    float contrast = noiseAA(pixCaust, 1.3) * (1.0-smoothstep(2.5,6.0,path));
-    if (contrast<=0.0) return 1.0;
-    float2 wind = u.wave.hdr[2].xy;
-    float2 surface = bottom + path*beam.xz;
-    float2 q = float2(dot(surface,float2(wind.y,-wind.x)),dot(surface,wind));
-    float3 fp = float3(0,0,pixCaust*pixCaust);
-    float2 d1 = normalize(float2(0.34,0.94));
-    float2 d2 = normalize(float2(-0.85,0.52));
-    float2 d3 = normalize(float2(0.10,1.00));
-    float bend = path * (beam.y-saturate(u.sunDir.y)/WATER_IOR) * strength;
-    float f1 = windPacket(q,fp,t,1.45,d1,3.6,0.45).z * (TAU/1.45);
-    float f2 = windPacket(q,fp,t,0.86,d2,0.3,0.39).z * (TAU/0.86);
-    float f3 = windPacket(q,fp,t,0.56,d3,2.9,0.40).z * (TAU/0.56);
-    float cf1 = bend*(f1*d1.x*d1.x + f2*d2.x*d2.x + f3*d3.x*d3.x);
-    float cf2 = bend*(f1*d1.y*d1.y + f2*d2.y*d2.y + f3*d3.y*d3.y);
-    float off = bend*(f1*d1.x*d1.y + f2*d2.x*d2.y + f3*d3.x*d3.y);
-    float ridge = abs((1.0-cf1)*(1.0-cf2)-off*off);
-    // Finite beam spread and integrated pixel width bound the gain on a fold.
-    float blur = 0.13 + 0.09*path + pixCaust;
-    float gain = sqrt((1.0+blur*blur)/(ridge*ridge+blur*blur));
-    return lerp(1.0,clamp(gain,0.36,2.8),contrast);
 }
 
 // Current-driven roughness, independent of wind. Two transported
@@ -364,7 +320,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     if (simW < 1.0 && wdepth > 0.0)
         oceanWaveField(p,t,wdepth,pixFoot,grad,crest,foamBreak,footprint,moment);
     float2 velS = simW * clamp(sw.gb / max(simH, 0.001), -3.0, 3.0);
-    float2 hg = i.simSlope * (1.0 - smoothstep(0.25,3.0,pixFoot));
+    float2 hg = i.simSlope.xy * (1.0 - smoothstep(0.25,3.0,pixFoot));
     if (simW > 0.001 && pixFoot < 0.24 && simH > 0.001 && (dot(velS,velS) > 0.0025 || bd.w > 0.002))
         hg += currentSlope(p,velS,t,simH,pixFoot,bd.w);
     float2 residual;
@@ -436,10 +392,12 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
             // Include the unresolved wave slope in the projected footprint.
             float radius = pixFoot + rDist * (pixelWidth / max(dist, 0.1)
                                                      + 2.0 * max(u.wave.hdr[1].w, 0.04));
-            float gain = causticGain(bedP, t, depthEff, radius);
+            float gain = solarEntry(L.y)*causticGain(bedP, t, depthEff, radius);
             float3 direct = sunRad * (saturate(L.y) * sh * gain / PI) * exp(-WATER_SIGMA * (depthEff / beam.y));
             float3 diffuse = skyAmb * 0.92 * exp(-WATER_KD * depthEff);
-            float3 sand = lerp(float3(0.38,0.34,0.27), sandBaseColor(bedP, 1.0), noiseAA(radius, 0.65));
+            float4 bulk = sandWorld[0].mat[MAT_SAND].p[2];
+            float3 sand = bulk.rgb*(1.0-bulk.w*float3(0.95,1.0,1.04));
+            if (radius<1.8) sand = lerp(sand,bedColour(bedP,radius),noiseAA(radius,0.65));
             float3 bottom = sand * (direct + diffuse);
             float3 w = exp(-WATER_SIGMA * rDist) * smoothstep(0.05, 0.35, F)
                      * (1.0-smoothstep(24.0, 36.0, rDist)) * smoothstep(0.0, 0.10, -R.y);
@@ -469,30 +427,37 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         return float4(applyUnderwaterFog(underCol, cam, wp, sunRadFull, skyAmb), 1.0);
     }
 
-    // The apparent substrate moves with the refracted ray. Trace to a
-    // locally planar bed, then band-limit detail over its projected image.
-    float3 sandAlb = float3(0.382,0.336,0.270);
+    // Intersect the refracted ray with the local tangent plane.
+    float4 bulk = sandWorld[0].mat[MAT_SAND].p[2];
+    float3 sandAlb = bulk.rgb*(1.0-bulk.w*float3(0.95,1.0,1.04));
     float focus = 1.0;
-    if (depthEff < 18.0 && pixFoot < 2.0) {
+    float rayDepth = depthEff;
+    if (depthEff<18.0 && pixFoot<1.8 && foamCoverage<1.0) {
         float3 T = refract(-V,N,1.0/WATER_IOR);
-        float2 bottom = p + T.xz * (depthEff / max(-T.y,0.20));
-        float bedFoot = max(pixFoot,depthEff*0.054);
+        float2 bedSlope = i.simSlope.zw*simW*(1.0-smoothstep(0.12,0.65,pixFoot));
+        float travel = bedRayLength(depthEff,-T.y,dot(T.xz,bedSlope));
+        float2 bottom = p + T.xz*travel;
+        rayDepth = travel*max(-T.y,0.20);
+        // Only unresolved surface slopes broaden the ray. The resolved
+        // motion belongs to the location of the footprint.
+        float nv = saturate(dot(N,V));
+        float nw = saturate(-dot(N,T));
+        float spread = slopeBend(rayDepth,nv,max(nw,0.1),WATER_IOR);
+        float variance = max(residual.x+residual.y,0.0);
+        float bedFoot = sqrt(pixFoot*pixFoot+spread*spread*variance);
         float bedAA = noiseAA(bedFoot,0.64)*(1.0-smoothstep(9.0,18.0,depthEff));
-        sandAlb = lerp(sandAlb,sandBaseColor(bottom,1.0),bedAA);
-        if (bedFoot < 0.035) {
-            float grain = vnoise2(bottom*31.0,447u);
-            sandAlb *= 1.0+(grain-0.5)*0.38*noiseAA(bedFoot,29.0);
-        }
-        if (depthEff > 0.02 && depthEff < 6.0 && bedFoot<0.6 && L.y>0.0 && sh>0.0 && strength>0.0)
-            focus = lerp(1.0,focusedSunlight(bottom,t,depthEff,bedFoot,strength),
-                         (1.0-foamCoverage)*smoothstep(0.02,0.18,depthEff)*bedAA);
+        if (bedAA>0.01) sandAlb = lerp(sandAlb,bedColour(bottom,bedFoot),bedAA);
+        if (sh>0.0 && bedFoot<0.45 && rayDepth<8.0)
+            focus = lerp(1.0,focusedSunlight(bottom,t,rayDepth,bedFoot,strength,lerp(grad,i.simSlope.xy,simW)),
+                         (1.0-foamCoverage)*bedAA);
     }
-    float3 sandBed = sandAlb * (sunRad * saturate(L.y) * sh * focus + E_sky * 0.92) / PI;
+    float3 bedSun = sandAlb*sunRad*(saturate(L.y)*sh*solarEntry(L.y)*focus/PI);
+    float3 sandBed = bedSun+sandAlb*(E_sky*(0.92/PI));
     float2 foamBubbles = float2(foamBlend.Gb, foamBlend.a_b);
     float3 col = shadeWaterSurfaceCore(p, wp, N, V, dist, depthEff, velS, foamCoverage, sedTint, t,
                                        sandBed, sunRad, skyAmb, L, sh, 1.0, uvS,
                                        skyTex, sampSky, reflTex, sampClamp,
-                                       foamBlend, foamBubbles, popOn, pixFoot, true, residual);
+                                       foamBlend, foamBubbles, popOn, pixFoot, true, residual,bedSun,rayDepth);
 
     float3 vdir = -V;
     float3 hazeCol = hazeColor(skyTex, sampSky, vdir);

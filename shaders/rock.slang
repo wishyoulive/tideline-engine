@@ -25,6 +25,7 @@ struct GasRecords { float4 pore[64]; }; // saturation, Celsius, Pa, released air
 [[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
 [[vk::binding(18, 0)]] SamplerState sampNoise;
 #include "cloud_shadow.slang"
+#include "water_packets.slangh"
 
 struct VSIn {
     [[vk::location(0)]] float3 pos : POSITION;
@@ -310,7 +311,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     float pixBed = 0.5 * (length(ddx(p)) + length(ddy(p)));
     if (camUnder && wDepth > 0.005) {
         float3 beam = waterSunDir(L);
-        caustic = causticGain(p, t, wDepth, pixBed);
+        caustic = solarEntry(L.y)*causticGain(p, t, wDepth, pixBed);
         depthT = exp(-WATER_SIGMA * (wDepth / beam.y));
         sunRad *= depthT * (caustic * saturate(L.y) / beam.y);
         amb = skyAmb * exp(-WATER_KD * wDepth) * 0.92;

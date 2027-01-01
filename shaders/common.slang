@@ -845,28 +845,6 @@ float3 applyUnderwaterFog(float3 col, float3 cam, float3 wp, float3 sunRad, floa
     return col * tr + waterBodyRadiance(dir, sunRad, skyAmb) * (1.0 - tr);
 }
 
-// Approximate focusing by a refracting surface. Two crossed short waves
-// modulate the ray bundle's area through the principal curvatures. A finite
-// source width, limited gain near folds and footprint filtering keep it stable.
-// Project along the in-water sun vector, so the pattern slides with depth.
-float causticGain(float2 p, float t, float depth, float footprint) {
-    float3 beam = waterSunDir(u.sunDir.xyz);
-    float path = depth / beam.y;
-    float2 q = p + path * beam.xz;
-    float2 wind = u.p12.xy;
-    float2 uv = float2(dot(q,wind), dot(q,float2(-wind.y,wind.x)));
-    float2 k = float2(6.6, 9.2);
-    float2 phase = float2(uv.x + 0.27*uv.y, uv.y - 0.27*uv.x)*k - t*sqrt(gravAccel()*k);
-    phase += 1.7 * sin(uv.yx * float2(2.6, 3.9) + t * float2(5.05, -6.19));
-    float activity = saturate(sqrt(max(u.p1.w, 0.0) * 0.125) * u.p2.y * 1.8);
-    float2 focus = min(path * float2(0.31, 0.40), float2(1.45)) * sin(phase) * activity;
-    float area = abs((1.0 - focus.x) * (1.0 - focus.y));
-    float softness = 0.12 + 0.055 * path;
-    float gain = rsqrt(area*area + softness*softness);
-    float visibility = noiseAA(footprint, 3.0) * (1.0 - smoothstep(6.0, 14.0, path));
-    return lerp(1.0, clamp(gain, 0.28, 3.2), visibility * activity * 0.72);
-}
-
 #include "foam.slang"
 
 // Shared physically-based water-surface shading used by BOTH the beach thin-film sheet
@@ -884,7 +862,8 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
                              Texture2D<float4> skyTex, SamplerState sampSky,
                              Texture2D<float4> reflTex, SamplerState sampClamp,
                              FoamSample foamState, float2 bubbles, float populationOn, float pixFoot,
-                             bool resolvedPackets = false, float2 slopeVariance = 0) {
+                             bool resolvedPackets = false, float2 slopeVariance = 0,
+                             float3 bedSun = 0, float rayDepth = -1.0) {
     float dep = max(depth,0.0);
     float roughMultiplier = clamp(u.p2.w / 0.09,0.30,4.0);
     // The ocean projects each packet into crosswind and along-wind slope
@@ -907,15 +886,24 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     // Spectral round trip to the substrate. Turbid mineral suspension
     // preferentially scatters warmer light and reduces bed visibility.
     float3 Vw = refract(-V,N,1.0/WATER_IOR);
-    float pathLen = dep/max(-Vw.y,0.2);
+    float column = rayDepth>=0.0 ? rayDepth : dep;
+    float pathLen = column/max(-Vw.y,0.2);
     float3 mineral = saturate(sedTint)*float3(0.38,0.49,0.61);
-    float3 trans = exp(-(WATER_KD*dep + WATER_OPT_C*pathLen
-                         + mineral*(dep+pathLen)));
+    float3 trans = exp(-(WATER_KD*column + WATER_OPT_C*pathLen
+                         + mineral*(column+pathLen)));
     float3 Ed = sunRad*(saturate(L.y)*sh) + skyAmb*(0.92*PI);
     float3 Rinf = lerp(WATER_RRS*float3(1.6,2.2,1.9),
                        float3(0.061,0.054,0.038),saturate(sedTint));
     float3 L_inf = Ed*Rinf;
     float3 underwater = lerp(L_inf,bedLit,trans);
+    if (rayDepth>=0.0) {
+        // The direct beam travels obliquely to the bed. The hemispherical
+        // skylight uses diffuse attenuation over the vertical column.
+        float sunPath = column/waterSunDir(L).y;
+        float3 directT = exp(-(WATER_OPT_C+mineral)*(sunPath+pathLen));
+        float3 returnSun = sunRad*(saturate(L.y)*sh)*Rinf;
+        underwater += (directT-trans)*(bedSun-returnSun);
+    }
     // Sunlight through the wave face on the side opposite the observer.
     float against = saturate(-dot(V,L));
     float slope = saturate(1.0-N.y);

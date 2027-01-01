@@ -28,7 +28,7 @@ The wind term uses the excess wind-driven area only where a local breaker has en
 
 ## Light transport and limits
 
-Both the thin shore sheet and the ocean use the shared water optics. The fragment shader attenuates the light path to the bed and the refracted path back to the observer. Suspended sediment increases extinction. A refracted ray samples the local sand plane. The curvature of three of the short-wave packets changes the area of the direct solar beam on the bed, producing filtered caustics. Surface reflections combine sky, a planar reflection and a masked solar glint. Dry, transparent ocean fragments leave depth untouched for the later sky pass.
+Both the thin shore sheet and the ocean use the shared water optics. The fragment shader attenuates the light path to the bed and the refracted path back to the observer. Suspended sediment increases extinction. A refracted ray intersects a local bed tangent. The curvature of five travelling packets changes the concentration of the direct solar beam. [Coastal optics](COAST_OPTICS.md) describes the footprint, slant paths, spectral dispersion and regression checks. Surface reflections combine sky, a planar reflection and a masked solar glint. Dry, transparent ocean fragments leave depth untouched for the later sky pass.
 
 The foam shader derives radius from gas and count. A two-stream slab gives the reflected and transmitted light for the locally covered fraction. The material labels guide connected patches and smaller packed films, with details filtered out as the projected pixel grows. Entrained bubbles also scatter light below the surface.
 

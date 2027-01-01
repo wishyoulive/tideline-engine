@@ -75,6 +75,8 @@ CASES = {
     "tree_form": ["tests/tree_form.cpp", "src/render/forest_mesh.cpp",
                   "src/physics/engine/woody_contact.cpp", *PLANTS],
     "ground_mesh": ["tests/ground_mesh.cpp", "src/render/ground_mesh.cpp"],
+    "seabed_light": ["tests/seabed_light.cpp", "src/render/radiometry.cpp",
+                     "src/physics/engine/optics.cpp", "src/physics/engine/spectral_rt.cpp"],
     "ground_cover": ["tests/ground_cover.cpp", "src/world/ground_cover.cpp", *WORLD],
     "litter": ["tests/litter.cpp", "src/render/litter.cpp"],
     "woody_contact": ["tests/woody_contact.cpp", "src/physics/engine/woody_contact.cpp", *PLANTS],

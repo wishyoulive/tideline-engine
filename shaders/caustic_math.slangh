@@ -1,0 +1,58 @@
+// Geometric optics shared with the numerical checks in tests/seabed_light.cpp.
+// A beam crossing a graph y=eta(q) lands at q-depth*beta in a flat column.
+// For small surface slopes, its displacement per unit slope is
+// bend*(I + beta beta^T) where beta is the horizontal ray per metre of fall.
+#ifdef __cplusplus
+#include <algorithm>
+#include <cmath>
+namespace tl::optics {
+using std::max;
+using std::min;
+using std::sqrt;
+#endif
+
+inline float slopeBend(float depth, float cosineAir, float cosineWater, float index) {
+    return depth*max(0.0f,1.0f-cosineAir/(index*cosineWater));
+}
+
+// A ray from above crosses the local tangent bed with vertical depth h.
+// Reject a nearly parallel tangent extrapolation beyond its local support.
+inline float bedRayLength(float h, float down, float rise) {
+    float bounded = max(-0.33f*down,min(0.5f*down,rise));
+    return h/max(0.20f,down+bounded);
+}
+
+// Filter the curvature before estimating convergence. The disc has
+// per-axis variance radius^2/4. For the residual slopes, average the
+// squared transverse and longitudinal responses to a unit perturbation
+// (1 and sec^4(theta_water)) over both axes. The solar disc contributes
+// angular derivatives 1/(n*cos(B)) and cos(A)/(n*cos(B)^3). Use a
+// uniform RGB index interval along the direction of dispersion alone.
+inline float beamVariance(float depth, float cosineWater, float index,
+                          float span, float solarRadius, float slopeSpread) {
+    float s2 = 1.0f-cosineWater*cosineWater;
+    float mu2 = max(0.0f,1.0f-index*index*s2);
+    float sec2 = 1.0f/(cosineWater*cosineWater);
+    float base = depth/(index*cosineWater);
+    float source = base*solarRadius;
+    float dispersion = base*sec2*span;
+    float residual = 0.25f*slopeSpread*slopeSpread*(1.0f+sec2*sec2);
+    return residual + 0.125f*source*source*(1.0f+mu2*sec2*sec2)
+         + dispersion*dispersion*s2/24.0f;
+}
+
+// The first variation of 1/det(J) is the convergence of the ray map.
+// Approximate both principal contractions by c/2. The second order
+// expansion of 1/(1-c/2)^2 is 1+c+3c^2/4. Centre the quadratic term on
+// its expected value to preserve unit mean even near geometric folds.
+// Independent phases have E[c]=0 and E[c*c]=variance. Limiting the RMS
+// before evaluating the moment keeps its minimum above 1/4.
+inline float focusedFlux(float convergence, float variance) {
+    float scale = 1.0f/sqrt(1.0f+2.0f*variance);
+    float c = convergence*scale;
+    return 1.0f+c+0.75f*(c*c-variance*scale*scale);
+}
+
+#ifdef __cplusplus
+} // namespace tl::optics
+#endif

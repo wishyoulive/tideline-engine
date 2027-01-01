@@ -512,6 +512,7 @@ def test_static():
                 "src/physics/engine/coastal.cpp", "src/render/renderer.cpp",
                 "shaders/coast_gpu_sim.slang", "shaders/coast_gpu_shore.slang",
                 "shaders/common.slang", "shaders/terrain.slang",
+                "shaders/water_packets.slangh", "shaders/caustic_math.slangh",
                 "shaders/ocean.slang", "shaders/particles.slang", "shaders/particles_sim.slang", "build.py"]:
         fp = os.path.join(ROOT, rel)
         if os.path.isfile(fp):
@@ -520,7 +521,7 @@ def test_static():
     # fake swash look-dev symbols must be gone
     fake = []
     for fn in sorted(os.listdir(shaders)):
-        if fn.endswith((".slang", ".slang.h", ".hlsl")):
+        if fn.endswith((".slang", ".slang.h", ".slangh", ".hlsl")):
             txt = open(os.path.join(shaders, fn), encoding="utf-8", errors="replace").read()
             for sym in ["swashEdge", "swashEdgeLag", "swashFoam", "breakDepth", "filmShore", "edgeLens", "puddleMask", "maxRun"]:
                 if re.search(r"\b" + sym + r"\b", txt):
@@ -1402,8 +1403,16 @@ def test_world_quality():
                 "smoothstep(0.02, 0.34, depthEff)" in ocean and "canonicalCapillaryWetness(wp.y, sea, capLen)" in terr, "")
     SUITE.check(tid, "world.cpp adds meso relief, berm/runnel, drainage gullies and headland terraces",
                 all(s in world for s in ["berm", "meso", "gully", "wp_terrace"]), "")
-    SUITE.check(tid, "ocean caustics use AA ridged network (not isolated aliased dots)",
-                "pixCaust" in ocean and "cf1" in ocean and "ridge" in ocean and "noiseAA(pixCaust, 1.3)" in ocean, "")
+    with open(os.path.join(shaders, "water_packets.slangh"), encoding="utf-8") as source:
+        packets = source.read()
+    with open(os.path.join(shaders, "rock.slang"), encoding="utf-8") as source:
+        rock = source.read()
+    SUITE.check(tid, "surface normals and filtered seabed irradiance use the same wave packets",
+                all('#include "water_packets.slangh"' in shader for shader in (ocean, terr, rock)) and
+                all("focusedSunlight(" in shader for shader in (ocean, terr)) and "causticGain(" in rock and
+                "surfaceBand(" in ocean and "bedRayLength(" in ocean and
+                all(x in packets for x in ("surfaceBand(", "rayBand(", "beamVariance(", "focusedFlux(",
+                                             "footprint*footprint", "unresolvedPower(")), "")
 
     name = "world_aerial"
     shot = rel_out(name + ".png")
