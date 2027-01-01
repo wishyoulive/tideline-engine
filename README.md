@@ -198,6 +198,9 @@ version.
   Try `--seed 1337 --surface 45 -30` for coastal pines or `--surface 0 -15` for palms.
 - [Sea spray](docs/MARINE_AEROSOL.md) travels with the wind, collects in
   droplets, falls in rain and snow, and changes haze and soil salinity.
+- [Incoming swell](docs/INCIDENT_WAVES.md) reaches the sand during the first
+  few seconds. The starting waves redistribute the existing water. Breaking,
+  run-up and stranded foam then come from the shallow-water solver.
 
 ### Planetary and physics rebuild through `a27ea8e`
 

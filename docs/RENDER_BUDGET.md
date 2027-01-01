@@ -264,3 +264,23 @@ The terrain vertex stage now shares one estimate of diffuse sky irradiance
 across each triangle. Mineral selection reuses lattice coordinates and
 defers work on grains smaller than the pixel footprint. Main and reflected
 images matched byte for byte across 18 paired captures on RADV.
+
+## Ocean and river draw time
+
+The test below isolates the water shader changes from `d4fb856` on the earlier
+`0736b55` scene. The vertex stage supplies a shared estimate of diffuse sky
+irradiance. The fragment stage skips reads that cannot affect the result
+in fully wet cells, empty foam and fully shadowed areas. The separate
+depth pass and simulation did the same work on both builds.
+
+| Golden shore | Water before | Water after | GPU frame before | GPU frame after |
+| --- | ---: | ---: | ---: | ---: |
+| 1280 × 720 | 2.932 ms | 2.702 ms | 22.38 ms | 21.80 ms |
+| 3840 × 2160 | 21.907 ms | 20.017 ms | 129.66 ms | 127.72 ms |
+
+Each entry is the median of three Linux RADV runs on a Radeon RX 640
+with seed 1337, preset 1, 60 Hz and eight warmup steps. The 720p test
+used 16 settling and 50 measured frames. The 4K test used six settling
+and 20 measured frames. All 58 main and reflected images matched byte
+for byte across 29 views, including underwater, live rain, offshore
+breaking, legacy foam, the river mouth and an inland channel.
