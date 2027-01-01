@@ -72,6 +72,39 @@ foliage, water, sky, particles, bloom and output. `--hz 60` fixes the simulated
 time per frame. Frame rate is measured separately. Use `--settle` to exclude
 initial scale changes and `--frames` to select the measured interval.
 
+## Coupled swash and shoreline cost
+
+The GPU can advance both fields in one dispatch. The fused kernel carries
+water, sediment and foam in registers across the two updates. It uses the
+existing two descriptor sets and requires room for seven storage images.
+Devices with smaller limits, or a failed pipeline creation, keep the separate
+kernels. Inland scenes that only need the ground update also use a separate
+dispatch. The numerical grid remains 1024 × 640.
+
+On a Radeon RX 640 with RADV, seed 1337, preset 1, 432 × 240 output,
+eight warmup frames and four alternating runs of 60 steady samples per
+build, the GPU timestamps gave these results against `d8ac760`.
+
+| Simulation rate | Substeps | Previous median | Fused median | Previous p95 | Fused p95 |
+|---|---:|---:|---:|---:|---:|
+| 60 Hz | 2 | 5.16 ms | 4.19 ms | 5.18 ms | 4.22 ms |
+| 30 Hz | 4 | 10.27 ms | 8.32 ms | 10.30 ms | 8.34 ms |
+
+The comparison included wet fronts, channels, storms, dry cells and seeded
+foam. Twenty normal-friction scenes produced byte-identical saves and all
+five grid images on the RX 640. Eight paired runs forced the fallback and
+one used software Vulkan with the same result.
+
+Wave speed alone can underestimate the steps needed for strong drag. The
+adaptive solver now limits momentum loss in a representative 1 cm critical
+flow to 25% per step, subject to the full reference step budget. At Manning
+roughness 0.2 the channel requires six substeps at 30 Hz. Its 99.9th
+percentile wet speed moved from 1.686 to 0.961 m/s. The 18-step reference
+gave 0.941 m/s. The rough-channel cost rose from 8.74 to 13.08 ms versus
+19.56 ms at the conservative CFL limit. Ordinary beach timings stayed the
+same. Run T3 and T6 in `tests/run_swash_tests.py` to check convergence
+and friction.
+
 ## Tiled shadows
 
 The atlas has four independently cached square depth tiles. The innermost
