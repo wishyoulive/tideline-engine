@@ -173,6 +173,122 @@ void testDamBreak() {
     check(hmax <= 1.2 && hmin >= 0.0 && allFinite(sim), "dam break: bounded finite solution", hmax, "m");
 }
 
+// A monochromatic travelling mode on a uniform shelf crosses exactly two
+// wavelengths in this strip. Its phase, energy partition and net volume
+// are independent checks on the incident-wave initial condition.
+void testIncidentStart() {
+    const int nx=8, ny=128;
+    const double dx=0.25, gravity=9.81, depth=4.0, c=std::sqrt(gravity*depth);
+    const double omega=4*PI*c/(ny*dx);
+    CoastalWaveForcing wf;
+    wf.enabled=true; wf.count=1;
+    wf.comp[0]={0.08,omega*omega/gravity,0,1,omega,0,1};
+    auto start=[&](CoastalSim& s,double t){
+        s.init(nx,ny,0,-11,dx,gravity,std::vector<double>(nx*ny,-depth),std::vector<CoastalMaterial>(nx*ny),0);
+        s.setInitialState(0,0,0.2);
+        s.superposeIncidentWaves(wf,t);
+    };
+    CoastalSim a,b;
+    start(a,0);
+    start(b,PI/(2*omega));
+    const auto& g=*a.grid;
+    double pe=0, ke=0, phaseError=0;
+    for (int j=0;j<ny;++j) {
+        int k=j*nx;
+        double eta=g.h[k]-depth;
+        pe+=gravity*eta*eta;
+        ke+=g.qy[k]*g.qy[k]/g.h[k];
+        double later=b.grid->h[((j+ny/8)%ny)*nx];
+        phaseError=std::max(phaseError,std::abs(later-g.h[k]));
+    }
+    check(phaseError<1e-6 && g.qy[0]<0,"start time advances a shoreward wave",phaseError,"m");
+    check(pe>0.2 && std::abs(ke-pe)<0.01*pe,"travelling wave kinetic and potential energy",ke/pe);
+    check(std::abs(a.volume()-nx*ny*dx*dx*depth)<1e-6,"wave start preserves still volume",a.volume(),"m3");
+    check(a.foamAirVolume()==0,"no initial air added to wave field",a.foamAirVolume(),"m3");
+
+    std::vector<double> bed(nx*ny);
+    for(int j=0;j<ny;++j) for(int i=0;i<nx;++i)
+        bed[j*nx+i]=(i==0 && j==30) ? 2.0 : -depth+0.04*j;
+    for(double tide:{-0.45,0.65}){
+        CoastalSim s;
+        s.init(nx,ny,0,-11,dx,gravity,bed,std::vector<CoastalMaterial>(nx*ny),tide);
+        s.setInitialState(0,tide,0.2);
+        const auto still=hashSim(s);
+        const double volume=s.volume();
+        wf.comp[0].flags=4;
+        s.superposeIncidentWaves(wf,7.0);
+        check(still==hashSim(s),"normal-only wave leaves water at rest",tide,"m tide");
+        wf.comp[0].flags=1; wf.comp[0].amp=0.65;
+        s.superposeIncidentWaves(wf,7.0);
+        bool bounded=true;
+        for(int k=0;k<nx*ny;++k){
+            double h0=std::max(0.0,tide-bed[k]);
+            bounded &= std::abs(s.grid->h[k]-h0)<=0.441*h0;
+            if(k%nx==0 && k/nx>30)
+                bounded &= s.grid->h[k]==h0 && s.grid->qy[k]==0;
+        }
+        check(allFinite(s) && bounded && s.maxSpeed()>0,"depth cap and sheltered water",tide,"m tide");
+        check(std::abs(s.volume()-volume)<1e-6,"shoaling preserves tide volume",s.volume()-volume,"m3");
+    }
+}
+
+// Re-initialising a calm shelf at a different sea level must move
+// the wet/dry boundary without leaving the previous tide's current.
+void testCalmTides() {
+    constexpr int nx=16, ny=64;
+    std::vector<double> bed(nx*ny);
+    for(int j=0; j<ny; ++j) for(int i=0; i<nx; ++i)
+        bed[j*nx+i]=(j-32)*0.0625;
+    CoastalSim s;
+    s.init(nx,ny,0,0,0.25,9.81,bed,std::vector<CoastalMaterial>(nx*ny),0);
+    s.params.windSpeed=s.params.infiltration=s.params.evaporation=s.params.drainage=0;
+    s.waves.enabled=true;
+    s.waves.count=1;
+    s.waves.comp[0]={0,0.05,0,1,0.7,0,1};
+    for(double tide : {0.625,-0.375}) {
+        s.waves.seaLevel=tide;
+        s.setInitialState(0,tide,0.2);
+        s.superposeIncidentWaves(s.waves,1.0);
+        const double initial=s.volume();
+        for (int i=0; i<20; ++i) s.step(1.0/30,1.0+(i+1)/30.0);
+        check(std::abs(s.volume()-initial)<1e-8 && s.foamAirVolume()==0 && s.maxSpeed()<1e-8,
+              "calm tide keeps water at rest",tide,"m tide");
+    }
+}
+
+// Closed basin. A diagonal standing mode challenges both face directions
+// at once. There is no source of momentum or energy in this experiment.
+void testStandingWaveEnergy() {
+    constexpr int n=32;
+    constexpr double depth=4, dx=0.25, gravity=9.81;
+    const double dt=0.33*dx/std::sqrt(gravity*depth);
+    CoastalSim sim;
+    auto& p=sim.params;
+    p.substeps=1;
+    p.windSpeed=p.foamGen=p.friction=p.turbCs=0;
+    p.infiltration=p.evaporation=p.drainage=0;
+    sim.init(n,n,0,0,dx,gravity,std::vector<double>(n*n,-depth),std::vector<CoastalMaterial>(n*n),0);
+    auto& g=*sim.grid;
+    for (int j=0; j<n; ++j) for (int i=0; i<n; ++i)
+        g.h[j*n+i]=depth+0.02*std::cos(4*PI*(i+0.5)/n)*std::cos(4*PI*(j+0.5)/n);
+    auto energy=[&](){
+        double sum=0;
+        for (int k=0; k<n*n; ++k) {
+            double eta=g.h[k]-depth;
+            sum+=gravity*eta*eta+(g.qx[k]*g.qx[k]+g.qy[k]*g.qy[k])/g.h[k];
+        }
+        return sum;
+    };
+    const double initial=energy();
+    double peak=0;
+    for(int i=0; i<60; ++i) {
+        sim.step(dt,(i+1)*dt);
+        peak=std::max(peak,energy()/initial);
+    }
+    check(allFinite(sim) && peak<1.05,"standing wave energy never amplifies",peak,"peak/initial");
+    check(energy()>0.2*initial,"resolved standing wave survives",energy()/initial,"final/initial");
+}
+
 void testIncidentWavesAndDeterminism() {
     const int nx = 80, ny = 64;
     const double cell = 1.0;
@@ -285,6 +401,9 @@ int main() {
     testRainFilm();
     testFilmMomentum();
     testDamBreak();
+    testIncidentStart();
+    testCalmTides();
+    testStandingWaveEnergy();
     testIncidentWavesAndDeterminism();
     testExnerConservation();
     testFoamStranding();

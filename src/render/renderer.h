@@ -108,7 +108,7 @@ public:
     bool stampFootprint(float worldX, float worldZ, float yawRad, float strength, float wetness);
     int footprintStampCount() const { return footprintStamps; }
     // Swash shallow-water simulation (compute kernel swash_step_main, ping-pong RGBA32F state/bed).
-    void initSwash(const std::string& mode, float seaLevel);
+    void initSwash(const std::string& mode, float seaLevel, double startTime=0);
     void stepSwash(double time, float dt);
     // Batched swash stepping: compute substep count, then record ALL substeps into one command
     // buffer (no per-substep queue submits / waits). Updates swashCur; caller refreshes scene

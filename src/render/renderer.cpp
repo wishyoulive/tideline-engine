@@ -1,5 +1,6 @@
 #include "sim/checkpoint.h"
 #include "sim/river.h"
+#include "physics/engine/incident_waves.h"
 #include "world/surface_river.h"
 #include "physics/engine/timestep.h"
 #include "physics/engine/succession.h"
@@ -3010,7 +3011,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     if(!gpu) return false;
     auto& g = *gpu;
     if(allowFeedback && adaptive.fps>0 && !updateTargets(submittedMs)) return false;
-    if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0), time);
     beginProfile();
     consumeProbes();
     prepareDetail(cam);
@@ -3243,7 +3244,9 @@ void Renderer::startCpuFallback(const char* reason){
     fprintf(stderr,"[coast] CPU fallback active (%s): grid=%dx%d cell=%.3f\n", reason ? reason : "", COAST_CPU_NX, COAST_CPU_NZ, COAST_CPU_CELL);
     coast = std::make_unique<CoastWorldSim>();
     if(!coast->init(*world, swashInitModeName(swashInitMode), (float)Params::I().get("ocean.tide", 0.0), (double)Params::I().get("shore.capillary", 0.2))) return;
-    if(swashInitMode == SwashInitMode::Beach) coast->applyInitialWaveField(waveData.f);
+    if(swashInitMode==SwashInitMode::Beach && Params::I().get("swash.initialWaves",1)>0.5 &&
+       Params::I().get("swash.enabled",1)>0.5)
+        coast->applyInitialWaveField(waveData.f,waterClock);
     // Upsample CPU base elevation into full-res swashElevTex.
     {
         const size_t nGpu = (size_t)SWASH_NX * (size_t)SWASH_NZ;
@@ -3273,7 +3276,8 @@ void Renderer::startCpuFallback(const char* reason){
     writeSceneSwashDescriptors();
 }
 
-void Renderer::initSwash(const std::string& mode, float seaLevel){
+void Renderer::initSwash(const std::string& mode, float seaLevel, double startTime){
+    waterClock=float(startTime);
     waveStep = {};
     openOcean = false;
     dryWaterGrids = false;
@@ -3331,6 +3335,27 @@ void Renderer::initSwash(const std::string& mode, float seaLevel){
     std::vector<float> state, bed;
     float hExtra = std::fabs(sp.inflowMean) + std::fabs(sp.inflowAmp) + std::fabs(sp.inflowAmp2) + 0.5f;
     SwashInitResult r = buildSwashInitialState(*world, m, seaLevel, sp.inflowMean, hExtra, state, bed, &elev);
+    if(m==SwashInitMode::Beach && !world->surfaceMode() && !world->riverMode() &&
+       sp.enabled>0.5f && Params::I().get("swash.initialWaves",1)>0.5){
+        const auto waves=CoastWorldSim::forcing(waveData.f,seaLevel);
+        phys::seedBeachWaves(waves,waterClock,SWASH_NX,SWASH_NZ,SWASH_X0,SWASH_CELL,
+            sp.gravity,sp.minDepth,sp.maxSpeed,
+            [&](size_t k){ return state[k*4]; },
+            [&](size_t k,double h,double qx,double qz){
+                state[k*4]=float(h);
+                state[k*4+1]=float(qx);
+                state[k*4+2]=float(qz);
+            });
+        r.volumeM3=0;
+        r.maxDepth=0;
+        r.wetCells=0;
+        for(size_t k=0;k<n;++k){
+            float h=state[k*4];
+            r.volumeM3+=h*swashCellArea();
+            r.maxDepth=std::max(r.maxDepth,h);
+            r.wetCells+=h>1e-3f;
+        }
+    }
     std::vector<float> foam(n * 4, 0.0f), foamAux(n * 4, 0.0f);
     {
         float iFt = std::max(0.0f, sp.foamInitFt), iFr = std::max(0.0f, sp.foamInitFr), iGb = std::max(0.0f, sp.foamInitGb);
@@ -3424,7 +3449,7 @@ int Renderer::swashSubstepsFor(float dt){
     if(!gpu || !world) return 0;
     auto& P = Params::I();
     if(P.get("swash.enabled", 1.0) < 0.5) return 0;
-    if(!swashInited) initSwash("beach", (float)P.get("ocean.tide", 0.0));
+    if(!swashInited) initSwash("beach", (float)P.get("ocean.tide", 0.0), waterClock);
     if(!(dt > 0.0f)) return 0;
     if(openOcean || !(P.get("core.gravity",9.81)>0)){
         // Shallow water is invalid at oceanic depths. Its gravity-wave
@@ -4220,7 +4245,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     if(!gpu || !swapchainReady) return false;
     auto& g = *gpu;
     swapOutOfDate = false;
-    if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0));
+    if(!swashInited) initSwash("beach", (float)Params::I().get("ocean.tide", 0.0), time);
     // Advance the CPU air column while the preceding offscreen draws run.
     // It only needs the last catchment budget. Mapped uploads and both
     // shoreline readbacks still occur after the fence.

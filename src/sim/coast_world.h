@@ -23,7 +23,8 @@ public:
 
     bool init(const World& world, const std::string& mode, float seaLevel, double capillary);
     static phys::CoastalMaterial materialAt(const World& world,double x,double z);
-    void applyInitialWaveField(const float waveUbo[23][4]);
+    static phys::CoastalWaveForcing forcing(const float waveUbo[23][4], double seaLevel);
+    void applyInitialWaveField(const float waveUbo[23][4], double time);
     void applyRiverCurrent();
     void readParams();
     void receiveRunoff(const phys::Hydrology& source);

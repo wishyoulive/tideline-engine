@@ -329,17 +329,16 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                   consoleCols(ui));
 
     if(opt.loaded) renderer.restoreTerrain(session);
-    renderer.initSwash(opt.simInit, P.getf("ocean.tide", 0.0));
+    const double startTime = opt.loaded ? session.time : world.presets[(size_t)presetIdx - 1].time - 3.0;
+    renderer.initSwash(opt.simInit, P.getf("ocean.tide", 0.0), startTime);
     {
-        const auto& pre = world.presets[(size_t)presetIdx - 1];
-        const double tBase = pre.time;
         for(int i = 0; i < opt.warmup; ++i){
-            double tw = tBase - 3.0 + i * (1.0 / 30.0);
+            double tw = startTime + i * (1.0 / 30.0);
             renderer.simParticles(tw, 1.0f / 30.0f);
             renderer.stepSwash(tw, 1.0f / 30.0f);
         }
     }
-    double tSim = world.presets[(size_t)presetIdx - 1].time - 3.0 + opt.warmup / 30.0 + 0.016;
+    double tSim = startTime + opt.warmup / 30.0 + 0.016;
     if(opt.loaded){
         if(!renderer.restoreSession(session)){
             renderer.shutdown(); gpu.shutdown(); windowDestroy(win);

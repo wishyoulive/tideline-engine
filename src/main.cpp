@@ -142,7 +142,8 @@ static void defineParams(bool interactive){
     P.define("player.tissue.skin.toughness", 3500.0, "J/m^2", "Skin tear energy per area", 0.0, 1e30);
     P.define("core.gravity", 9.81, "m/s^2", "Gravitational acceleration at the active world surface", -1e6, 1e6);
 
-    // ---- Swash shallow-water simulation (all read fresh every step; see docs/SWASH_SIM.md) ----
+    // ---- Swash shallow-water simulation (see docs/SWASH_SIM.md) ----
+    P.define("swash.initialWaves", 1, "1", "Start beach water with the incident wave field (0 starts from rest)", 0, 1);
     P.define("swash.enabled", 1.0, "1", "Enable the new physics-engine coastal/shallow-water simulation stepping", 0.0, 1.0);
     P.define("physics.gpu", 1.0, "1", "Coastal physics backend: 1 = GPU compute with automatic CPU fallback, 0 = force CPU fallback", 0.0, 1.0);
     P.define("physics.live", 1.0, "1", "Step all live physics modules (weather, spectral, acoustics, thermo, hydro, rigid, FEM, Maxwell, planet, quantum)", 0.0, 1.0);
@@ -575,7 +576,8 @@ int main(int argc, char** argv){
     });
     if(!loadPath.empty()) renderer.restoreTerrain(session);
     // swash initial condition (after --exec so params like ocean.tide influence it)
-    renderer.initSwash(simInit, P.getf("ocean.tide", 0.0));
+    const double startTime = loadPath.empty() ? pre.time - 3.0 : session.time;
+    renderer.initSwash(simInit, P.getf("ocean.tide", 0.0), startTime);
     if(!loadPath.empty() && !renderer.restoreSession(session)){
         renderer.shutdown();
         gpu.shutdown();
@@ -588,13 +590,12 @@ int main(int argc, char** argv){
         return 4;
     }
     // warmup before capture: particles AND swash advance at the same 1/30 s cadence (deterministic)
-    double tBase = pre.time;
     for(int i=0;i<warmup;i++){
-        double tw = tBase - 3.0 + i*(1.0/30.0);
+        double tw = startTime + i*(1.0/30.0);
         renderer.simParticles(tw, 1.0f/30.0f);
         renderer.stepSwash(tw, 1.0f/30.0f);
     }
-    double tFinal = !loadPath.empty() ? session.time : tBase - 3.0 + warmup*(1.0/30.0) + 0.016;
+    double tFinal = !loadPath.empty() ? session.time : startTime + warmup*(1.0/30.0) + 0.016;
     // Prime pipelines, the atmosphere LUT and the shadow cache before measuring.
     // Headless renderFrame waits for queue completion. Exclude PNG readback and encoding.
     using Clock = std::chrono::steady_clock;

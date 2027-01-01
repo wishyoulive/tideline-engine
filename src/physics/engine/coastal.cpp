@@ -4,6 +4,7 @@
 // sediment transport + conservative Exner bed exchange, canonical wetness/compaction/armouring,
 // bubble-population foam (FluidGrid2D) and stranding/re-entrainment.
 #include "physics/engine/coastal.h"
+#include "physics/engine/incident_waves.h"
 #include "physics/engine/range_workers.h"
 
 #include <algorithm>
@@ -90,20 +91,6 @@ inline double mcLimiter(double a, double b) {
     if (a * b <= 0.0) return 0.0;
     double s = a > 0.0 ? 1.0 : -1.0;
     return s * std::min(std::min(2.0 * std::fabs(a), 2.0 * std::fabs(b)), 0.5 * std::fabs(a + b));
-}
-inline double waveDispersionShoal(double k0, double depth, double& ks) {
-    double h = std::max(depth, 0.02);
-    double y = k0 * h;
-    if (y >= 4.5) { ks = 1.0; return k0; }
-    double t0 = std::tanh(std::max(y, 1e-4));
-    double corr = 1.0 + t0 * (1.0 - t0) * (0.14227804 + 0.13773981 * t0);
-    double kl = k0 * corr / std::sqrt(std::max(t0, 1e-5));
-    double kh = kl * h;
-    if (kh >= 4.5) { ks = 1.0; return kl; }
-    double tk = std::max(std::tanh(kh), 1e-4);
-    double base = std::max(1.0 + kh * (1.0 / tk - tk), 0.01);
-    ks = clampd((1.0 / std::sqrt(base)) * (1.0 / std::sqrt(std::sqrt(tk))), 0.45, 4.0);
-    return kl;
 }
 inline double foamRadiusFrom(double gas, double number) {
     if (gas <= 1e-14 || number <= 1e-9) return 0.0;
@@ -194,6 +181,16 @@ void CoastalSim::initWork() {
 
 void CoastalSim::superposeIncidentWaves(const CoastalWaveForcing& wf, double time) {
     if (!grid || !wf.enabled) return;
+    if (!params.oceanEdges) {
+        seedBeachWaves(wf,time,nx,ny,x0,cell,gravity,params.minDepth,params.maxSpeed,
+            [&](size_t k){ return grid->h[k]; },
+            [&](size_t k,double h,double qx,double qz){
+                grid->h[k]=h;
+                grid->qx[k]=qx;
+                grid->qy[k]=qz;
+            });
+        return;
+    }
     const double chopA = 0.55 * clampd(wf.chop, 0.0, 2.0);
     for (int j = 0; j < ny; ++j) {
         const double z = z0 + (static_cast<double>(j) + 0.5) * cell;
@@ -462,7 +459,14 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
             for (int j = j0; j < j1; ++j) for (int i = 0; i < NX; ++i) {
                 const size_t k = static_cast<size_t>(j) * NX + i;
                 Slope s = slopeAt(i, j, stride);
-                slopeEta[k] = s.de; slopeU[k] = s.du; slopeV[k] = s.dv;
+                // Same half-step domain of dependence as GPU slopeFor.
+                double trace = 1.0;
+                if (h[k] > params.minDepth) {
+                    double speed = (std::abs(qx[k])+std::abs(qy[k]))/h[k]
+                                 + (4.0/3.0)*std::sqrt(gravity*h[k]);
+                    trace = std::max(0.0, 1.0-speed*dtInvDx);
+                }
+                slopeEta[k] = trace*s.de; slopeU[k] = trace*s.du; slopeV[k] = trace*s.dv;
             }
         });
     };
@@ -612,13 +616,12 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 const size_t k = static_cast<size_t>(j) * NX + i;
                 const double hc = h[k];
                 if (!(hc > params.minDepth)) {
-                    qx2[k] = 0.0; qy2[k] = 0.0; ux_[k] = 0.0; vz_[k] = 0.0;
+                    qx[k] = 0.0; qy[k] = 0.0; ux_[k] = 0.0; vz_[k] = 0.0;
                     strain_[k] = 0.0; nuT_[k] = 1e-5; breakInt_[k] = 0.0; theta_[k] = 0.0;
                     continue;
                 }
                 const double h13 = std::cbrt(hc);
                 double u = qx[k] / hc, v = qy[k] / hc;
-                const double uBase = u, vBase = v;
                 const double manning = std::max(params.friction * mat[k].manningMul, 1e-5);
                 double speed = std::sqrt(u * u + v * v);
                 // semi-implicit Manning bottom friction
@@ -627,22 +630,27 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                 double qxn = qx[k] * fric, qyn = qy[k] * fric;
                 if (!wakeGas_.empty() && hc > std::max(params.foamMinDepth, 0.02))
                     wakeGas_[k] += rockWakeGas(*this, i, j, k, hc, u, v, speed, dt * drag, fric);
+                // Diffuse the post-drag velocity. The pre-drag velocity in a
+                // thin film can reverse the sign of the damped discharge.
+                const double uBase = u*fric, vBase = v*fric;
                 // wind stress
                 const double wdx = std::sin(params.windAngle), wdz = std::cos(params.windAngle);
                 const double tau = params.windDrag * RHO_AIR_OVER_WATER * params.windSpeed * params.windSpeed;
                 qxn += dt * tau * wdx;
                 qyn += dt * tau * wdz;
 
-                // neighbour velocities (raw flux state)
+                // Match the GPU stencil. The previous substep contains
+                // bounded neighbours, including their friction correction.
+                // Leave h2, qx2 and qy2 read-only for the threaded sweep.
                 auto nU = [&](int ii, int jj, bool wantV) {
                     ii = std::clamp(ii, 0, NX - 1); jj = std::clamp(jj, 0, NY - 1);
                     const size_t kk = static_cast<size_t>(jj) * NX + ii;
-                    if (!(h[kk] > params.minDepth)) return 0.0;
-                    return wantV ? qy[kk] / h[kk] : qx[kk] / h[kk];
+                    if (!(h2[kk] > params.minDepth)) return 0.0;
+                    return wantV ? qy2[kk] / h2[kk] : qx2[kk] / h2[kk];
                 };
                 auto nH = [&](int ii, int jj) {
                     ii = std::clamp(ii, 0, NX - 1); jj = std::clamp(jj, 0, NY - 1);
-                    return std::max(0.0, h[static_cast<size_t>(jj) * NX + ii]);
+                    return std::max(0.0, h2[static_cast<size_t>(jj) * NX + ii]);
                 };
                 const double uL = nU(i - 1, j, false), uR = nU(i + 1, j, false);
                 const double vL = nU(i - 1, j, true), vR = nU(i + 1, j, true);
@@ -679,7 +687,7 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
                     const double sc = params.maxSpeed / speed;
                     qxn *= sc; qyn *= sc; u *= sc; v *= sc; speed = params.maxSpeed;
                 }
-                qx2[k] = qxn; qy2[k] = qyn; ux_[k] = u; vz_[k] = v;
+                qx[k] = qxn; qy[k] = qyn; ux_[k] = u; vz_[k] = v;
                 strain_[k] = strain; nuT_[k] = nuT;
                 // breaking and Shields diagnostics from new velocity / old neighbour fields
                 const double Fr = speed / std::sqrt(gravity * std::max(hc, 1e-4));
@@ -699,7 +707,6 @@ void CoastalSim::substep(double dt, double time, int substepIndex, double) {
             }
         }
     });
-    qx.swap(qx2); qy.swap(qy2);
 
     // 5) closures: wetting/infiltration, TKE, sediment/Exner/shore state, foam (legacy branch), wading
     auto& wet = wetness; auto& comp = compaction; auto& arm = armour; auto& tk = tke; auto& str = stranded;

@@ -312,9 +312,15 @@ Slope slopeFor(Cell a, Cell b, Cell c, float minDepth) {
     // First-order fallback wherever the stencil touches a dry/thin cell; keeps wet/dry fronts
     // monotone and prevents extrapolating surface elevation below the bed.
     if (b.h > minDepth && a.h > minDepth && c.h > minDepth) {
-        s.de = mcLimiter(c.eta - b.eta, b.eta - a.eta);
-        s.du = mcLimiter(c.u - b.u, b.u - a.u);
-        s.dv = mcLimiter(c.v - b.v, b.v - a.v);
+        // Trace the outgoing signal to the half-time face. Extrapolating
+        // all the way to the spatial face with a forward Euler flux feeds
+        // short waves at finite CFL. Use one bound for both axes, including
+        // diagonal gravity modes in the unsplit update.
+        float speed = abs(b.u) + abs(b.v) + (4.0/3.0)*sqrt(ub.u[2].z*b.h);
+        float trace = saturate(1.0 - speed * ub.u[1].w / ub.u[1].z);
+        s.de = trace*mcLimiter(c.eta - b.eta, b.eta - a.eta);
+        s.du = trace*mcLimiter(c.u - b.u, b.u - a.u);
+        s.dv = trace*mcLimiter(c.v - b.v, b.v - a.v);
     }
     return s;
 }
@@ -1059,6 +1065,10 @@ void advanceSwash(uint3 id, out float4 st, out float4 bd) {
             float4 rise = float4(cL1.z, cR1.z, cD1.z, cU1.z) - cM.z;
             wakeGas = rockWakeGas(int2(i, j), rise, h, float2(u, v), speed, dt*drag, fric, g, cell, foamGen);
         }
+
+        // Diffuse the post-drag momentum. In a very thin film the
+        // pre-drag velocity can reverse the sign of a damped discharge.
+        u *= fric; v *= fric;
 
         // ---- surface wind stress (rho_air/rho_water folded into RHO_AIR_OVER_WATER) ----
         float2 wdir = float2(sin(windAngle), cos(windAngle));

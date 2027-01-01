@@ -172,13 +172,13 @@ void CoastWorldSim::applyRiverCurrent(){
     }
 }
 
-void CoastWorldSim::applyInitialWaveField(const float waveUbo[23][4]) {
-    if (!sim.grid || !waveUbo) return;
+phys::CoastalWaveForcing CoastWorldSim::forcing(const float waveUbo[23][4], double seaLevel) {
+    if (!waveUbo) return {};
     tl::phys::CoastalWaveForcing wf;
     wf.enabled = true;
     wf.count = std::max(0, std::min(10, static_cast<int>(std::lround(waveUbo[0][0]))));
     wf.chop = waveUbo[2][3];
-    wf.seaLevel = sim.seaLevel;
+    wf.seaLevel = seaLevel;
     wf.inflowMean = Params::I().getf("swash.inflow.mean", 0.0f);
     for (int i = 0; i < wf.count; ++i) {
         auto& c = wf.comp[i];
@@ -187,7 +187,12 @@ void CoastWorldSim::applyInitialWaveField(const float waveUbo[23][4]) {
         c.omega = waveUbo[13 + i][0]; c.phase = waveUbo[13 + i][1];
         c.flags = static_cast<int>(std::lround(waveUbo[13 + i][3]));
     }
-    sim.superposeIncidentWaves(wf, 0.0);
+    return wf;
+}
+
+void CoastWorldSim::applyInitialWaveField(const float waveUbo[23][4], double time) {
+    if (!sim.grid) return;
+    sim.superposeIncidentWaves(forcing(waveUbo,sim.seaLevel),time);
     applyRiverCurrent();
     initialVolume = sim.volume();
     initialMaxDepth = static_cast<float>(sim.maxDepth());
@@ -214,25 +219,7 @@ void CoastWorldSim::step(double time, float dt, const float waveUbo[23][4],
     if (!sim.grid) return;
     readParams();
     sim.seaLevel = Params::I().getf("ocean.tide", 0.0f);
-    tl::phys::CoastalWaveForcing wf;
-    if (waveUbo) {
-        wf.enabled = true;
-        wf.count = std::max(0, std::min(10, static_cast<int>(std::lround(waveUbo[0][0]))));
-        wf.chop = waveUbo[2][3];
-        wf.seaLevel = sim.seaLevel;
-        wf.inflowMean = Params::I().getf("swash.inflow.mean", 0.0f);
-        for (int i = 0; i < wf.count; ++i) {
-            auto& c = wf.comp[i];
-            c.kx = waveUbo[3 + i][0];
-            c.kz = waveUbo[3 + i][1];
-            c.k0 = waveUbo[3 + i][2];
-            c.amp = waveUbo[3 + i][3];
-            c.omega = waveUbo[13 + i][0];
-            c.phase = waveUbo[13 + i][1];
-            c.flags = static_cast<int>(std::lround(waveUbo[13 + i][3]));
-        }
-    }
-    sim.waves = wf;
+    sim.waves = forcing(waveUbo,sim.seaLevel);
     auto& p = sim.params;
     p.rainFlux = rainFlux;
     p.wadeActive = wading;
@@ -240,7 +227,9 @@ void CoastWorldSim::step(double time, float dt, const float waveUbo[23][4],
     p.playerVX = playerVX; p.playerVZ = playerVZ;
     p.playerRadius = 0.36;
     p.footImpulse = playerFootImpulse;
-    sim.step(static_cast<double>(dt), time);
+    // CoastalSim receives the frame end. Match recordSwashCompute, whose
+    // one-inlet beach clock gives the start of the first substep.
+    sim.step(static_cast<double>(dt), sim.params.oceanEdges ? time : time + dt);
 }
 
 } // namespace tl

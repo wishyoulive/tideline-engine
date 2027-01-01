@@ -154,7 +154,7 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
     reactions.clear();
     swAudio = {};
     auto mode=session && session->coast.active() ? SwashInitMode(session->coast.mode) : SwashInitMode::Beach;
-    initSwash(swashInitModeName(mode),Params::I().getf("ocean.tide",0));
+    initSwash(swashInitModeName(mode),Params::I().getf("ocean.tide",0),session ? session->time : waterClock);
     if(session && !restoreSession(*session)) return false;
     if(session && weatherCoupled()){
         // Cross-sector travel keeps global controls but must not turn the

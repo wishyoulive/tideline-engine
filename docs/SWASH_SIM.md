@@ -87,6 +87,8 @@ Closures (all coefficients runtime-editable via `Params`):
   `|S|² = 2(u_x² + v_z²) + (u_z + v_x)²`; applied as explicit diffusion of momentum
   `∂(hu)/∂t += ∇·(ν_t h ∇u)`. Each face uses the average of its two cell depths,
   capped at twice the shallower depth to limit shear in nearly dry cells.
+  Diffusion uses the centre velocity after Manning drag and the previous
+  substep's bounded velocities in the neighbouring cells.
 - **TKE** (`bed.a`): `dk/dt = 3 ν_t |S|² + 0.05·breakInt·g|u| + 0.02·g n² |u|³ / h^(1/3) − k·turbDamp`,
   clamped `[0, 8]`; decays exponentially on dry cells.
 - **Infiltration and wetness** use a Darcy flux of `infiltration · materialScale · saturate(h/0.05)`.
@@ -121,8 +123,9 @@ Closures (all coefficients runtime-editable via `Params`):
 
 ## Numerical method
 
-- **Reconstruction**: MUSCL with MC limiter on `η = h + z_b`, `u`, `v`; first-order fallback
-  on any stencil touching a cell below `minDepth` (keeps wet/dry fronts monotone).
+- The MUSCL reconstruction applies an MC limiter to `η = h + z_b`, `u` and `v`.
+  [Half-step tracing](INCIDENT_WAVES.md) shortens these slopes at finite CFL.
+  Any stencil touching a dry cell falls back to first order.
 - **Well-balanced hydrostatic reconstruction** (Audusse et al. 2004): interface bed
   `z_f = max(z_L, z_R)`, star depths `h_K* = max(0, η_K − z_f)`; face flux is the HLLC flux of
   the reconstructed star states plus the one-sided pressure correction
@@ -133,25 +136,18 @@ Closures (all coefficients runtime-editable via `Params`):
   `s_R = max(u_L+c_L, u_R+c_R)`, contact speed from Rankine–Hugoniot,
   `s_M = (s_L q_R − s_R q_L + p_R − p_L)/(s_L h_R − s_R h_L)`, star depth
   `h_K* = h_K(s_K−u_K)/(s_K−s_M)` with positivity clamps.
-- **Time integration**: explicit forward Euler per substep; host chooses substeps so
-  `CFL = (|u|+√(g h))·dt/Δ ≤ 0.45` (`SwashParams::substeps` also sets a minimum).
-  With the shipped defaults (`substeps=3` at 60 Hz) typical CFL is 0.06–0.15, so temporal error
-  is small; SSP-RK2/MUSCL-Hancock is the next accuracy upgrade.
-- **Boundaries**:
-  - Seaward `j=0`: ghost cell with prescribed free-surface elevation from two linear swell
-    components
-    `η_b(t,x) = seaLevel + inflowMean + A1 sin(ω1 t − k1 sinθ x) + A2 sin(ω2 t − k2 sinθ x + φ)`,
-    `ω=2π/T`, `k=ω/√(g h_rest)`; Flather characteristic open boundary: the normal velocity is
-    `u_n,b = u_n,int + 2(√(g h_b) − √(g h_int))` (tangential interior velocity preserved),
-    so outgoing waves/return flow pass through and a calm sea is an exact lake-at-rest state
-    (ghost bed equals boundary-cell bed). With `A1=A2=0` this reduces to a fixed-elevation
-    still-water boundary.
-  - Landward and lateral: mirrored ghost states (normal momentum sign flipped, depth
-    extrapolated) = free-slip reflective walls, zero mass flux.
-- **Initialisation** (`src/sim/coast_gpu_support.cpp`, CPU, deterministic): `beach` fills water where
-  `z < seaLevel` and sets initial wetness with a 0.20 m capillary fringe; `dry` starts empty;
-  `bowl` fills a closed standing-water basin with wetness 1 below water; `channel` fills a
-  river-like channel to `seaLevel + 0.55 m` with initial `+z` velocity `0.9 m/s`.
+- Time integration uses one forward Euler flux evaluation per substep. The
+  adaptive GPU step targets `(|u|+√(g h))·dt/Δ ≤ 0.45`.
+- On the ordinary beach, the seaward face at `j=0` takes the shared spectrum
+  with shoaling and the configured mean offset. A characteristic boundary sets
+  `u_n,b = u_n,int + 2(√(g h_b) − √(g h_int))` and retains tangential velocity.
+  Landward and lateral faces reflect the normal momentum with zero mass flux.
+  Planetary surface charts use their own multi-edge boundary conditions.
+- The `beach` initial state fills to sea level with a 0.20 m capillary fringe.
+  The ordinary island adds a volume-balanced [incident wave field](INCIDENT_WAVES.md)
+  when `swash.initialWaves=1`. The `dry` state starts empty. The `bowl` state
+  fills a standing basin. The `channel` state fills to `seaLevel + 0.55 m`
+  with initial `+z` velocity of `0.9 m/s`.
 
 ## Conservation accounting
 
