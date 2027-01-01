@@ -26,6 +26,13 @@ FOL1–3 load with open light and zero history. Their encodings stay unchanged
 until a newer feature needs storage. The outer checkpoint version is unchanged.
 The renderer also owns its fractional time to the next plant tick.
 
+FOL5 applies only when a [river sedge](RIVER_SEDGE.md), its original
+slot identity or a transported spike is present. This tag permits an
+empty stand history. Each sedge work row retains two additional doubles
+for flood depth in metres and salinity in g/kg. The species and spike
+have distinct one-byte IDs. This keeps a carried spike identifiable
+across regions. Existing FOL1–4 records retain their original layout.
+
 ## Integration
 
 1. Capture after the plant step with `encodePlants(foliage)`. An empty result

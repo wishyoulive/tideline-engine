@@ -98,6 +98,7 @@ static const char* organName(int shape){
     switch(Shape(shape)){
         case Shape::FlowerCluster: return "flowers";
         case Shape::SeedHead: return "seed head";
+        case Shape::SedgeSpike: return "sedge spike";
         case Shape::CoconutCluster: return "coconuts";
         case Shape::PineCone: return "pine cone";
         default: return "plant matter";

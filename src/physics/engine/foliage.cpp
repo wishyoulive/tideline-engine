@@ -161,7 +161,7 @@ void addLeafTissueCells(Plant& p, uint32_t leafIdx, LeafShape shape, double area
         tagLeafCells(p, leafIdx, first, (uint32_t)p.cells.size() - first);
         return;
     }
-    if(shape == LeafShape::SeedHead || shape == LeafShape::CoconutCluster || shape == LeafShape::PineCone){
+    if(shape >= LeafShape::SeedHead){
         // storage/fruit cells with low chlorophyll + protective epidermis
         int nf = (shape == LeafShape::CoconutCluster) ? 5 : 3;
         for(int i = 0; i < nf; ++i) addCell(p, CellType::Fruit, lf.node, leafIdx, vol * (0.85 / (double)nf), 0.42, 0.82, 0.04);
@@ -641,6 +641,49 @@ void buildGrassStep(Plant& p, GrowthState& gs, Rng& rng, int bladeTarget){
     }
 }
 
+// A wetland tussock has short basal shoots, each with three ranks of
+// sheathing blades. Older outer leaves arch out of the way of the centre.
+// The seed spike and supporting culm form one harvestable organ.
+void buildSedgeStep(Plant& p,GrowthState& gs,Rng& rng){
+    if(!gs.stage){
+        addRootBase(p,rng,5,.18,.39,.006);
+        gs.stemCursor=addNode(p,-1,NodeKind::Stem,.065,.021,.015,{},{0,0,0,1},.003);
+        addStemTissueCells(p,gs.stemCursor,.065,.021,.015,.32);
+        gs.stage=1;
+        return;
+    }
+    unsigned clump=unsigned(gs.branchTips.size());
+    if(clump<5+p.seed%3){
+        double az=clump*2.39996323+rng.range(-.3,.3);
+        double pitch=clump?rng.range(.24,.58):.05;
+        Q q=qFromYTo({std::sin(pitch)*std::cos(az),std::cos(pitch),std::sin(pitch)*std::sin(az)});
+        double height=rng.range(.095,.18);
+        int shoot=addNode(p,gs.stemCursor,NodeKind::Stem,height,.010,.007,
+                          {0,rng.range(.012,.05),0},q,.017*height);
+        addStemTissueCells(p,shoot,height,.010,.007,.29);
+        gs.branchTips.push_back(shoot);
+        double size=rng.range(.74,1.12)*(.80+.36*((p.seed>>16)&255)/255.);
+        for(unsigned b=0;b<6;++b){
+            double length=size*rng.range(.77,1.06);
+            double yaw=az+b*(2*PI/3)+rng.range(-.26,.26);
+            int index=addLeaf(p,shoot,LeafShape::GrassBlade,length,rng.range(.017,.029),.00062,
+                    rng.range(.12,.28)+(5-b)*.081,yaw,.11+.15*b,rng);
+            p.leaves[index].senescence=.033*(5-b);
+        }
+        return;
+    }
+    unsigned k=unsigned(countShape(p,LeafShape::SedgeSpike));
+    addLeaf(p,gs.branchTips[k],LeafShape::SedgeSpike,rng.range(.84,1.25),.041,.0011,
+            rng.range(.025,.24),rng.range(0,2*PI),.86,rng,.010);
+    if(k+1>=2+(p.seed>>4)%3) gs.stage=2;
+}
+
+// Sedge and dune grass share green blade tissue. Their reproductive
+// organs are distinct even when detached from the original plant.
+constexpr LeafShape bladeShape(Species s){
+    return herbaceous(s)?LeafShape::GrassBlade:LeafShape(int(s));
+}
+
 void ensureInitialCells(Plant& p, const FoliageWeather& env){
     if(!p.cells.empty()) return;
     // seed: one root meristem and one shoot meristem cell (cell-built plant starts here)
@@ -668,6 +711,7 @@ double fruitMass(LeafShape shape){
         case LeafShape::CoconutCluster: return 3.2;
         case LeafShape::PineCone: return 0.12;
         case LeafShape::SeedHead: return 0.045;
+        case LeafShape::SedgeSpike: return 0.030;
         case LeafShape::FlowerCluster: return 0.03;
         default: return 0;
     }
@@ -754,7 +798,7 @@ void buildTissue(Plant& p,size_t i,double tempC){
         n.woodFrac=sat(walls/std::max(xylem,1e-20));
         // Effective bending modulus includes the amount of lignified tissue.
         // E I/L in N m per radian. Rupture uses the section modulus in m³.
-        const bool grass=p.species==Species::DuneGrass;
+        const bool grass=herbaceous(p.species);
         const double modulus=grass?6.0e7:(p.species==Species::CoconutPalm?5.0e8:
                              p.species==Species::BeachShrub?2.6e9:6.2e9);
         const double strength=grass?6e6:(p.species==Species::CoconutPalm?16e6:23e6);
@@ -952,13 +996,14 @@ double speciesDefaultHeight(Species s){
         case Species::BeachShrub: return 1.45;
         case Species::CoconutPalm: return 6.8;
         case Species::CoastalPine: return 7.6;
+        case Species::RiverSedge: return 1.15;
     }
     return 1.0;
 }
 
 bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envIn){
     p = Plant{};
-    if(place.species>Species::CoastalPine) return false;
+    if(place.species>Species::RiverSedge) return false;
     p.species = place.species; p.seed = place.seed;
     p.x = place.x; p.y = place.y; p.z = place.z; p.yaw = place.yaw;
     Rng rng(place.seed * 2654435761u + 97u);
@@ -975,7 +1020,7 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
     // Generate an age-specific initial condition. The initial tissue and
     // soluble reserves are accounted for separately from all live fluxes.
     int days = (place.ageDays > 0.0) ? (int)clampd(place.ageDays,1.0,1e7) :
-               (sp == Species::DuneGrass ? 240 : (sp == Species::BeachShrub ? 340 : (sp == Species::CoconutPalm ? 1800 : 2200)));
+               (herbaceous(sp) ? 240 : (sp == Species::BeachShrub ? 340 : (sp == Species::CoconutPalm ? 1800 : 2200)));
     int steps = std::min(days, 600);
     double lightBaseline = clampd(env.sunIntensity * std::max(0.25, std::sin(env.sunElevationRad)) * (1.0 - 0.45 * env.cloudCover), 0.08, 1.2);
     double tempFactor = smooth(1.0, 8.0, env.airTempC) * (1.0 - 0.8 * smooth(35.0, 45.0, env.airTempC));
@@ -994,6 +1039,7 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
             p.growthBudget -= 1.0;
             size_t beforeNodes = p.nodes.size(), beforeLeaves = p.leaves.size();
             switch(sp){
+                case Species::RiverSedge: buildSedgeStep(p,gs,rng); break;
                 case Species::DuneGrass: {
                     int targetBlades = 48 + (int)(rng.unit() * 20.0);
                     buildGrassStep(p, gs, rng, targetBlades);
@@ -1023,6 +1069,7 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
             }
             switch(sp){
                 case Species::DuneGrass: mature = gs.stage >= 3; break;
+                case Species::RiverSedge: mature = gs.stage >= 2; break;
                 case Species::BeachShrub: mature = gs.stage >= 5; break;
                 case Species::CoconutPalm: mature = gs.stage >= 4; break;
                 case Species::CoastalPine: mature = gs.stage >= 4; break;
@@ -1086,7 +1133,7 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
         int shoot=0;
         for(size_t i=0;i<p.nodes.size();++i)
             if(p.nodes[i].kind==NodeKind::Stem || p.nodes[i].kind==NodeKind::Branch) shoot=int(i);
-        addLeaf(p,shoot,sp==Species::DuneGrass?LeafShape::GrassBlade:LeafShape::BroadLeaf,
+        addLeaf(p,shoot,herbaceous(sp)?LeafShape::GrassBlade:LeafShape::BroadLeaf,
                 cotyledonLength,0.015,0.0005,0.85,0.0,1.0,rng);
     }
     // Final expansion uses the actual blade area.
@@ -1105,7 +1152,7 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
             }
         }
         if(lf.shape == LeafShape::FlowerCluster) lf.chlorophyll = 0.10;
-        else if(lf.shape == LeafShape::SeedHead || lf.shape == LeafShape::CoconutCluster || lf.shape == LeafShape::PineCone) lf.chlorophyll = 0.16;
+        else if(lf.shape >= LeafShape::SeedHead) lf.chlorophyll = 0.16;
         else lf.chlorophyll = 0.78;
         lf.turgor = 1.0; lf.health = 1.0;
     }
@@ -1345,7 +1392,8 @@ constexpr Form forms[]={
     {52,1,3,6,52, .065,.016,.35,.008,.034,.64,.041,.0007},
     {74,3,3,12,150, .85,.045,.38,.020,.010,.168,.64,.0011},
     {96,9,4,0,16, 4.85,.175,.54,.030,.023,3.46,.27,.0022},
-    {96,9,4,23,90, 5.42,.155,.62,.029,.011,.53,.72,.0014}
+    {96,9,4,23,90, 5.42,.155,.62,.029,.011,.53,.72,.0014},
+    {58,1,5,6,36, .065,.021,.30,.006,.040,.89,.022,.00062}
 };
 constexpr double yield=.8,reserveFloor=.002,rootAdvance=.55;
 struct Fruit {
@@ -1356,7 +1404,8 @@ constexpr Fruit fruits[]={
     {LeafShape::SeedHead,.48,.030,.0012,.010,.20},
     {LeafShape::FlowerCluster,.09,.085,.0015,.009,.10},
     {LeafShape::CoconutCluster,.45,.30,.004,.035,.16},
-    {LeafShape::PineCone,.16,.095,.002,.010,.16}
+    {LeafShape::PineCone,.16,.095,.002,.010,.16},
+    {LeafShape::SedgeSpike,1.08,.041,.0011,.010,.16}
 };
 struct Size {
     double height,radius,rootLength,rootRadius,blade;
@@ -1399,10 +1448,10 @@ void axis(Plant& p,Rng& rng,const Form& form,const Size& s){
     for(unsigned j=0;j<form.segments;++j){
         double lean=palm?.023:.012;
         Q q=qFromYTo({rng.range(-lean,lean),1,rng.range(-lean,lean)});
-        double taper=p.species==Species::DuneGrass?.25:(palm?.35:.66);
+        double taper=herbaceous(p.species)?.25:(palm?.35:.66);
         double base=s.radius*(1-taper*j/form.segments);
         double tip=s.radius*(1-taper*(j+1)/form.segments);
-        double lignin=p.species==Species::DuneGrass?.35:(palm?.53:.75);
+        double lignin=herbaceous(p.species)?.35:(palm?.53:.75);
         parent=shoot(p,parent,NodeKind::Stem,s.height/form.segments,base,tip,1,q,lignin);
     }
     addRootBase(p,rng,int(form.roots),s.rootLength*.76,s.rootLength*1.2,s.rootRadius);
@@ -1472,6 +1521,10 @@ void flush(Plant& p,Rng& rng,size_t first,const Form& form,const Size& size,unsi
                     pitch=1.38-.064*level;
                     reach=.44-.034*level;
                     base=.25-.009*level;
+                } else if(sp==Species::RiverSedge){
+                    pitch=rng.range(.22,.54);
+                    reach=rng.range(1.4,2.35);
+                    base=.47;
                 } else if(sp==Species::BeachShrub){
                     parent=int(first+blades%form.segments);
                     pitch=rng.range(.52,1.18);
@@ -1480,7 +1533,7 @@ void flush(Plant& p,Rng& rng,size_t first,const Form& form,const Size& size,unsi
                 }
                 Q q=qFromYTo({std::cos(az)*std::sin(pitch),std::cos(pitch),std::sin(az)*std::sin(pitch)});
                 double radius=size.radius*base;
-                bool grass=sp==Species::DuneGrass;
+                bool grass=herbaceous(sp);
                 branches.push_back(shoot(p,parent,NodeKind::Branch,size.height*reach,radius,
                                         (grass?.78:.52)*radius,rng.range(.36,.91),q,
                                         grass?.32:(sp==Species::CoastalPine?.80:.59)));
@@ -1489,8 +1542,12 @@ void flush(Plant& p,Rng& rng,size_t first,const Form& form,const Size& size,unsi
         }
         const bool palm=sp==Species::CoconutPalm;
         double pitch=palm?.48+.86*blades/form.blades:rng.range(.34,1.29);
+        if(sp==Species::RiverSedge){
+            az=(blades%form.branches)*2.39996323+(blades/form.branches)*(2*PI/3)+rng.range(-.22,.22);
+            pitch=rng.range(.12,.28)+(5-blades/form.branches)*.081;
+        }
         double length=size.blade*rng.range(.76,1.15);
-        addLeaf(p,parent,LeafShape(int(sp)),length,length*form.widthRatio,form.thickness,pitch,az,
+        addLeaf(p,parent,bladeShape(sp),length,length*form.widthRatio,form.thickness,pitch,az,
                 palm?.95:rng.range(.48,1),rng);
     }
 }
@@ -1564,7 +1621,7 @@ bool growingAxis(const Plant& p,const Form& form,size_t first,unsigned phase){
     for(unsigned k=0;k<blades;++k){
         if(k<branches && p.nodes[j++].kind!=NodeKind::Branch) return false;
         const auto& n=p.nodes[j++];
-        if(n.kind!=NodeKind::Leaf || p.leaves[n.leafIndex].shape!=LeafShape(int(p.species))) return false;
+        if(n.kind!=NodeKind::Leaf || p.leaves[n.leafIndex].shape!=bladeShape(p.species)) return false;
     }
     return true;
 }
@@ -1624,7 +1681,7 @@ bool develop(Plant& p,double tempC){
             if(available<.15*fruitMass(fruit.shape)) return true;
         } else {
             static const double lower[]={minimumCost(forms[0]),minimumCost(forms[1]),
-                                         minimumCost(forms[2]),minimumCost(forms[3])};
+                                         minimumCost(forms[2]),minimumCost(forms[3]),minimumCost(forms[4])};
             double expanding=p.biomassKg;
             for(size_t i=0;i<first;++i) expanding-=p.tissues[i].biomassKg;
             if(available<expanding*lower[int(p.species)]) return true;
@@ -1641,7 +1698,7 @@ bool develop(Plant& p,double tempC){
         // The same mass and reserve check applies to this final division.
         int parent=int(first)+int(form.segments)-1;
         int index=addLeaf(next,parent,fruit.shape,fruit.length,fruit.width,fruit.thickness,
-                          p.species==Species::DuneGrass?.22:1.14,rng.range(0,2*PI),.87,rng,fruit.area);
+                          herbaceous(p.species)?.22:1.14,rng.range(0,2*PI),.87,rng,fruit.area);
         next.leaves[index].chlorophyll=fruit.pigment;
     } else {
         Size size(form,previous+1);
@@ -1694,18 +1751,19 @@ void grow(Plant& p,double potential,double tempC){
     p.growthBudget-=1;
     // A sparse crown can invest in an additional blade. Organ indices are
     // append-only so already detached fruit and saved harvests stay valid.
-    constexpr int targets[]={52,160,16,90};
+    constexpr int targets[]={52,160,16,90,36};
     int target=targets[int(p.species)];
     if(int(p.leaves.size())-int(p.deadLeaves)<target && int(p.leaves.size())<2*target){
-        bool grass=p.species==Species::DuneGrass;
-        double width=grass?0.042:(p.species==Species::CoconutPalm?0.32:0.72);
-        double thickness=grass?0.0007:0.0014;
+        bool grass=herbaceous(p.species);
+        bool sedge=p.species==Species::RiverSedge;
+        double width=sedge?.022:grass?0.042:(p.species==Species::CoconutPalm?0.32:0.72);
+        double thickness=sedge?.00062:grass?0.0007:0.0014;
         double aspect=(grass?0.62:0.68)*width;
         double supply=std::max(0.,best-mass*structuralC/yield);
         double area=std::min(aspect*(grass?0.7:0.04),0.4*supply/(160*thickness));
         if(area>1e-5){
             double length=std::sqrt(area/aspect);
-            LeafShape shape=LeafShape(int(p.species));
+            LeafShape shape=bladeShape(p.species);
             Rng rng(p.seed^p.meristemDivisions*0x9e3779b9u);
             size_t index=p.nodes.size();
             addLeaf(p,candidate,shape,length,length*width,thickness,rng.range(0.35,1.25),
@@ -1954,27 +2012,36 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
     const double T=air.temp, rain=sat(env.rainRate*90);
     const double scale=clampd(growthScale,0,5000);
     const double burial=local?local->burialDelta:0;
+    const bool sedge=sp==Species::RiverSedge;
+    const double flood=sedge && local?clampd(local->floodM,0,1e5):0;
+    const double brine=sedge && local?smooth(1.5,12,local->salinityGkg):0;
+    // A shallow flood leaves air channels connected to the emerged
+    // leaves. Deeper water cuts gas exchange and root conductance.
+    double drowned=sedge?smooth(.17,.92,flood/std::max(.08,p.height)):0;
     double wetting=sat((env.seaLevel+0.15-p.y)*1.5);
+    if(sedge) wetting=std::max(wetting,smooth(0,.04,flood));
     double soil=local && local->soilMoisture>=0?local->soilMoisture:env.soilMoisture;
     // The current root-zone sample is authoritative. Stored moisture
     // relaxes over minutes but cannot supply water from a dry allocation.
     double target=sat(soil+(1-soil)*sat(rain*0.42+wetting*0.35));
     p.soilMoistureLocal+=(target-p.soilMoistureLocal)*-std::expm1(-dt/240);
     p.burialDepth=burial;
-    double burialTol=sp==Species::DuneGrass?0.38:sp==Species::BeachShrub?0.24:
+    double burialTol=sedge?.15:sp==Species::DuneGrass?0.38:sp==Species::BeachShrub?0.24:
                      sp==Species::CoconutPalm?0.08:0.05;
     double burialStress=smooth(burialTol*0.45,burialTol*1.7,std::max(0.,burial))
                        +0.7*smooth(0.12,0.55,-burial);
-    double saltTol=sp==Species::DuneGrass?0.90:sp==Species::BeachShrub?0.75:
+    double saltTol=sedge?.32:sp==Species::DuneGrass?0.90:sp==Species::BeachShrub?0.75:
                    sp==Species::CoconutPalm?0.62:0.55;
     double sprayHeight=clampd(1-(p.y-env.seaLevel-0.25)/6,0.12,1);
     double saltExposure=local?clampd(local->saltMul,0,3):1;
     double saltDep=env.saltSpray*sprayHeight*saltExposure*(0.35+0.65*std::min(wind/12,1.5));
+    if(sedge) saltDep+=.18*brine;
     double wash=clampd(env.rainRate*160,0,2.5);
     p.saltLoad=clampd(p.saltLoad+dt*(saltDep*0.00022-wash*0.00030),0,2);
     p.saltBurn=sat(p.saltBurn+dt*(saltDep*(1-saltTol)*0.00075-wash*0.0005));
-    const double osmotic=sat(1-0.45*p.saltLoad-0.2*std::max(0.,saltExposure-1));
-    const double available=smooth(0.08,0.55,std::min(target,p.soilMoistureLocal));
+    double osmotic=sat(1-0.45*p.saltLoad-0.2*std::max(0.,saltExposure-1));
+    if(sedge) osmotic*=(1-.88*brine)*(1-.78*drowned);
+    const double available=smooth(sedge?.16:.08,sedge?.72:.55,std::min(target,p.soilMoistureLocal));
     const double potential=(0.76+0.24*p.soilMoistureLocal)*osmotic;
     const double rootFlux=dt*0.0014*available*osmotic*(1-smooth(0.12,0.55,-burial));
     // A previous deferred interval can be flushed in this same call. The
@@ -2054,6 +2121,10 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
             V3d normal=qrot({n.worldQuat[0],n.worldQuat[1],n.worldQuat[2],n.worldQuat[3]},{0,0,1});
             double ndl=std::abs(dot(normal,sunDir));
             l.light=sunPower*(diffuse+(1-diffuse)*ndl)*canopy.light(a.layer);
+            if(flood>0){
+                double immersion=sat((p.y+flood-n.worldPos[1])/std::max(.01,l.length));
+                l.light*=1-.96*immersion;
+            }
             const auto& s=p.stand;
             if(s.transmission!=1 || s.gradientX || s.gradientZ){
                 // Project the half-length point on the local +Y axis.
@@ -2083,6 +2154,7 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
     // Stomatal closure follows both the leaf pressure and a delayed drought
     // signal from the root zone. Stored sap remains available after drying.
     double rootSignal=(0.17+0.83*smooth(0.09,0.42,p.soilMoistureLocal))*osmotic;
+    if(sedge) rootSignal*=.18+.82*smooth(.18,.68,p.soilMoistureLocal);
     double relax=-std::expm1(-dt/90);
     double wetRelax=-std::expm1(-dt/20);
     double dryRate=(0.00025+0.00040*(1-air.humidity)+0.00010*wind)*(0.5+0.5*sunPower);
@@ -2108,6 +2180,7 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
         if(l.light>0.09 && stress<0.22) sen-=0.000008;
         l.senescence=sat(l.senescence+sen*dt);
         double injury=0.000035*p.temperatureStress;
+        if(sedge) injury+=.000022*drowned+.000014*brine;
         if(l.temperatureC<0 && sp==Species::CoconutPalm) injury+=0.0002;
         injury+=0.00004*smooth(tMax,tMax+8,l.temperatureC);
         if(l.light>0.9 && n.turgor<0.45) injury+=0.00012;
@@ -2120,6 +2193,7 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
         }
         l.turgor=n.turgor*(0.85+0.15*l.health);
         l.wetness=sat(l.wetness+(rain-l.wetness)*wetRelax-dryRate*std::min(dt,20.));
+        if(flood>0) l.wetness=std::max(l.wetness,sat((p.y+flood-n.worldPos[1])/l.length));
         l.carbon=t.sugarKg;
         leafColors(l,env,dt);
         health+=l.health*l.area;
@@ -2297,6 +2371,9 @@ static int detachOrgan(Plant& p, std::vector<DetachedPart>& detached, size_t bes
     } else if(lf.shape == LeafShape::FlowerCluster){
         cyLocal = L * 0.68; r = std::max(0.07, W * 0.55);
         part.dragArea = 0.008;
+    } else if(lf.shape == LeafShape::SedgeSpike){
+        cyLocal = L * .68; r = std::max(.065,W*1.5);
+        part.dragArea=lf.area;
     } else if(lf.shape == LeafShape::SeedHead){
         cyLocal = L * 0.68; r = std::max(0.08, W * 1.6);
         part.dragArea = 0.014;
@@ -2435,11 +2512,14 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
             stride=sample.stride(sweep,w.clock.stride);
         }
         FoliageLocalEnv local=le ? *le : FoliageLocalEnv{};
+        if(p.species!=Species::RiverSedge) local.floodM=local.salinityGkg=0;
         if(w.clock.pending>0 && (stride<w.clock.stride || w.growth!=growthScale ||
             (w.ground.soilMoisture<0)!=(local.soilMoisture<0) ||
             std::abs(w.mean.windDirRad-env.windDirRad)>0.25 ||
             std::abs(w.ground.soilMoisture-local.soilMoisture)>0.08 ||
             std::abs(w.ground.burialDelta-local.burialDelta)>0.01 ||
+            std::abs(w.ground.floodM-local.floodM)>.02 ||
+            std::abs(w.ground.salinityGkg-local.salinityGkg)>1 ||
             std::abs(w.mean.sunIntensity-env.sunIntensity)>0.1 ||
             std::abs(w.mean.sunElevationRad-env.sunElevationRad)>0.04 ||
             std::abs(w.mean.airTempC-env.airTempC)>2 ||
@@ -2477,6 +2557,8 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
                 mix(w.mean.time,env.time);
                 mix(w.ground.soilMoisture,local.soilMoisture);
                 mix(w.ground.saltMul,local.saltMul);
+                mix(w.ground.floodM,local.floodM);
+                mix(w.ground.salinityGkg,local.salinityGkg);
                 mix(w.ground.wetness,local.wetness);
                 mix(w.ground.burialDelta,local.burialDelta);
             }
@@ -2559,7 +2641,7 @@ void FoliageSystem::updateSnapshot(){
         gp.b[2] = (float)clampd(back * inv, 0.0, 1.0);
         // species tint & seed variation
         gp.b[3] = (float)(p.species == Species::CoconutPalm ? 1.0 : (p.species == Species::CoastalPine ? 2.0 :
-                         (p.species == Species::DuneGrass ? 3.0 : 4.0)));
+                         (herbaceous(p.species) ? 3.0 : 4.0)));
         if (p.construction) gp.b[0] = -p.ember;
         if (p.animal) {
             gp.a[3]=float(snapshot.plantNodeBase[pi]);

@@ -107,7 +107,8 @@ void geometry(FoliageSystem& f){
         if(leaf){
             auto& l=p.leaves[n.leafIndex];
             assert(l.length==n.length && g.sizeM[0]==float(l.length) && g.sizeM[1]==width);
-            mesh.make(l.shape,n.leafIndex);
+            if(p.species==Species::RiverSedge && l.shape==LeafShape::GrassBlade) mesh.sedgeBlade();
+            else mesh.make(l.shape,n.leafIndex);
         } else if(n.kind==NodeKind::Root) mesh.root(n,collar);
         else mesh.rootCrown(collar);
         assert(full.size()>faces);
@@ -128,7 +129,10 @@ void geometry(FoliageSystem& f){
 
 void reload(FoliageSystem& f){
     auto bytes=encodePlants(f);
-    assert(bytes.size()>4 && bytes[3]=='1');
+    const bool wetland=std::any_of(f.plants.begin(),f.plants.end(),[](const Plant& p){
+        return p.species==Species::RiverSedge;
+    });
+    assert(bytes.size()>4 && bytes[3]==(wetland?'5':'1'));
     FoliageSystem g;
     assert(decodePlants(g,bytes) && encodePlants(g)==bytes);
     f=std::move(g);
@@ -161,19 +165,20 @@ void nursery(Species sp){
     std::printf("Species %u at one year, height %.3f m, dry mass %.5f kg, area %.4f m2, %u divisions\n",
                 unsigned(sp),p.height,p.biomassKg,p.leafArea,p.meristemDivisions);
     assert(p.height>seed.height*2 && p.biomassKg>seed.biomassKg*2 && p.leafArea>seed.leafArea*4);
-    constexpr double minimum[]={.50,.90,.65,.40},maximum[]={1.40,2.20,2.60,2.20};
+    constexpr double minimum[]={.50,.90,.65,.40,.60},maximum[]={1.40,2.20,2.60,2.20,1.65};
     assert(p.height>minimum[int(sp)] && p.height<maximum[int(sp)]);
     assert(p.rootArea>seed.rootArea && p.nodes[0].parent<0 && !p.dead);
     if(sp==Species::CoconutPalm) assert(geometryOnly);
     geometry(f);
     reload(f);
-    if(sp==Species::DuneGrass){
+    if(herbaceous(sp)){
         // Follow a recruit to a second paid generation. The grain has to
         // grow on the live shoot, ripen and pass ordinary habitat checks.
         auto& parent=f.plants.front();
         Balance before(parent);
-        assert(std::any_of(parent.leaves.begin(),parent.leaves.end(),[](const auto& l){
-            return l.shape==LeafShape::SeedHead && l.alive;
+        auto fruit=sp==Species::RiverSedge?LeafShape::SedgeSpike:LeafShape::SeedHead;
+        assert(std::any_of(parent.leaves.begin(),parent.leaves.end(),[fruit](const auto& l){
+            return l.shape==fruit && l.alive;
         }));
         SuccessionLimits limits;
         limits.intervalTicks=86400;
@@ -183,7 +188,7 @@ void nursery(Species sp){
             f.plantTick=i*limits.intervalTicks;
             seedling=requestSeedling(f,e,{},limits);
         }
-        assert(seedling && seedling->source==0);
+        assert(seedling && seedling->source==0 && seedling->plant.species==sp);
         Balance after(parent),child(seedling->plant);
         assert(near(before.water,after.water+child.water) && near(before.carbon,after.carbon+child.carbon));
         insertPlant(f,std::move(seedling->plant));
@@ -247,7 +252,8 @@ void windAndWorkers(){
 }
 
 int main(){
-    for(auto sp:{Species::DuneGrass,Species::BeachShrub,Species::CoconutPalm,Species::CoastalPine}) nursery(sp);
+    for(auto sp:{Species::DuneGrass,Species::BeachShrub,Species::CoconutPalm,Species::CoastalPine,
+                 Species::RiverSedge}) nursery(sp);
     limits();
     windAndWorkers();
     std::puts("PASS live juvenile structure, water and carbon, mesh rebuilds and checkpoint continuation");

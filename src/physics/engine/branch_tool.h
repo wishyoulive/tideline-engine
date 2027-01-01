@@ -22,7 +22,7 @@ inline std::optional<BranchHit> aimBranch(const FoliageSystem& forest,rd::Vec3 e
     for(uint32_t i=0;i<forest.plants.size();++i){
         const Plant& p=forest.plants[i];
         if(p.animal || p.construction || p.looseOrgan || p.dead || p.fallAngle>0 ||
-           p.species==Species::DuneGrass || p.nodes.size()!=p.tissues.size()) continue;
+           herbaceous(p.species) || p.nodes.size()!=p.tissues.size()) continue;
         for(uint32_t k=0;k<p.nodes.size();++k){
             const auto& n=p.nodes[k];
             if(n.separated() || n.kind==NodeKind::Root || n.kind==NodeKind::Leaf ||

@@ -13,7 +13,8 @@ the collar and appends new organs in deterministic order. Lateral roots
 grow earlier in the sequence than the crown. Blades use successive golden
 angles around the axis. The first shoot carries a tuft of basal tillers for
 grass, radiating branches for shrubs, an apical fan for palms or tapering
-branch levels for pines.
+branch levels for pines. [Sedge](RIVER_SEDGE.md) tillers each carry three
+ranks of sheathing leaves.
 
 | Growth form | Crown divisions | Main axis at final division | New blades or clusters |
 | --- | ---: | ---: | ---: |
@@ -21,6 +22,7 @@ branch levels for pines.
 | Beach shrub | 74 | 0.85 m | 150 |
 | Coconut palm | 96 | 4.85 m | 16 |
 | Coastal pine | 96 | 5.42 m | 90 |
+| River sedge | 58 | 0.065 m | 36 |
 
 The main axis excludes the 3 cm collar, blade lengths and lateral reach.
 These targets approximate the engine’s species. Division counts are
@@ -58,7 +60,7 @@ or frond rebuilds even between new leaf appearances.
 ## Verification
 
 Run `python3 tests/run_features.py juvenile tissue stand_competition`.
-The juvenile test follows all four species for a year of hourly samples
+The juvenile test follows all five species for a year of hourly samples
 under constant favorable light. It checks water and carbon balances, cell
 inventories, renderer organ meshes, structural anchors and archive reloads.
 Other cases cover depleted reserves, limited root water, seed production,

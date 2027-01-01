@@ -229,6 +229,24 @@ struct OrganMesh {
         strip(rows,2,0.56f,0.19f,0.89f+random()*0.11f);
     }
 
+    // The lower blade stays erect. Most of the bend occurs above the
+    // sheath and the parallel edges narrow abruptly near the point.
+    void sedgeBlade(){
+        std::array<Knot,7> rows;
+        float bend=.42f+1.36f*random(), twist=1.60f*(random()-.5f);
+        V3 centre{};
+        for(int i=0;i<=6;++i){
+            float t=i/6.f, mid=(i-.5f)/6;
+            float a=bend*mid*mid;
+            if(i) centre=centre+V3{0,std::cos(a),-std::sin(a)}*(lengthM/6);
+            float pitch=bend*t*t,roll=twist*t;
+            V3 side{std::cos(roll),std::sin(pitch)*std::sin(roll),std::cos(pitch)*std::sin(roll)};
+            float width=(.39f+.11f*std::sin(t*PI))*(1-t*t*t);
+            rows[i]={centre,side*(widthM*width),t};
+        }
+        strip(rows,2.0625f,.77f,.17f,.88f+.12f*random());
+    }
+
     void broadLeaf() {
         // Concentrate knots at the petiole, shoulder and tip. Vary twist
         // and centre offset along the blade to break up mirrored margins.
@@ -436,6 +454,56 @@ struct OrganMesh {
         }
     }
 
+    // Triangular culm, projecting leaf-like bracts and hanging lateral
+    // spikes below an upright terminal spike. The grasp point lies in
+    // the straight unbranched section at 44% of the total length.
+    void sedgeSpike(){
+        float phase=random()*TAU;
+        V3 axis{0,lengthM,0};
+        auto radial=[&](float a){return V3{std::cos(a),0,std::sin(a)};};
+        auto stalk=[&](V3 from,V3 to,V3 side,float radius){
+            V3 across=normalize(cross(to-from,side));
+            auto corner=[&](int i){ return side*std::cos(i*TAU/3)+across*std::sin(i*TAU/3); };
+            for(int i=0;i<3;++i){
+                V3 a=corner(i),b=corner(i+1),n=normalize(a+b);
+                auto base=vertex(from+a*radius,n,0,0,2.25f,.36f);
+                vertex(from+b*radius,n,1,0,2.25f,.36f);
+                vertex(to+a*(.75f*radius),n,0,1,2.25f,.84f);
+                vertex(to+b*(.75f*radius),n,1,1,2.25f,.84f);
+                solid({base,base+1,base+2,base+1,base+3,base+2});
+            }
+        };
+        stalk({},axis*.963f,radial(phase),widthM*.118f);
+        for(int k=0;k<4;++k){
+            float a=phase+k*2.4f;
+            V3 out=radial(a), side=radial(a+PI*.5f);
+            V3 root=axis*(.72f+.078f*k);
+            V3 head=root, tip=axis;
+            if(k<3){
+                V3 upper=root+out*(1.1f*widthM)+axis*.027f;
+                V3 end=upper+out*((2.2f-.35f*k)*widthM)-axis*(.12f-.04f*k);
+                stalk(root,upper,side,widthM*.067f);
+                strip(std::array<Knot,3>{{{root,side*(.13f*widthM),0},
+                      {upper,side*(.11f*widthM),.33f},{end,{},1}}},2.25f,.5f,.52f);
+                head=upper;
+                tip=head+out*(widthM*.55f)-axis*(.099f-.012f*k);
+            }
+            // A solid tapered head keeps its silhouette when seen end-on.
+            V3 along=normalize(tip-head),transverse=cross(along,side);
+            auto start=vertex(head,-along,.5f,0,6,.37f);
+            auto end=vertex(tip,along,.5f,1,6,.75f);
+            for(int i=0;i<6;++i){
+                float phi=i*TAU/6;
+                V3 n=side*std::cos(phi)+transverse*std::sin(phi);
+                V3 edge=n*(widthM*(.175f+.05f*random()));
+                auto b=end+1+2*((i+1)%6);
+                auto a0=vertex(mix(head,tip,.23f)+edge,normalize(n-along*.3f),i/6.f,.23f,6,.52f);
+                vertex(mix(head,tip,.77f)+edge*.8f,normalize(n+along*.25f),i/6.f,.77f,6,.62f);
+                solid({start,b,a0,a0,b,a0+1,a0+1,b,b+1,a0+1,b+1,end});
+            }
+        }
+    }
+
     // Two whorls of persistent sepals hug the shoulder of each attached
     // husk. The stalk penetrates the centre of the innermost whorl.
     void calyx(V3 centre, float w, float h, float phase) {
@@ -579,6 +647,7 @@ struct OrganMesh {
             case PineCluster: pine(); break;
             case FlowerCluster: blossom(); break;
             case SeedHead: grains(); break;
+            case SedgeSpike: sedgeSpike(); break;
             case CoconutCluster: fruit(true); break;
             case PineCone: fruit(false); break;
         }

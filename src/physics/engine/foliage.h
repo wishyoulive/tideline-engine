@@ -19,7 +19,9 @@ namespace tl::phys {
 class RangeWorkers;
 namespace fol {
 
-enum class Species : uint8_t { DuneGrass = 0, BeachShrub = 1, CoconutPalm = 2, CoastalPine = 3 };
+enum class Species : uint8_t { DuneGrass = 0, BeachShrub = 1, CoconutPalm = 2, CoastalPine = 3,
+                               RiverSedge = 4 };
+constexpr bool herbaceous(Species s){ return s==Species::DuneGrass || s==Species::RiverSedge; }
 enum class CellType : uint8_t {
     Meristem = 0, Xylem = 1, Phloem = 2, Bark = 3,
     Palisade = 4, Spongy = 5, Epidermis = 6, Root = 7, RootHair = 8,
@@ -27,7 +29,7 @@ enum class CellType : uint8_t {
 };
 enum class NodeKind : uint8_t { Stem = 0, Branch = 1, Root = 2, Leaf = 3 };
 enum class LeafShape : uint8_t { GrassBlade = 0, BroadLeaf = 1, PalmFrond = 2, PineCluster = 3,
-    FlowerCluster = 4, SeedHead = 5, CoconutCluster = 6, PineCone = 7 };
+    FlowerCluster = 4, SeedHead = 5, CoconutCluster = 6, PineCone = 7, SedgeSpike = 8 };
 
 struct FoliageWeather : SceneQuery {
     double windSpeed = 4.5;        // m/s at 10 m
@@ -73,6 +75,9 @@ struct FoliageLocalEnv {
     // Hard allocation for this call. A negative value supplies water from
     // the weather model. A deferred plant reserves nothing for future calls.
     double availableWaterKg = -1.0;
+    // Wetland forcing, separate from airborne spray. These do not grant
+    // additional water beyond the shared root allocation.
+    double floodM = 0, salinityGkg = 0;
 };
 
 // Integrated amounts from the last stepPlant / stepPlants call. A deferred
@@ -315,7 +320,7 @@ struct FoliageSystem {
                     RangeWorkers* workers=nullptr);
     void stepDetached(double dt, const FoliageWeather& env, std::span<RoundBody> debris={});
     // Detach the nearest reachable flower / seed head / coconut cluster / cone around (x,z).
-    // Returns leaf shape value (4..7) on success, -1 if nothing is in reach.
+    // Returns leaf shape value (4..8) on success, -1 if nothing is in reach.
     int harvestNearest(double x, double z, double vx, double vz);
     void updateSnapshot();
     void updateDetachedTransforms(std::vector<uint32_t>* moved=nullptr);

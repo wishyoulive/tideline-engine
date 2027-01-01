@@ -496,7 +496,7 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         Plant* target=nullptr;
         double range=1.25;
         for(auto& p:foliage.plants){
-            if(p.animal || p.construction || p.dead || p.species==Species::DuneGrass) continue;
+            if(p.animal || p.construction || p.dead || herbaceous(p.species)) continue;
             double d=std::hypot(x-p.x,z-p.z);
             if(d<range){ target=&p; range=d; }
         }

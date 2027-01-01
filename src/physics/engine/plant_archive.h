@@ -23,6 +23,7 @@ inline constexpr uint32_t signature=0x314c4f46; // FOL1
 inline constexpr uint32_t withBranches=0x324c4f46; // FOL2, same plant rows plus free limbs
 inline constexpr uint32_t withShorebirds=0x334c4f46; // FOL3, optional limbs and occupied bird territories
 inline constexpr uint32_t withStand=0x344c4f46; // FOL4, optional limbs, birds and canopy competition
+inline constexpr uint32_t withWetland=0x354c4f46; // FOL5, sedges and their local flood/salt history
 inline constexpr size_t maxBytes=128u<<20;
 inline constexpr size_t maxStorage=320u<<20;
 inline constexpr size_t maxPlants=18432, maxItems=16384;
@@ -57,7 +58,7 @@ struct Stream {
     size_t cursor=0, storage=0;
     bool good=true;
     History plants,work;
-    History nodes[4],leaves[8],cells[11],tissues[4];
+    History nodes[4],leaves[9],cells[11],tissues[4];
 
     template<class T> void raw(T& v){
         static_assert(std::is_trivially_copyable_v<T>);
@@ -128,7 +129,7 @@ struct Stream {
         if constexpr(reading) v.resize(count);
     }
 
-    template<class W> void weather(W& w){
+    template<class W> void weather(W& w,bool sedge){
         auto& c=w.clock;
         auto& m=w.mean;
         auto& g=w.ground;
@@ -139,6 +140,11 @@ struct Stream {
             m.walkerFeet.x,m.walkerFeet.y,m.walkerFeet.z,
             m.walkerVelocity.x,m.walkerVelocity.y,m.walkerVelocity.z,m.walkerHeight,
             g.soilMoisture,g.burialDelta,g.saltMul,g.wetness,g.availableWaterKg);
+        if(sedge){
+            raw(g.floodM);
+            raw(g.salinityGkg);
+            good=good && nonnegative(1e5,g.floodM) && nonnegative(1000,g.salinityGkg);
+        }
         good=good && std::has_single_bit(c.stride) && c.stride<=16 && c.ticks<c.stride &&
              (c.ticks==0)==(c.pending==0) && c.pending>=0 && c.pending<=0.051*c.ticks+1e-12 &&
              nonnegative(5000,w.growth,m.windSpeed,m.playerRadius,m.playerPush,m.gravity,m.walkerHeight) &&
@@ -162,7 +168,7 @@ struct Stream {
             p.burialDepth,p.soilMoistureLocal,p.health,p.dead,p.construction,p.looseOrgan,p.animal,
             p.fallAngle,p.fallYaw,p.ember,x.uptakeKg,x.transpiredKg,x.shedWaterKg,x.fixedCarbonKg,
             x.respiredCarbonKg,x.growthCarbonKg,x.shedCarbonKg,x.latentJ);
-        good=good && p.species<=Species::CoastalPine && p.construction+p.looseOrgan+p.animal<=1 &&
+        good=good && p.species<=Species::RiverSedge && p.construction+p.looseOrgan+p.animal<=1 &&
              bounded(1e5,p.x,p.y,p.z,p.yaw,p.fallYaw,p.burialDepth) &&
              nonnegative(1e12,p.ageS,p.carbonFixedKg,p.respiredKg,p.transpiredKg,
                         p.waterUptakeKg,p.biomassGrowthKg) &&
@@ -196,7 +202,7 @@ struct Stream {
 
     template<class L> void blade(L& l){
         raw(l.shape);
-        if(!good || l.shape>LeafShape::PineCone){ good=false; return; }
+        if(!good || l.shape>LeafShape::SedgeSpike){ good=false; return; }
         row<uint32_t>(leaves[unsigned(l.shape)],l.node,l.length,l.width,l.thickness,l.restPitch,
             l.restYaw,l.area,l.droop,l.turgor,l.chlorophyll,l.senescence,l.saltBurn,l.wetness,
             l.health,l.light,l.carbon,l.temperatureC,l.stomata,l.saltLoad,l.flutterPhase,l.damage,
@@ -251,6 +257,7 @@ struct Stream {
     // the simulation can follow a parent, organ index or meristem pointer.
     static bool graph(const Plant& p){
         const bool biological=!p.construction && !p.animal && !p.looseOrgan;
+        if(!biological && p.species==Species::RiverSedge) return false;
         if(p.animal && p.nodes.size()!=32 && !p.isShorebird()) return false;
         if(p.looseOrgan && (!p.dead || p.nodes.size()!=1 || p.leaves.size()!=1)) return false;
         if(p.deadLeaves>p.leaves.size() || p.leaves.size()>p.nodes.size()) return false;
@@ -269,6 +276,9 @@ struct Stream {
                 auto& l=p.leaves[leaf++];
                 if(l.node!=int(i) || l.firstCell!=next || l.cellCount!=n.cellCount) return false;
                 if(p.looseOrgan && (!l.abscised || l.shape<LeafShape::FlowerCluster)) return false;
+                if(l.shape==LeafShape::SedgeSpike && !p.looseOrgan && p.species!=Species::RiverSedge) return false;
+                if(p.species==Species::RiverSedge && l.shape!=LeafShape::GrassBlade &&
+                   l.shape!=LeafShape::SedgeSpike) return false;
             }else if(n.leafIndex!=UINT32_MAX) return false;
             if(!biological){
                 if(n.parent!=-1 || n.cellCount || n.kind!=(p.looseOrgan?NodeKind::Leaf:NodeKind::Stem))
@@ -292,7 +302,7 @@ struct Stream {
                 shed=l.abscised;
                 switch(l.shape){
                     case LeafShape::FlowerCluster: pattern=flower; break;
-                    case LeafShape::SeedHead: case LeafShape::PineCone: pattern=fruit; break;
+                    case LeafShape::SeedHead: case LeafShape::SedgeSpike: case LeafShape::PineCone: pattern=fruit; break;
                     case LeafShape::CoconutCluster: pattern=nuts; break;
                     default: pattern=green; break;
                 }
@@ -474,7 +484,7 @@ struct Stream {
 
     // The existing ordered biological slots own the stand rows. No
     // variable allocation or new references into the actor vectors.
-    template<class F> bool stand(F& f){
+    template<class F> bool stand(F& f,bool wetland){
         History history;
         bool populated=false;
         for(auto& p:f.plants){
@@ -489,27 +499,35 @@ struct Stream {
             if(!good || !unit(s.transmission) || !bounded(2.565,s.gradientX,s.gradientZ) ||
                !unit(s.suppression) || !nonnegative(5,s.deadYears) || (!p.dead && s.deadYears>0) ||
                !nonnegative(1e14,s.litterWaterKg,s.litterCarbonKg) ||
-               !bounded(1e5,s.originX,s.originZ) || s.originSpecies>Species::CoastalPine) return false;
+               !bounded(1e5,s.originX,s.originZ) || s.originSpecies>Species::RiverSedge) return false;
             if(!s.replacements && (s.originSeed || s.originSpecies!=Species::DuneGrass ||
                s.originX || s.originZ)) return false;
             if(s.replacements && (s.originSeed==p.seed || !(s.litterCarbonKg>0))) return false;
             populated|=s!=StandState{};
         }
-        return populated;
+        return populated || wetland;
     }
 
     template<class F> bool archive(F& f){
         if(f.plants.size()>maxPlants || f.work.size()>f.plants.size() ||
            f.branches.size()>maxItems || f.shorebirds.size()>Shorebird::maxCount) return false;
         uint32_t tag=!f.shorebirds.empty()?withShorebirds:(f.branches.empty()?signature:withBranches);
+        auto wetland=[&]{
+            return std::any_of(f.plants.begin(),f.plants.end(),[](const Plant& p){
+                return p.species==Species::RiverSedge || p.stand.originSpecies==Species::RiverSedge ||
+                       (p.looseOrgan && !p.leaves.empty() && p.leaves.front().shape==LeafShape::SedgeSpike);
+            });
+        };
         if constexpr(!reading){
             for(const auto& p:f.plants) if(p.stand!=StandState{}){tag=withStand;break;}
+            if(wetland()) tag=withWetland;
         }
         uint32_t count=uint32_t(f.plants.size()), clocks=uint32_t(f.work.size());
         raw(tag); raw(count); raw(clocks);
         raw(f.structureVersion); raw(f.plantTick);
         raw(f.advancedPlants); raw(f.deferredPlants);
-        if(!good || (tag!=signature && tag!=withBranches && tag!=withShorebirds && tag!=withStand) ||
+        const bool hasHistory=tag==withStand || tag==withWetland;
+        if(!good || (tag!=signature && tag!=withBranches && tag!=withShorebirds && !hasHistory) ||
            count>maxPlants || clocks>count ||
            !f.structureVersion || f.structureVersion==UINT64_MAX || f.plantTick==UINT64_MAX ||
            f.advancedPlants>count || f.deferredPlants>count-f.advancedPlants) return false;
@@ -529,16 +547,18 @@ struct Stream {
             loose+=p.looseOrgan;
         }
         if(animals>64 || loose>maxItems ||
-           (tag!=withStand && (birdRigs>0)!=(tag==withShorebirds))) return false;
+           (!hasHistory && (birdRigs>0)!=(tag==withShorebirds)) ||
+           (tag!=withWetland && wetland())) return false;
         for(size_t i=0;i<clocks;++i){
             auto& w=f.work[i];
-            weather(w);
+            weather(w,f.plants[i].species==Species::RiverSedge);
             if(!good || (w.clock.pending>0 && w.seed!=f.plants[i].seed)) return false;
         }
         if(tag==signature) return good;
         if(!good || !limbs(f,tag!=withBranches)) return false;
         if(tag==withBranches) return true;
-        return birds(f,birdRigs,tag==withStand) && (tag!=withStand || stand(f));
+        return birds(f,birdRigs,hasHistory) && (!hasHistory || stand(f,tag==withWetland)) &&
+               (tag==withWetland)==wetland();
     }
 };
 
@@ -558,7 +578,7 @@ inline bool valid(const Crab& c,const Plant& rig){
            std::hypot(c.x-rig.x,c.z-rig.z)<=7.000001;
 }
 inline bool valid(const DetachedPart& d){
-    return d.shape>=4 && d.shape<=7 && positive(d.massKg) && d.massKg<1e5 &&
+    return d.shape>=4 && d.shape<=uint8_t(LeafShape::SedgeSpike) && positive(d.massKg) && d.massKg<1e5 &&
            d.radius>=0.001 && d.radius<10 && d.length>0 && d.length<10 && d.width>0 && d.width<10 &&
            d.contactMaterial>=0 && d.contactMaterial<rd::RIGID_MATERIAL_COUNT &&
            nonnegative(1e12,d.ageS,d.stillTime,d.entryImpulse,d.dragArea,d.dryFoodKg,

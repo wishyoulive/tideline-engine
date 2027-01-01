@@ -23,7 +23,7 @@ uint32_t mix(uint32_t v){
 double draw(uint32_t key){return (mix(key)+0.5)/4294967296.;}
 bool biological(const Plant& p){return !p.animal && !p.construction && !p.looseOrgan;}
 
-// Phenomenological parameters for this engine's four canopy archetypes.
+// Phenomenological parameters for the simulated canopy archetypes.
 // Distance and speed are in m and m/s. Salinity is g/kg of solution.
 struct Habit {
     LeafShape source;
@@ -36,7 +36,8 @@ constexpr Habit habit[]={
     {LeafShape::SeedHead,       0.32,1.35,1.1,  6,27, 3, .32,.42,.35},
     {LeafShape::FlowerCluster,  0.62,3.20,1.6, 14,18, 5, .09,2.8,1.2},
     {LeafShape::CoconutCluster, 1.65,0,   0,    0,24,14, .18,1.6,2.5},
-    {LeafShape::PineCone,       1.25,1.65,0.8, 30,10, 1, .24,2.0,4.5}
+    {LeafShape::PineCone,       1.25,1.65,0.8, 30,10, 1, .24,2.0,4.5},
+    {LeafShape::SedgeSpike,     0.42,1.90,0.7, 12, 8, 4, .23,.70,.45}
 };
 
 // Orthographic crown footprints for one sky direction. Sorting projected
@@ -91,13 +92,13 @@ struct CrownField {
 // A previously harvested or fractured tree may still own physical parts.
 // Reusing it would silently redirect those references to the new recruit.
 bool vacant(const Plant& p){
-    return p.dead && biological(p) && p.fallAngle==0 && p.species<=Species::CoastalPine &&
+    return p.dead && biological(p) && p.fallAngle==0 && p.species<=Species::RiverSedge &&
            p.stand.replacements!=UINT32_MAX && p.stand.deadYears>=habit[int(p.species)].retention;
 }
 
 // Shallow-root salinity and capillary reach follow the same two stores as
 // RootWater. Surface salt crust can redissolve during imbibition.
-bool soil(SeedSite& site,const SeedHabitat& map,const FoliageWeather& e,double x,double z){
+bool soil(SeedSite& site,const SeedHabitat& map,const FoliageWeather& e,double x,double z,bool sedge){
     const auto* g=map.catchment;
     int i=-1;
     if(g){
@@ -141,7 +142,7 @@ bool soil(SeedSite& site,const SeedHabitat& map,const FoliageWeather& e,double x
         site.salinity=std::max(salt,site.salinity*unit(s.wetness+site.depth/0.01));
     }
     return std::isfinite(site.temperatureC+site.depth+site.moisture+site.salinity) &&
-           site.depth>=0 && site.depth<0.015;
+           site.depth>=0 && site.depth<(sedge?.065:.015);
 }
 
 // One opportunity per reproductive organ. The deterministic reservoir
@@ -165,7 +166,7 @@ struct Sources {
 void standing(Sources& out,const Plant& p,uint32_t index,uint32_t event){
     // A coconut must actually fall and come to rest. A shrub's mature
     // flower cluster represents the dry seed-bearing head after flowering.
-    if(p.species==Species::CoconutPalm || p.species>Species::CoastalPine ||
+    if(p.species==Species::CoconutPalm || p.species>Species::RiverSedge ||
        p.dead || p.fallAngle>0 || p.health<0.45 || p.turgor<0.4 ||
        p.nodes.size()!=p.tissues.size()) return;
     const auto& h=habit[int(p.species)];
@@ -198,6 +199,7 @@ void fallen(Sources& out,const FoliageSystem& f,uint32_t event){
             if(!(d.originalMassKg>0 && d.originalMassKg==d.massKg)) continue;
             species=Species::CoconutPalm;
         } else if(l.shape==LeafShape::SeedHead) species=Species::DuneGrass;
+        else if(l.shape==LeafShape::SedgeSpike) species=Species::RiverSedge;
         else if(l.shape==LeafShape::PineCone) species=Species::CoastalPine;
         else continue;
         auto key=mix(event^p.seed^mix(d.node+1)^0xf1bbcdcbU);
@@ -284,7 +286,7 @@ void advanceCanopy(FoliageSystem& f,const FoliageWeather& e,double seconds){
     if(!(seconds>0 && seconds<1e12) || !std::isfinite(e.sunElevationRad+e.sunAzimuthRad+
        e.sunIntensity+e.cloudCover) || f.plants.size()>18432) return;
     const double elapsed=seconds/year;
-    for(auto& p:f.plants) if(p.dead && biological(p) && p.fallAngle==0 && p.species<=Species::CoastalPine){
+    for(auto& p:f.plants) if(p.dead && biological(p) && p.fallAngle==0 && p.species<=Species::RiverSedge){
         p.stand.deadYears=std::min(habit[int(p.species)].retention,p.stand.deadYears+elapsed);
     }
     // Night is not evidence of crowding. Remember the last daylight field.
@@ -293,7 +295,7 @@ void advanceCanopy(FoliageSystem& f,const FoliageWeather& e,double seconds){
     const CrownField sky(f,0,0,1),beam(f,sun.sx,sun.sz,std::max(.15,sun.elevation));
     for(uint32_t i=0;i<f.plants.size();++i){
         auto& p=f.plants[i];
-        if(!biological(p) || p.dead || p.fallAngle>0 || p.species>Species::CoastalPine) continue;
+        if(!biological(p) || p.dead || p.fallAngle>0 || p.species>Species::RiverSedge) continue;
         auto& state=p.stand;
         double arm=.65*std::sqrt(CanopyExposure::crownRadius2(p));
         auto skyLight=sky.light(p,i,arm),light=beam.light(p,i,arm);
@@ -316,9 +318,10 @@ void advanceCanopy(FoliageSystem& f,const FoliageWeather& e,double seconds){
 SeedSite sampleSeedSite(const FoliageSystem& f,const FoliageWeather& e,const SeedHabitat& map,
                         Species species,double x,double z,const SuccessionLimits& limits){
     SeedSite site;
-    if(species>Species::CoastalPine || !(std::abs(x)<1e5 && std::abs(z)<1e5) ||
+    const bool sedge=species==Species::RiverSedge;
+    if(species>Species::RiverSedge || !(std::abs(x)<1e5 && std::abs(z)<1e5) ||
        !(e.sunElevationRad>0 && e.sunIntensity>0 && limits.spacingScale>0) ||
-       !soil(site,map,e,x,z)) return site;
+       !soil(site,map,e,x,z,sedge)) return site;
     const auto& h=habit[int(species)];
     const CanopyForcing forcing(e);
     const double light=std::min(2.,e.sunIntensity)*forcing.elevation*(1-0.58*unit(e.cloudCover));
@@ -328,7 +331,7 @@ SeedSite sampleSeedSite(const FoliageSystem& f,const FoliageWeather& e,const See
     for(const auto& p:f.plants){
         double dx=x-p.x,dz=z-p.z,r2=dx*dx+dz*dz;
         if(p.construction && r2<sq(1.35)) return site;
-        if(!biological(p) || p.species>Species::CoastalPine) continue;
+        if(!biological(p) || p.species>Species::RiverSedge) continue;
         if(p.dead || p.fallAngle>0){ if(r2<sq(0.15)) return site; continue; }
         double spacing=0.5*(h.spacing+habit[int(p.species)].spacing)*limits.spacingScale;
         if(r2<sq(spacing)) return site;
@@ -346,7 +349,10 @@ SeedSite sampleSeedSite(const FoliageSystem& f,const FoliageWeather& e,const See
     site.competition=roots/(1+roots);
     double wind=e.windSpeed*(1-site.shelter);
     double temperature=rise(h.coldC,h.coldC+10,site.temperatureC)*(1-rise(32,44,site.temperatureC));
-    double moisture=rise(0.12,0.55,site.moisture)*(1-rise(0.002,0.015,site.depth));
+    // An emerged adult can ventilate inundated roots. A cotyledon
+    // still needs enough light and air to reach the water surface.
+    double moisture=sedge ? rise(.48,.86,site.moisture)*(1-rise(.01,.065,site.depth))
+                          : rise(0.12,0.55,site.moisture)*(1-rise(0.002,0.015,site.depth));
     double salt=1-rise(0.12*h.saltLimit,h.saltLimit,site.salinity);
     double sun=rise(.16*h.light,1.25*h.light,site.sunlight);
     site.fitness=temperature*moisture*salt*sun*(1-site.competition)/(1+sq(wind/11));

@@ -37,7 +37,7 @@ transfer. Salinity is in g/kg, temperature in °C and lengths in metres.
 
 ## From release to emergence
 
-* A grass head or pine cone needs living, mature tissue. The shrub's mature
+* A grass head, sedge spike or pine cone needs living, mature tissue. The shrub's mature
   flower cluster approximates a dry seed-bearing head after flowering.
   The age check uses its own cells. A coconut has to fall and come to rest
   intact. A carried, packed, recently disturbed, flooded or spoiled organ
@@ -48,7 +48,8 @@ transfer. Salinity is in g/kg, temperature in °C and lengths in metres.
   This estimates travel over the source bed. Fallen organs use their actual
   final position after the rigid-body and water solvers have moved them.
 * The site check rejects hard substrate, occupied ground, steep slopes,
-  snow and inundation. Near-surface moisture combines the soil reservoir
+  snow and excessive inundation. [River sedge](RIVER_SEDGE.md) tolerates
+  shallow water and requires moist ground. Near-surface moisture combines the soil reservoir
   with capillary supply from the water table. Pore brine, film salinity
   and soluble crust affect eligibility. Each species has a temperature
   range, salt response and minimum spacing.
@@ -86,6 +87,7 @@ opening on the next refresh. Only active biological slots enter the model.
 | Beach shrub | 9% | 2.8 | 1.2 |
 | Coconut palm | 18% | 1.6 | 2.5 |
 | Coastal pine | 24% | 2.0 | 4.5 |
+| River sedge | 23% | 0.70 | 0.45 |
 
 These are tunable game assumptions. A species with a lower light threshold
 establishes more easily under cover. Below that fraction of open light a
@@ -139,6 +141,6 @@ c++ -std=c++20 -O2 -Isrc tests/succession.cpp \
 Run `python3 tests/run_features.py stand_competition` for three accelerated
 years, directional exposure, gap recovery, deferred work, repeated turnover,
 archive migration, forest restoration and refresh timings at 384 and 4,096
-crowns. The append-only tests cover all four species, reversed wind, settled and depleted
+crowns. The append-only tests cover all five species, reversed wind, settled and depleted
 fruit, water and carbon accounting, first root uptake, salt and freshwater
 aquifers, canopy shade, wind shelter, density limits and checkpoint replay.

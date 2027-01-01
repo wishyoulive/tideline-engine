@@ -3,6 +3,7 @@
 #include "physics/engine/incident_waves.h"
 #include "physics/engine/droplet_phase.h"
 #include "world/surface_river.h"
+#include "world/river_bank.h"
 #include "physics/engine/timestep.h"
 #include "physics/engine/succession.h"
 #include "render/renderer.h"
@@ -1378,8 +1379,24 @@ void Renderer::stepFoliage(double time, float dt){
                 double base=local.soilMoisture<0 ? localWeather.soilMoisture : local.soilMoisture;
                 local.soilMoisture=std::min(1.0,base+(1-base)*c.soil/Grid::soilCapacity);
                 local.saltMul=std::min(2.2,local.saltMul+c.brine/(35*Grid::soilCapacity));
+                if(pl.species==phys::fol::Species::RiverSedge)
+                    local.salinityGkg=c.brine/(c.soil+.001*c.brine);
             }
             localsPtr=&foliageLocals;
+        }
+        // Sample flooding before dispatching the plant workers. Carry
+        // this forcing through deferred ticks and save it with the plant.
+        for(size_t i=0;i<foliage.plants.size();++i){
+            const auto& plant=foliage.plants[i];
+            if(plant.species!=phys::fol::Species::RiverSedge || plant.dead) continue;
+            if(!localsPtr){
+                foliageLocals.assign(foliage.plants.size(),{});
+                localsPtr=&foliageLocals;
+            }
+            auto& local=foliageLocals[i];
+            auto s=surfaceAt(plant.x,plant.z);
+            local.floodM=s.depth;
+            if(s.depth>0) local.salinityGkg=std::max(local.salinityGkg,s.salinity);
         }
         const auto precip = precipitationNow();
         localWeather.rainRate = precip.liquid() * Precipitation::maxFlux;
@@ -1404,6 +1421,10 @@ void Renderer::stepFoliage(double time, float dt){
                         phys::fol::FoliageLocalEnv local;
                         local.soilMoisture=seed->site.moisture;
                         local.saltMul=std::clamp(0.75+seed->site.salinity/35,0.35,2.2);
+                        if(foliage.plants[seed->slot].species==phys::fol::Species::RiverSedge){
+                            local.floodM=seed->site.depth;
+                            local.salinityGkg=seed->site.salinity;
+                        }
                         if(seed->replaced) foliageLocals[seed->slot]=local;
                         else foliageLocals.insert(foliageLocals.begin()+seed->slot,local);
                     }
@@ -3439,6 +3460,8 @@ void Renderer::initSwash(const std::string& mode, float seaLevel, double startTi
     }
     if(Params::I().get("surface.groundwater",1)>0.5)
         catchment.aquifer.initialize(catchment,seaLevel,Params::I().get("ocean.salinity",35),foliageWeather.soilMoisture);
+    if(auto rivers=world->rivers())
+        initialRiverGroundwater(catchment,*rivers,SHORE_X0,SHORE_Z0,seaLevel,Params::I().get("ocean.salinity",35));
     if(!initCarbonate()) std::fprintf(stderr,"[chemistry] invalid carbonate initial conditions\n");
     catchment.refresh(seaLevel,Params::I().get("ocean.salinity",35));
     catchmentDirty=true;

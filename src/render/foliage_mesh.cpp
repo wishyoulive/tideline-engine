@@ -277,9 +277,11 @@ void Renderer::rebuildFoliageMesh(){
         key.kind=n.kind;
         key.length=bits(length);
         key.width=bits(width);
+        const bool sedgeBlade=lf && p.species==phys::fol::Species::RiverSedge &&
+                              lf->shape==phys::fol::LeafShape::GrassBlade;
         if(lf){
             key.shape=lf->shape;
-            key.leaf=n.leafIndex;
+            key.leaf=n.leafIndex|(sedgeBlade?0x40000000u:0u);
         }else if(p.isShorebird()) key.leaf=0x80000000u|ni;
         const uint32_t id=next++;
         cell.organs.push_back(id);
@@ -316,6 +318,7 @@ void Renderer::rebuildFoliageMesh(){
         canopy::OrganMesh mesh{v,upload.full,upload.coarse,float(key.node),float(pi),length,
                                lf?width:2*width,key.seed};
         if(p.isShorebird()) canopy::shorebirdPart(mesh,ni);
+        else if(sedgeBlade) mesh.sedgeBlade();
         else if(lf) mesh.make(lf->shape,n.leafIndex);
         else if(root) mesh.root(n,collar);
         else mesh.rootCrown(collar);

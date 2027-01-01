@@ -311,10 +311,10 @@ void insertion(){
 int main(){
     habitat();
     competition();
-    for(auto s:{Species::DuneGrass,Species::BeachShrub,Species::CoastalPine}) conservation(s);
+    for(auto s:{Species::DuneGrass,Species::BeachShrub,Species::CoastalPine,Species::RiverSedge}) conservation(s);
     wind();
     coconut();
     replay();
     insertion();
-    std::puts("PASS four species, wind and stranded fruit, seed mass, roots, aquifer salt, sunlight, competition, limits and replay");
+    std::puts("PASS five species, wind and stranded fruit, seed mass, roots, aquifer salt, sunlight, competition, limits and replay");
 }

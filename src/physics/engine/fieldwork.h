@@ -139,7 +139,7 @@ struct Fieldwork {
     }
 
     bool chop(const fol::Plant& p, double yaw, bool creator,double otherKg=0) {
-        if (p.dead || p.species==fol::Species::DuneGrass || (!creator && edge<=0)) return false;
+        if (p.dead || fol::herbaceous(p.species) || (!creator && edge<=0)) return false;
         double radius=0, wood=0;
         for (const auto& node:p.nodes) {
             if (node.separated()) continue;

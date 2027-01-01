@@ -81,6 +81,8 @@ struct RootWater {
             double rootWater=std::clamp(moisture/spans[k].area,0.,1.);
             l.soilMoisture=rootWater;
             if(moisture>0) l.saltMul=std::min(3.,l.saltMul+salt/(moisture*35));
+            if(moisture>0 && plants.plants[k].species==fol::Species::RiverSedge)
+                l.salinityGkg=std::max(l.salinityGkg,salt/moisture);
             l.availableWaterKg=allocation;
         }
     }

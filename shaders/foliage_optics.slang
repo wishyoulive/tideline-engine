@@ -83,7 +83,8 @@ void broadDetail(float2 uv, float2 pixel, float seed, float detail, bool lower,
 
 Tissue makeBlade(float2 uv, float2 footprint, float id, float plant,
                  float tissue, float4 chem, float4 condition, bool lowerSide) {
-    bool grass = tissue == 2.0;
+    bool sedge = tissue == 2.0625;
+    bool grass = tissue == 2.0 || sedge;
     bool broad = tissue == 1.0;
     bool palm = tissue >= 3.0 && tissue < 3.5;
     bool pinna = palm && tissue < 3.25;
@@ -103,7 +104,7 @@ Tissue makeBlade(float2 uv, float2 footprint, float id, float plant,
     float3 viable;
     if (palm) viable = float3(0.089,0.169,0.051) * lerp(1.13,0.84,age);
     else if (broad) viable = float3(0.045,0.128,0.044);
-    else if (grass) viable = float3(0.168,0.202,0.077);
+    else if (grass) viable = sedge ? float3(0.074,0.166,0.053) : float3(0.168,0.202,0.077);
     else viable = float3(0.044,0.102,0.060);
     if (stem) viable = lerp(viable,float3(0.29,0.216,0.071),tissue==4.25 ? 0.95 : 0.40);
     viable *= 0.91 + 0.18*frac(0.4173*plant);

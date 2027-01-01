@@ -6,10 +6,32 @@
 #include <fstream>
 #include <iterator>
 #include "world/surface_region.h"
+#include "sim/state_block.h"
+#include "physics/engine/plant_archive.h"
 using namespace tl;
 static std::string read(const char* path){
     std::ifstream file(path,std::ios::binary);
     return {std::istreambuf_iterator<char>(file),{}};
+}
+
+static void harvestedSedge(){
+    using namespace phys::fol;
+    FoliageSystem f;
+    f.initialize({{Species::RiverSedge,1,0,2,0,24}},{});
+    assert(f.harvestNearest(1,2,0,0)==int(LeafShape::SedgeSpike));
+    auto bytes=encodePlants(f);
+    assert(!bytes.empty());
+    Checkpoint state,reload;
+    state.canopy=packState(bytes);
+    state.items=f.detached;
+    assert(state.save("sedge.sav") && reload.load("sedge.sav"));
+    assert(reload.canopy==state.canopy && reload.items.size()==1);
+    assert(reload.items[0].shape==uint8_t(LeafShape::SedgeSpike));
+    assert(reload.save("sedge2.sav") && read("sedge.sav")==read("sedge2.sav"));
+    state.items[0].shape=uint8_t(LeafShape::SeedHead);
+    assert(!state.save("sedge.sav") && reload.load("sedge.sav"));
+    std::remove("sedge.sav");
+    std::remove("sedge2.sav");
 }
 
 static void collapsedRoof(){
@@ -246,6 +268,7 @@ int main(){
     bytes[20]^=1;
     std::ofstream("corrupt.sav",std::ios::binary).write(bytes.data(),bytes.size());
     assert(!loaded.load("corrupt.sav") && loaded.seed==999);
+    harvestedSedge();
     for(auto name:{"test.sav","copy.sav","corrupt.sav","params.pack","invalid.pack"}) std::remove(name);
     std::printf("PASS excavation, felling, heat, shelter, atomic pack import, corruption rejection and %zu-byte exact checkpoint round trip\n",bytes.size());
 }

@@ -10,6 +10,7 @@
 #include "world/surface_region.h"
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <type_traits>
@@ -280,7 +281,10 @@ void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
     unsigned held=0;
     a.list(s.items,16384,[&](auto& b){
         a(b.plant,b.node,b.leaf,b.shape,b.transported,b.length,b.width);
-        a.good &= b.shape>=4 && b.shape<=7 && b.length>0 && b.length<10 && b.width>0 && b.width<10;
+        // Surface charts arrived in v17. A harvested sedge spike keeps
+        // its own organ ID while travelling between those regions.
+        a.good &= b.shape>=4 && b.shape<=(version>=17?uint8_t(phys::fol::LeafShape::SedgeSpike):7) &&
+                  b.length>0 && b.length<10 && b.width>0 && b.width<10;
         a.array(b.pos); a.array(b.vel); a.array(b.quat); a.array(b.angVel); a.array(b.centerLocal);
         a(b.massKg,b.radius,b.dragArea,b.ageS,b.groundY,b.resting,b.held,b.stowed,
           b.stillTime,b.inWater,b.waterKg,b.dryFoodKg,b.saltKg,b.originalMassKg,b.spoilage);
@@ -339,10 +343,19 @@ void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
                   s.contactTime<phys::SceneMotion::interval;
         constexpr size_t limit=phys::fol::plant_archive::maxBytes;
         a.block(s.canopy,limit+limit/state_block::block+16);
+        if(s.canopy.empty()){
+            for(const auto& part:s.items)
+                if(part.shape==uint8_t(phys::fol::LeafShape::SedgeSpike) && !part.transported) a.good=false;
+        }
         if(a.good && !s.canopy.empty()){
             std::vector<uint8_t> bytes;
             a.good=unpackState(s.canopy,bytes,limit) &&
                    phys::fol::validPlantArchive(bytes,s.crabs,s.items);
+            if(a.good && version<17){
+                uint32_t tag;
+                std::memcpy(&tag,bytes.data(),sizeof(tag));
+                a.good=tag!=phys::fol::plant_archive::withWetland;
+            }
         }
     }
     if(version>=8) coastState(a,s.coast);

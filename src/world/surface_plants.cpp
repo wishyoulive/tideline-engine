@@ -36,6 +36,8 @@ struct Candidate {
 };
 
 double exclusion(Species a,Species b){
+    if(a==Species::RiverSedge || b==Species::RiverSedge)
+        return herbaceous(a) && herbaceous(b)?.42:.95;
     if(a==Species::DuneGrass || b==Species::DuneGrass) return a==b?0.35:0.55;
     if(a==Species::BeachShrub || b==Species::BeachShrub) return a==b?1.25:1.55;
     return a==Species::CoconutPalm && b==a?4.6:3.6;
@@ -229,7 +231,86 @@ std::vector<Site> sample(const World& world,const phys::PlanetTerrain& planet,co
         candidates[n].next=first[j*side+i];
         first[j*side+i]=int(n);
         if(!occupied && candidates[n].priority>=0 && a.x*a.x+a.z*a.z<=radius*radius &&
-           (!recruit || a.species>=Species::CoconutPalm)) result.push_back(candidates[n].site);
+           (!recruit || a.species==Species::CoconutPalm || a.species==Species::CoastalPine))
+            result.push_back(candidates[n].site);
+    }
+    if(recruit || !rivers) return result;
+
+    // The upland lattice is too coarse for the narrow, frequently wet
+    // margin. Use station and side of the actual routed channel. Rank
+    // whole patches, preserving gaps even at the live-population limit.
+    // Each strip uses the same global station origin on adjacent charts.
+    struct Clump { Site site; double rank; };
+    std::vector<Clump> sedges;
+    // The local aquifer ends 72 m south of the chart centre. Keep
+    // root tips inside it even where the bank crosses the margin.
+    constexpr double pitch=4.8;
+    const double reach=std::min(radius,70.);
+    for(const auto& strip:rivers->strips()){
+        const auto& path=strip.points;
+        if(path.size()<2) continue;
+        int first=std::max(0,int(std::floor(path.front().stationM/pitch)));
+        auto next=path.begin()+1;
+        double end=std::min(strip.lengthM,path.back().stationM);
+        for(int n=first;n*pitch<end;++n) for(int side:{-1,1}){
+            auto key=phys::hash3i(strip.cell,n,side,seed);
+            auto unit=[&](int s){ return hashToUnit(splitmix64(key+s)); };
+            double rank=unit(0);
+            if(rank>.72*density) continue;
+            double centre=n*pitch+.8+3.2*unit(1);
+            double offset=1.42*unit(2)-.30;
+            int shoots=3+int(4*unit(3));
+            for(int k=0;k<shoots;++k){
+                int salt=4+5*k;
+                double station=centre+3.7*(unit(salt)-.5);
+                if(station<std::max(0.,path.front().stationM) || station>=end) continue;
+                while(next->stationM<station) ++next;
+                while(next>path.begin()+1 && (next-1)->stationM>station) --next;
+                auto& a=*(next-1);
+                auto& b=*next;
+                double t=(station-a.stationM)/(b.stationM-a.stationM);
+                auto lerp=[t](double l,double r){return std::lerp(l,r,t);};
+                double dx=lerp(a.dirX,b.dirX),dz=lerp(a.dirZ,b.dirZ);
+                double d=side*(offset+1.48*(unit(salt+1)-.5));
+                double x=lerp(a.x+side*a.halfX,b.x+side*b.halfX)+dz*d;
+                double z=lerp(a.z+side*a.halfZ,b.z+side*b.halfZ)-dx*d;
+                if(x*x+z*z>reach*reach) continue;
+                auto r=rivers->sample(x,z);
+                if(r.cell!=strip.cell || r.oceanBlend>.15 || r.stageM<=.24 || r.bankM>2) continue;
+                double h=world.heightAt(float(x),float(z));
+                double height=h-r.stageM;
+                if(!(height>=-.16 && height<=.32) || world.slope(float(x),float(z))>.35 ||
+                   solid(world,x,z,.13)) continue;
+                int material=world.materialIndexAt(float(x),float(z));
+                if(unsigned(world.materialRec(material).p[5].x)&(MF_ROCK|MF_CLIFF)) continue;
+                auto& climate=site(o+ex*x+ez*z);
+                double warmth=ramp(5,13,climate.summer)*(1-ramp(35,46,climate.summer));
+                if(unit(salt+2)>=warmth*(1-ramp(.17,.32,height))*(1-ramp(.085,.16,-height))) continue;
+                // Pack cell, station modulo 9.8 km, side and clump into
+                // a namespace disjoint from both upland seed streams.
+                uint32_t id=uint32_t(strip.cell)<<15 | (uint32_t(n)&2047)<<4 |
+                            (side>0?8u:0u) | uint32_t(k);
+                uint32_t name=hash32(0x20000000u|((id^uint32_t(seed))&0x1fffffffu));
+                double yaw=std::atan2(dx,dz)+unit(salt+3)*360*wgs84::deg;
+                double age=164+258*unit(salt+4);
+                PlantPlacement clump{Species::RiverSedge,x,h-.010,z,yaw,name,age};
+                sedges.push_back({{clump,.88},rank});
+            }
+        }
+    }
+    std::sort(sedges.begin(),sedges.end(),[](const auto& a,const auto& b){
+        return a.rank==b.rank?a.site.plant.seed<b.site.plant.seed:a.rank<b.rank;
+    });
+    const size_t limit=result.size()+size_t(std::clamp(std::round(110*density),1.,160.));
+    for(const auto& s:sedges){
+        if(result.size()==limit) break;
+        const auto& a=s.site.plant;
+        if(std::any_of(result.begin(),result.end(),[&](const Site& other){
+            const auto& b=other.plant;
+            double dx=a.x-b.x,dz=a.z-b.z,d=exclusion(a.species,b.species);
+            return dx*dx+dz*dz<d*d;
+        })) continue;
+        result.push_back(s.site);
     }
     return result;
 }

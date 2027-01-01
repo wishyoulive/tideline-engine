@@ -6,6 +6,7 @@
 //   - matTex per-cell lithology + flags used by solver/shore_step/terrain/audio
 #include "world/world.h"
 #include "world/rock_aggregate.h"
+#include "world/surface_river.h"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -929,6 +930,13 @@ void buildMaterialPatch(const World& w,std::vector<uint8_t>& out,float x,float z
                     (h>1.4f && s>16.f && slope>0.12f && (chartX<-34.f || chartX>42.f)))
                     matId=MAT_CLIFF;
                 else if (h>1.2f && s>20.f) matId=MAT_DUNE_SAND;
+                // A graded alluvial bank can exceed the dry upland rock
+                // threshold. Retain boulders, steep cuts and marine beds.
+                if(matId==MAT_CLIFF && slope<.25f && w.rivers()){
+                    auto r=w.rivers()->sample(x,z);
+                    if(r.cell>=0 && r.oceanBlend<.15 && r.bankM>=-2 && r.bankM<=4 &&
+                       std::abs(h-r.stageM)<.50) matId=MAT_SAND;
+                }
             }
             std::memcpy(px,palette[matId],4);
         }

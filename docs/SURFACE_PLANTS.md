@@ -5,7 +5,8 @@ a 105 m radius around a [surface frame](SURFACE_ROUTE.md). It uses the
 metre-scale [heightfield](SURFACE_RELIEF.md), the planet's seasonal climate
 and soil, and the current rock footprints. The tidal shore and inland ground
 use the same habitat rules. The existing cellular growth model builds each
-plant from its seed and age.
+plant from its seed and age. Along inland channels a separate bank sampler
+adds [river sedge](RIVER_SEDGE.md) within the same live plant budget.
 
 ## Keeping a stand in place
 
@@ -50,7 +51,7 @@ save identity.
   where the annual mean is below freezing. The live simulation supplies
   subsequent weather, competition, injury and water uptake.
 
-These are habitat heuristics for four existing plant forms. The sampled
+These are habitat heuristics for the four upland plant forms. The sampled
 counts depend on detail and memory budgets. The model has no floristic
 inventory or calibrated stems-per-hectare target. A changed rock footprint,
 threshold crossing on the interpolated bed, or a restrictive cap in a

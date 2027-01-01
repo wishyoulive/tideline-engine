@@ -46,6 +46,7 @@ struct Digestion {
         switch(shape){
             case Shape::CoconutCluster: return {0.43,0.08,0.17};
             case Shape::PineCone:       return {0.29,0.22,0.19};
+            case Shape::SedgeSpike:
             case Shape::SeedHead:       return {0.04,0.13,0.11};
             // Flower clusters have no storage cells. Keep any unclassified
             // dry reserve already present on a legacy item as starch.

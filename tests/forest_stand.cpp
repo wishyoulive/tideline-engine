@@ -47,7 +47,8 @@ bool same(const PlantPlacement& a,const PlantPlacement& b) {
 Index census(const Trees& stand,std::span<const PlantPlacement> live){
     Index sites;
     for(auto& a:stand) CHECK(a.seed && sites.emplace(a.seed,a.placement()).second);
-    for(auto& a:live) if(a.species>=Species::CoconutPalm) CHECK(sites.emplace(a.seed,a).second);
+    for(auto& a:live) if(a.species==Species::CoconutPalm || a.species==Species::CoastalPine)
+        CHECK(sites.emplace(a.seed,a).second);
     return sites;
 }
 
@@ -174,7 +175,9 @@ void rejection(const PlanetTerrain& planet) {
     };
     auto raw=surfacePlants(bed,planet,valley,3,2048);
     auto live=surfacePlants(bed,planet,valley,3,2048,nullptr,&rivers);
-    CHECK(std::any_of(raw.begin(),raw.end(),wet) && std::none_of(live.begin(),live.end(),wet));
+    CHECK(std::any_of(raw.begin(),raw.end(),wet));
+    CHECK(std::any_of(live.begin(),live.end(),wet));
+    for(auto& a:live) if(wet(a)) CHECK(a.species==Species::RiverSedge);
     auto trees=forestStand(bed,planet,valley,live,3,500,0.16,&rivers);
     CHECK(!trees.empty() && std::none_of(trees.begin(),trees.end(),wet));
 }

@@ -27,7 +27,8 @@ bool Renderer::carry(phys::fol::DetachedPart& part, const CameraState& cam, V3 v
     const float halfH=std::tan(radians(cam.fovDeg)*0.5f)*reach;
     float side=both ? 0.f : std::min(0.24f,0.48f*halfH*W/std::max(1,H));
     using Shape=phys::fol::LeafShape;
-    bool stem=part.shape==uint8_t(Shape::SeedHead) || part.shape==uint8_t(Shape::FlowerCluster);
+    bool stem=part.shape==uint8_t(Shape::SeedHead) || part.shape==uint8_t(Shape::FlowerCluster) ||
+              part.shape==uint8_t(Shape::SedgeSpike);
     V3 target=cam.pos + forward*reach + right*side - up*((stem ? 0.28f : 0.43f)*halfH);
     const float radius=float(part.radius);
     // The sphere around the grains omits the stalk below it. Allow space

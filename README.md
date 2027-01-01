@@ -36,7 +36,7 @@ and root cells, with leaves/fronds shaped by turgor, light, wind and salt.*
 - **Live physics runtime** feeds the sky, wind, waves, clouds, rain audio, water optics, foliage,
   shore crabs, food/water budgets and camps. Several research modules still run as small independent
   experiments.
-- **Foliage generator with real plant physiology**: grass, shrubs, palms and pines built from cells;
+- **Plant physiology** models grass, river sedges, shrubs, palms and pines, including
   water/turgor, photosynthesis/respiration, carbon allocation, phototropism, geotropism, wind
   biomechanics with breakage, salt spray/rain wash-off, frost/heat stress, sand burial/erosion,
   lateral roots and crown exposure, seed dispersal/recruitment, tissue water/salt/carbon balance,
@@ -176,7 +176,7 @@ version.
 - Sand/water/pebble overhaul: granular grains and pebbles everywhere including shallow seabed,
   reflection seam fixes, cross-shore chop, sun glitter, swash caustics, wet-sand drying, daylight
   presets.
-- Foliage generator: cells → tissues → plants (grass/shrub/palm/pine), flowers/seed heads/coconuts/
+- Foliage generator: cells → tissues → plants (grass/sedge/shrub/palm/pine), flowers/seed heads/coconuts/
   cones, phototropism/wind/salt/frost/drought/burial responses, synoptic weather front, harvest with
   **E** into rigid ballistic debris, spatial cell culling + 181k tri budget.
 - Settings UI expanded (render scale, quality, clouds, shadows, reflections, post, foliage, etc.),
@@ -263,6 +263,8 @@ version.
   enable the 32 km grid. The 8 km grid remains the default.
 - [x] [Shorebird hunting and flight](docs/SHOREBIRDS.md), [canopy competition and
   regeneration](docs/SUCCESSION.md), and [camp storage, crafting, drinking and illness](docs/FIELD_PACK.md).
+- [x] [River sedges](docs/RIVER_SEDGE.md) root in the finite bank aquifer, respond to
+  submergence and salt, and grow a second generation from carried or fallen spikes.
 
 ### Still to do
 
@@ -276,7 +278,7 @@ version.
   `docs/SHORELINE.md`.
 - [ ] Test water and vegetation continuity over longer routes and across
   terrain resolutions.
-- [ ] Expand the camp economy to settlements, add more species and continue the
+- [ ] Expand the camp economy to settlements and continue the
   long-term research backlog.
 
 See the full [TODO / priority fixes](docs/TODO.md) and [scope and open work](docs/PHYSICS_REBUILD.md)

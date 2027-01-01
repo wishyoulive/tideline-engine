@@ -88,6 +88,11 @@ inline void Grip::geometry(const Part& p,Quat q){
     // A seed head's collision sphere encloses grains and air. The fingers
     // close on the thin stem just below the grains.
     switch(Shape(p.shape)){
+        case Shape::SedgeSpike:
+            pose.radius=std::clamp(0.052*W,0.001,0.004);
+            pose.halfLength=0.054;
+            offset={0,-0.24*L,0};
+            break;
         case Shape::SeedHead:
             pose.radius=std::clamp(0.061*W,0.001,0.005);
             pose.halfLength=0.060;
