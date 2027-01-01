@@ -81,6 +81,9 @@ int main(int argc, char** argv) {
     control("render.culling",1);
     control("lod.enabled",1);
     control("sky.clouds",0);
+    // The coverage test uses bare sand as its photometric reference.
+    // Dark leaf litter and blades belong to the ground-cover fixture.
+    control("foliage.groundCover",0);
     Gpu gpu;
     assert(gpu.init(false,nullptr,"",true));
     World world;
