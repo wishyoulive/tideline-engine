@@ -23,17 +23,33 @@ bool blade(float tissue){
 } // namespace
 
 void MovingMesh::clearCanopy(){
+    organOrder.clear();
     parts.clear();
-    faces.clear();
-    local.clear();
+    pages.clear();
     inspected=false;
 }
 
-void MovingMesh::reserveCanopy(size_t vertices,size_t indices){
-    // Leave room for shared strip boundaries and the optional inspection
-    // mesh without doubling the entire canopy allocation on a pickup.
-    local.reserve(vertices+vertices/16);
-    faces.reserve(indices+indices/16);
+void MovingMesh::trimCanopy(uint32_t retained){
+    if(!retained){ clearCanopy(); return; }
+    parts.resize(retained);
+    const auto& last=parts.back();
+    pages[last.page].local.resize(last.end);
+    pages[last.page].faces.resize(last.start+last.count);
+    // Reuse the allocated tail for the new instances and inspection.
+    for(size_t i=last.page+1;i<pages.size();++i){
+        pages[i].local.clear();
+        pages[i].faces.clear();
+    }
+    organOrder.clear();
+    inspected=false;
+}
+
+void MovingMesh::orderOrgan(uint32_t first,uint32_t end,float kgM2){
+    for(auto i=first;i<end;++i){
+        // Water loading changes even when local geometry stays identical.
+        parts[i].kgM2=kgM2;
+        organOrder.push_back(i);
+    }
 }
 
 void MovingMesh::addOrgan(std::span<const float> v,std::span<const uint32_t> idx,float kgM2){
@@ -64,8 +80,9 @@ void MovingMesh::addTubes(std::span<const float> v,std::span<const uint32_t> idx
 void MovingMesh::inspection(std::span<const float> v,std::span<const uint32_t> idx){
     // The renderer replaces one carried fruit with a detailed close-up.
     if(inspected){
-        local.resize(parts.back().first);
-        faces.resize(parts.back().start);
+        auto& page=pages[parts.back().page];
+        page.local.resize(parts.back().first);
+        page.faces.resize(parts.back().start);
         parts.pop_back();
     }
     size_t before=parts.size();
@@ -80,6 +97,13 @@ void MovingMesh::append(std::span<const float> v,std::span<const uint32_t> idx,
     if(*hi>=v.size()/12) return;
     Part p{};
     p.node=uint32_t(tube ? tube[3] : v[*lo*12+8]);
+    if(!parts.empty()){
+        p.page=parts.back().page;
+        if(pages[p.page].local.size()+(*hi-*lo+1)>Page::vertices) ++p.page;
+    }
+    if(p.page==pages.size()) pages.emplace_back();
+    auto& local=pages[p.page].local;
+    auto& faces=pages[p.page].faces;
     p.first=uint32_t(local.size());
     p.start=uint32_t(faces.size());
     p.kgM2=kgM2;
@@ -133,12 +157,12 @@ void MovingMesh::begin(std::span<const Node> nodes,Wind w,const void* user,
     actorGroups.clear();
     actorCells.clear();
     if(pose.empty()){ groups.clear(); cells.clear(); return; }
-    posed.resize(local.size());
+    for(auto& page:pages) page.posed.resize(page.local.size());
     groups.assign((parts.size()+groupSize-1)/groupSize,Box{});
     cells.assign((groups.size()+groupSize-1)/groupSize,Box{});
     if(!inspected) held=UINT32_MAX;
     for(size_t i=0;i<parts.size();++i){
-        auto& p=parts[i];
+        auto& p=parts[partAt(i)];
         p.ready=false;
         p.box={};
         if(inspected && i+1==parts.size()) p.node=held;
@@ -198,6 +222,8 @@ void MovingMesh::narrow(const Part& p) const {
 // particular, inverse-transforming the ray by one rigid pose would miss
 // welded joint rings, wind-bent blades, drooping leaves and ground contact.
 void MovingMesh::transform(const Part& p) const {
+    const auto& local=pages[p.page].local;
+    auto& posed=pages[p.page].posed;
     const auto& n=pose[p.node];
     V3 centre=position(n);
     V4 q=orientation(n), base=q;
@@ -302,7 +328,7 @@ bool MovingMesh::intersect(V3 origin,V3 dir,float limit,Hit& hit,bool solidsOnly
         for(size_t g=c*groupSize;g<std::min(groups.size(),(c+1)*groupSize);++g){
             if(!crosses(groups[g])) continue;
             for(size_t i=g*groupSize;i<std::min(parts.size(),(g+1)*groupSize);++i){
-                const auto& p=parts[i];
+                const auto& p=parts[partAt(i)];
                 if(!crosses(p.box)) continue;
                 if(!p.ready){
                     if(!p.refined){
@@ -312,6 +338,7 @@ bool MovingMesh::intersect(V3 origin,V3 dir,float limit,Hit& hit,bool solidsOnly
                     transform(p);
                     if(!crosses(p.box)) continue;
                 }
+                const auto& [local,faces,posed]=pages[p.page];
                 for(size_t j=p.start;j<p.start+p.count;j+=3){
                     auto a=faces[j], b=faces[j+1], d=faces[j+2];
                     test(posed[a],posed[b],posed[d],blade(local[a].tissue) ? p.kgM2 : 0);

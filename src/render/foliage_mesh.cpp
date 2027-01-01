@@ -118,22 +118,115 @@ uint32_t Renderer::prepareHeldOrgan(uint32_t gpuNode){
     return UINT32_MAX;
 }
 
+namespace {
+// The previous mesh is the cache. Retained indices are copied on device,
+// with adjacent organs coalesced into one region. Fresh full, coarse and
+// shared ring indices are staged in that order, followed by the VB suffix.
+struct FoliageTransfer {
+    std::vector<float> vertices;
+    std::vector<uint32_t> full,coarse,rings;
+    std::vector<VkBufferCopy> retained,fresh;
+    uint32_t count=0;
+
+    uint32_t append(uint32_t source,uint32_t n,bool reuse){
+        uint32_t first=count;
+        if(!n) return first;
+        count+=n;
+        auto& regions=reuse?retained:fresh;
+        VkBufferCopy copy{4ull*source,4ull*first,4ull*n};
+        if(!regions.empty()){
+            auto& last=regions.back();
+            if(last.srcOffset+last.size==copy.srcOffset && last.dstOffset+last.size==copy.dstOffset){
+                last.size+=copy.size;
+                return first;
+            }
+        }
+        regions.push_back(copy);
+        return first;
+    }
+
+    bool submit(Gpu& g,Buf& vb,Buf& ib,uint32_t prefix){
+        const VkDeviceSize offset=VkDeviceSize(prefix)*12*sizeof(float);
+        const VkDeviceSize tail=vertices.size()*sizeof(float);
+        const VkDeviceSize used=offset+tail;
+        constexpr VkDeviceSize slack=4u<<20;
+        constexpr auto transfer=VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        // Do not carry a large forest allocation into a smaller region.
+        const bool replace=!prefix || used>vb.size || vb.size>used+2*slack;
+        if(!prefix) g.destroyBuffer(vb);
+        if(retained.empty()) g.destroyBuffer(ib);
+        auto nextVB=replace ? g.createBuffer(used+std::min(slack,used/8),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|transfer,VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) : vb;
+        auto nextIB=g.createBuffer(4ull*count,VK_BUFFER_USAGE_INDEX_BUFFER_BIT|transfer,
+                                   VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+        const size_t bytes=(full.size()+coarse.size()+rings.size())*sizeof(uint32_t);
+        auto stage=g.createBuffer(bytes+tail,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_ONLY,true);
+        if(!nextVB.handle || !nextIB.handle || !stage.mapped){
+            if(replace) g.destroyBuffer(nextVB);
+            g.destroyBuffer(nextIB);
+            g.destroyBuffer(stage);
+            return false;
+        }
+        size_t start=0;
+        for(auto* stream:{&full,&coarse,&rings}){
+            if(prefix) for(auto& index:*stream) index+=prefix;
+            size_t n=stream->size()*sizeof(uint32_t);
+            g.writeBuffer(stage,stream->data(),n,start);
+            start+=n;
+        }
+        g.writeBuffer(stage,vertices.data(),tail,bytes);
+        g.immediateSubmit([&](VkCommandBuffer cmd){
+            if(replace && offset){
+                VkBufferCopy old{0,0,offset};
+                vkCmdCopyBuffer(cmd,vb.handle,nextVB.handle,1,&old);
+            }
+            VkBufferCopy add{bytes,offset,tail};
+            vkCmdCopyBuffer(cmd,stage.handle,nextVB.handle,1,&add);
+            if(!retained.empty())
+                vkCmdCopyBuffer(cmd,ib.handle,nextIB.handle,uint32_t(retained.size()),retained.data());
+            vkCmdCopyBuffer(cmd,stage.handle,nextIB.handle,uint32_t(fresh.size()),fresh.data());
+            VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT|
+                VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        });
+        g.destroyBuffer(stage);
+        if(replace) g.destroyBuffer(vb);
+        g.destroyBuffer(ib);
+        vb=nextVB;
+        ib=nextIB;
+        return true;
+    }
+};
+} // namespace
+
 void Renderer::rebuildFoliageMesh(){
     if(!gpu || !world) return;
     auto& g = *gpu;
-    if(foliageVB.handle){ g.destroyBuffer(foliageVB); foliageVB = Buf{}; }
-    if(foliageIB.handle){ g.destroyBuffer(foliageIB); foliageIB = Buf{}; }
-    foliageIndexCount = 0; foliageVertexCount = 0;
     const bool acoustic=!headless || headlessAudio;
-    movingAudio.clearCanopy();
     if(acoustic) pickedKey={};
-    if(foliage.plants.empty()){ foliageMeshVersion = foliage.structureVersion; return; }
-    std::vector<float> v; std::vector<uint32_t> idx;
-    v.reserve(size_t(foliage.totalLeaves()) * 12 * 36 + 4096);
+    auto clear=[&]{
+        g.destroyBuffer(foliageVB);
+        g.destroyBuffer(foliageIB);
+        foliageCache.clear();
+        foliageRoots.clear();
+        foliageRanges.clear();
+        foliagePlantRange.clear();
+        movingAudio.clearCanopy();
+        foliageIndexCount=foliageVertexCount=0;
+    };
+    if(foliage.plants.empty()){ clear(); foliageMeshVersion=foliage.structureVersion; return; }
+    if(!foliageMeshVersion || !foliageVB.handle || !foliageIB.handle || cachedAcoustics!=acoustic)
+        clear();
+    cachedAcoustics=acoustic;
+    uint32_t keep=uint32_t(foliageCache.size()), next=0, roots=0;
+    FoliageTransfer upload;
+    auto& v=upload.vertices;
+    auto& idx=upload.rings;
     // Group whole plants once by root position, avoiding a map lookup per triangle.
     struct RangeBuild {
-        std::vector<uint32_t> tris, coarse, plantIds;
-        std::vector<std::pair<uint32_t,float>> organEnds;
+        std::vector<uint32_t> organs,plantIds;
         std::vector<float> tubes[2];
         V3 lo{1e9f,1e9f,1e9f},hi{-1e9f,-1e9f,-1e9f};
     };
@@ -163,6 +256,73 @@ void Renderer::rebuildFoliageMesh(){
         }
         return std::sqrt(maxSq);
     };
+    auto prefixVertices=[&]{ return keep?foliageCache[keep-1].vertexEnd:0u; };
+    auto organ=[&](RangeBuild& cell,const phys::fol::Plant& p,uint32_t pi,uint32_t ni,float collar){
+        using Kind=phys::fol::NodeKind;
+        const auto& n=p.nodes[ni];
+        const auto* lf=n.kind==Kind::Leaf ? &p.leaves[n.leafIndex] : nullptr;
+        const bool root=n.kind==Kind::Root;
+        const float length=float(lf?lf->length:n.length);
+        const float width=float(lf?lf->width:n.radiusBase);
+        const float kgM2=lf && lf->area>0?float(n.massKg/lf->area):0.f;
+        // Compare the actual generator inputs, including the global IDs
+        // embedded in every vertex. Motion, hydration and world placement
+        // do not change the local surface. Preserve signed zero exactly.
+        auto bits=[](float x){return std::bit_cast<uint32_t>(x);};
+        FoliageOrgan::Key key{};
+        key.node=nodeBase+ni;
+        key.plant=pi;
+        key.seed=lf || root ? (p.seed^((lf?n.leafIndex:ni)*0x9e3779b9u))|1u : p.seed;
+        key.kind=n.kind;
+        key.length=bits(length);
+        key.width=bits(width);
+        if(lf){
+            key.shape=lf->shape;
+            key.leaf=n.leafIndex;
+        }
+        const uint32_t id=next++;
+        cell.organs.push_back(id);
+        bool match=id<keep && foliageCache[id].key==key;
+        if(root){
+            FoliageOrgan::Root rest{bits(collar),bits(float(n.radiusTip)),bits(float(n.attach[0])),
+                                    bits(float(n.attach[2])),std::bit_cast<std::array<uint64_t,4>>(n.restQuat)};
+            // A matching prefix has the same root ordinals.
+            match=match && foliageRoots[roots]==rest;
+            if(roots==foliageRoots.size()) foliageRoots.push_back(rest);
+            else if(!match) foliageRoots[roots]=rest;
+            ++roots;
+        }
+        if(match){
+            foliageCache[id].kgM2=kgM2;
+            return foliageCache[id].reach;
+        }
+        // An insertion can shift every subsequent node and vertex. Only
+        // the exact common prefix is safe across growth, builds and loads.
+        if(id<keep){ keep=id; foliageCache.resize(keep); }
+        if(!id){
+            size_t leaves=foliage.totalLeaves();
+            foliageCache.reserve(foliage.totalNodes());
+            v.reserve(leaves*12*36+4096);
+            upload.full.reserve(leaves*96);
+            upload.coarse.reserve(leaves*48);
+        }
+        auto& entry=foliageCache.emplace_back();
+        entry.key=key;
+        entry.kgM2=kgM2;
+        entry.first=uint32_t(upload.full.size());
+        entry.coarseFirst=uint32_t(upload.coarse.size());
+        auto start=v.size();
+        canopy::OrganMesh mesh{v,upload.full,upload.coarse,float(key.node),float(pi),length,
+                               lf?width:2*width,key.seed};
+        if(lf) mesh.make(lf->shape,n.leafIndex);
+        else if(root) mesh.root(n,collar);
+        else mesh.rootCrown(collar);
+        entry.vertexEnd=prefixVertices()+uint32_t(v.size()/12);
+        entry.count=uint32_t(upload.full.size())-entry.first;
+        entry.coarseCount=uint32_t(upload.coarse.size())-entry.coarseFirst;
+        entry.reach=organReach(start);
+        return entry.reach;
+    };
     for(size_t pi = 0; pi < foliage.plants.size(); ++pi){
         const auto& p = foliage.plants[pi];
         V3 anchor{float(p.x),float(p.y),float(p.z)};
@@ -185,20 +345,14 @@ void Renderer::rebuildFoliageMesh(){
         float radius=p.animal?0.45f:(p.construction?6.5f:0.0f);
         for(size_t ni = 0; ni < p.nodes.size(); ++ni){
             const auto& n = p.nodes[ni];
-            size_t firstIndex=cell.tris.size();
-            float kgM2=0;
             path[ni]=length(V3{float(n.attach[0]),float(n.attach[1]),float(n.attach[2])});
             if(n.parent>=0) path[ni]+=path[n.parent];
             uint32_t gn = nodeBase + (uint32_t)ni;
             if(n.kind == phys::fol::NodeKind::Root) {
                 if(n.separated() || p.animal || p.construction || p.looseOrgan) continue;
-                size_t start=v.size();
-                canopy::OrganMesh mesh{v,cell.tris,cell.coarse,float(gn),float(pi),float(n.length),
-                                       2*float(n.radiusBase),(p.seed ^ (uint32_t(ni)*0x9e3779b9u)) | 1u};
-                mesh.root(n,collar);
                 // A lateral can reach farther than the root axis. Include
                 // the whole mesh for arbitrary plant yaw and fall angle.
-                radius=std::max(radius,path[ni]+organReach(start));
+                radius=std::max(radius,path[ni]+organ(cell,p,pi,ni,collar));
             } else if(n.kind == phys::fol::NodeKind::Stem || n.kind == phys::fol::NodeKind::Branch){
                 const bool thick=n.kind==phys::fol::NodeKind::Stem && n.radiusBase>0.042;
                 auto& stream = cell.tubes[thick ? 0 : 1];
@@ -207,13 +361,7 @@ void Renderer::rebuildFoliageMesh(){
                 bool rooted=n.parent<0 && !p.animal && !p.construction && !p.looseOrgan;
                 bool crown=rooted && collar>0 && float(n.radiusBase)==collar && !n.separated();
                 float base=float(n.radiusBase)*(rooted && !crown?-1.0f:1.0f);
-                if(crown) {
-                    size_t start=v.size();
-                    canopy::OrganMesh mesh{v,cell.tris,cell.coarse,float(gn),float(pi),float(n.length),
-                                           2*collar,p.seed};
-                    mesh.rootCrown(collar);
-                    radius=std::max(radius,path[ni]+organReach(start));
-                }
+                if(crown) radius=std::max(radius,path[ni]+organ(cell,p,pi,ni,collar));
                 radius=std::max(radius,path[ni]+float(n.length+std::max(n.radiusBase,n.radiusTip)));
                 // Where the segment starts at its parent's tip, reuse that
                 // ring in the vertex shader. The fractional part of plantId
@@ -231,17 +379,9 @@ void Renderer::rebuildFoliageMesh(){
                 }
                 stream.insert(stream.end(), {base,float(n.radiusTip),float(n.length),float(gn),plantId});
             } else if(n.kind == phys::fol::NodeKind::Leaf && n.leafIndex < p.leaves.size()){
-                const auto& lf = p.leaves[n.leafIndex];
-                canopy::OrganMesh mesh{v,cell.tris,cell.coarse,float(gn),float(pi),float(lf.length),
-                               float(lf.width), (p.seed ^ (n.leafIndex*0x9e3779b9u)) | 1u};
-                const size_t start=v.size();
-                mesh.make(lf.shape,n.leafIndex);
-                if(lf.area>0) kgM2=float(n.massKg/lf.area);
                 // Include the length error of the vertex bend approximation.
-                radius=std::max(radius,path[ni]+1.04f*organReach(start));
+                radius=std::max(radius,path[ni]+1.04f*organ(cell,p,pi,ni,collar));
             }
-            if(acoustic && cell.tris.size()>firstIndex)
-                cell.organEnds.emplace_back(uint32_t(cell.tris.size()),kgM2);
         }
         reach[pi]=radius+0.18f;
         V3 r{reach[pi],reach[pi],reach[pi]};
@@ -253,32 +393,26 @@ void Renderer::rebuildFoliageMesh(){
     // order, so adjacent visible cells of the same LOD can share one draw.
     foliageRanges.clear();
     foliagePlantRange.resize(foliage.plants.size());
-    idx.clear();
-    size_t total = 0;
-    size_t acousticVertices=v.size()/12,acousticIndices=0;
-    for(const auto& [key, cell] : buckets){
-        total+=cell.tris.size()+cell.coarse.size();
-        acousticIndices+=cell.tris.size();
-        for(int kind=0;kind<2;++kind){
-            const auto count=cell.tubes[kind].size()/5;
-            acousticVertices+=count*(2*tubeSides[kind]+4);
-            acousticIndices+=count*12*tubeSides[kind];
+    keep=std::min(keep,next);
+    foliageCache.resize(next);
+    foliageRoots.resize(roots);
+    if(acoustic){
+        movingAudio.trimCanopy(keep?foliageCache[keep-1].partEnd:0);
+        for(auto i=keep;i<next;++i){
+            auto& entry=foliageCache[i];
+            movingAudio.addOrgan(v,std::span(upload.full).subspan(entry.first,entry.count),entry.kgM2);
+            entry.partEnd=movingAudio.partCount();
         }
-    }
-    if(acoustic) movingAudio.reserveCanopy(acousticVertices,acousticIndices);
-    idx.reserve(total + 12 * (tubeSides[0] + tubeSides[1])); // sides and end caps of the shared rings
+    } else movingAudio.clearCanopy();
     for(const auto& [key, cell] : buckets){
         FoliageDrawRange dr;
-        dr.first = (uint32_t)idx.size();
-        dr.count = (uint32_t)cell.tris.size();
-        // Retain the same spatial ordering for acoustic bounds. Audio
-        // always uses the full silhouette, independent of camera LOD.
-        size_t first=0;
-        for(auto [end,kgM2]:cell.organEnds){
-            movingAudio.addOrgan(v,std::span(cell.tris).subspan(first,end-first),kgM2);
-            first=end;
+        dr.first=upload.count;
+        for(auto id:cell.organs){
+            auto& entry=foliageCache[id];
+            entry.first=upload.append(entry.first,entry.count,id<keep);
+            if(acoustic) movingAudio.orderOrgan(id?foliageCache[id-1].partEnd:0,entry.partEnd,entry.kgM2);
         }
-        idx.insert(idx.end(), cell.tris.begin(), cell.tris.end());
+        dr.count=upload.count-dr.first;
         V3 centre=(cell.lo+cell.hi)*0.5f;
         dr.cx=centre.x; dr.cy=centre.y; dr.cz=centre.z;
         for(auto pi : cell.plantIds) {
@@ -290,14 +424,19 @@ void Renderer::rebuildFoliageMesh(){
         dr.plantRadius = dr.radius;
         foliageRanges.push_back(dr);
     }
-    foliageIndexCount = (uint32_t)idx.size();
+    foliageIndexCount=upload.count;
     size_t range = 0;
     for(const auto& [key, cell] : buckets){
         auto& dr = foliageRanges[range++];
-        dr.coarseFirst = (uint32_t)idx.size();
-        dr.coarseCount = (uint32_t)cell.coarse.size();
-        idx.insert(idx.end(), cell.coarse.begin(), cell.coarse.end());
+        dr.coarseFirst=upload.count;
+        for(auto id:cell.organs){
+            auto& entry=foliageCache[id];
+            uint32_t source=entry.coarseFirst+(id<keep?0u:uint32_t(upload.full.size()));
+            entry.coarseFirst=upload.append(source,entry.coarseCount,id<keep);
+        }
+        dr.coarseCount=upload.count-dr.coarseFirst;
     }
+    uint32_t ringOffset[2]{};
     // The same two ring meshes cover every tree, fallen limb and constructed
     // part. A 20-byte instance record points to the original animated node.
     for(int kind = 0; kind < 2; ++kind){
@@ -313,16 +452,18 @@ void Renderer::rebuildFoliageMesh(){
         }
         auto bottom=addVert(0,0,0,0,-1,0,0.5f,0,0,0,-1.0f,0.4f);
         auto top=addVert(0,1,0,0,1,0,0.5f,1,0,0,-1.0f,0.98f);
-        tubeIndexFirst[kind] = uint32_t(idx.size());
+        ringOffset[kind]=uint32_t(idx.size());
         for(int side = 0; side < sides; ++side){
             uint32_t a = base + side, b = a + sides + 1;
             addQuadIdx(a, a+1, b, b+1);
             idx.insert(idx.end(),{bottom,a+1,a,top,b,b+1});
         }
-        tubeIndexCount[kind] = uint32_t(idx.size()) - tubeIndexFirst[kind];
+        tubeIndexCount[kind]=uint32_t(idx.size())-ringOffset[kind];
+        uint32_t source=uint32_t(upload.full.size()+upload.coarse.size())+ringOffset[kind];
+        tubeIndexFirst[kind]=upload.append(source,tubeIndexCount[kind],false);
     }
-    foliageVertexCount = uint32_t(v.size() / 12);
-    foliageInstanceOffset = v.size() * sizeof(float);
+    foliageVertexCount=prefixVertices()+uint32_t(v.size()/12);
+    foliageInstanceOffset=VkDeviceSize(foliageVertexCount)*12*sizeof(float);
     v.insert(v.end(), 5, 0.0f); // instance zero for ordinary leaf geometry
     uint32_t nextInstance = 1;
     for(int kind = 0; kind < 2; ++kind){
@@ -331,7 +472,7 @@ void Renderer::rebuildFoliageMesh(){
             auto& dr = foliageRanges[range++];
             const auto& stream = cell.tubes[kind];
             if(acoustic && !stream.empty())
-                movingAudio.addTubes(v,std::span(idx).subspan(tubeIndexFirst[kind],tubeIndexCount[kind]),stream);
+                movingAudio.addTubes(v,std::span(idx).subspan(ringOffset[kind],tubeIndexCount[kind]),stream);
             dr.tubeFirst[kind] = nextInstance;
             dr.tubeCount[kind] = uint32_t(stream.size() / 5);
             nextInstance += dr.tubeCount[kind];
@@ -340,11 +481,11 @@ void Renderer::rebuildFoliageMesh(){
         }
     }
     fprintf(stderr, "[foliage] %u stem and branch instances, %u bytes each\n", nextInstance - 1, 20u);
-    size_t vbBytes = v.size() * sizeof(float), ibBytes = idx.size() * sizeof(uint32_t);
-    foliageVB = g.createBuffer(vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-    foliageIB = g.createBuffer(ibBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-    g.uploadToBuffer(foliageVB, v.data(), vbBytes);
-    g.uploadToBuffer(foliageIB, idx.data(), ibBytes);
+    if(!upload.submit(g,foliageVB,foliageIB,prefixVertices())){
+        clear();
+        foliageMeshVersion=0; // retry a complete build next frame
+        return;
+    }
     foliageMeshVersion = foliage.structureVersion;
 }
 

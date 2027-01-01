@@ -374,6 +374,29 @@ private:
     std::vector<phys::fol::FoliageLocalEnv> foliageLocals;
     uint64_t foliageMeshVersion = 0;
     uint32_t foliageIndexCount = 0, foliageVertexCount = 0;
+    // Organ vertices stay in plant/node order. The two index streams
+    // instead follow spatial bins, whose order can change at every edit.
+    struct FoliageOrgan {
+        struct Key {
+            uint32_t node,plant,seed,leaf;
+            phys::fol::NodeKind kind;
+            phys::fol::LeafShape shape;
+            uint32_t length,width;
+            bool operator==(const Key&) const = default;
+        } key;
+        // A rest frame matters only for roots. Keep it out of the tens
+        // of thousands of leaf records in a typical forest.
+        struct Root {
+            uint32_t collar,tip,x,z;
+            std::array<uint64_t,4> rest;
+            bool operator==(const Root&) const = default;
+        };
+        uint32_t vertexEnd,first,count,coarseFirst,coarseCount,partEnd;
+        float reach,kgM2;
+    };
+    std::vector<FoliageOrgan> foliageCache;
+    std::vector<FoliageOrgan::Root> foliageRoots;
+    bool cachedAcoustics=false;
     struct FoliageDrawRange {
         float cx=0, cy=0, cz=0, radius=0, plantRadius=0;
         int level[2]{};

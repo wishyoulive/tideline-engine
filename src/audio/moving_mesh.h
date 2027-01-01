@@ -36,7 +36,11 @@ public:
     using Ground = float (*)(const void*,float,float,float);
 
     void clearCanopy();
-    void reserveCanopy(size_t vertices,size_t indices);
+    // Retain a prefix of local organs across a topology change. Rebuild
+    // the spatial traversal and any tubes / inspection at the tail.
+    uint32_t partCount() const { return uint32_t(parts.size()); }
+    void trimCanopy(uint32_t retained);
+    void orderOrgan(uint32_t first,uint32_t end,float kgM2);
     void addOrgan(std::span<const float> vertices,std::span<const uint32_t> indices,float kgM2=0);
     void addTubes(std::span<const float> vertices,std::span<const uint32_t> indices,
                   std::span<const float> instances);
@@ -59,7 +63,7 @@ private:
     };
     struct Vertex { V3 p; float tissue,u,v; };
     struct Part {
-        uint32_t node, first, end, start, count;
+        uint32_t node, page, first, end, start, count;
         float radius, kgM2, collar;
         uint32_t link;
         bool clampHeight;
@@ -70,10 +74,23 @@ private:
     };
     struct Triangle { V3 a,b,c; float kgM2; };
     static constexpr size_t groupSize=16;
-    std::vector<Vertex> local;
-    mutable std::vector<V3> posed;
-    std::vector<uint32_t> faces;
+    // An entire organ fits in one page. Adding one tree should not copy
+    // megabytes of unrelated triangles or invalidate refit scratch.
+    struct Page {
+        static constexpr size_t vertices=16384;
+        std::vector<Vertex> local;
+        std::vector<uint32_t> faces;
+        mutable std::vector<V3> posed;
+        Page(){
+            local.reserve(vertices);
+            faces.reserve(3*vertices);
+            posed.reserve(vertices);
+        }
+    };
+    std::vector<Page> pages;
     std::vector<Part> parts;
+    std::vector<uint32_t> organOrder;
+    size_t partAt(size_t i) const { return i<organOrder.size()?organOrder[i]:i; }
     std::vector<Box> groups, cells, actorGroups, actorCells;
     std::vector<Triangle> actors;
     bool inspected=false;

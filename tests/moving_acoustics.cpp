@@ -78,6 +78,36 @@ void canopyPose(){
     assert(m.intersect({2,10,0},{0,-1,0},2,hit) && std::abs(hit.t-0.997f)<1e-6f);
 }
 
+void canopyEdit(){
+    MovingMesh m;
+    Node nodes[]{at(2,1,0),at(2,1,0)};
+    auto blade=triangle({0,0,-1},{0,1,0},{0,0,1},1);
+    // Fill more than one page, then exercise both a short and a long trim.
+    for(int i=0;i<6000;++i) m.addOrgan(blade,tri,0.1f);
+    uint32_t retained=m.partCount();
+    m.inspection(triangle({1,0,-1},{1,1,0},{1,0,1},5),tri);
+    m.trimCanopy(retained);
+    for(int i=0;i<3;++i) blade[12*i+8]=1;
+    m.addOrgan(blade,tri,0.2f);
+    // Both leaves lie in the same plane. A new, earlier spatial bin
+    // must win the tie even though its vertices came last.
+    m.orderOrgan(retained,m.partCount(),0.7f);
+    m.orderOrgan(0,retained,0.5f);
+    auto ray=[&]{
+        Hit h{};
+        m.begin(nodes,calm,nullptr,nullptr,0);
+        assert(m.intersect({0,1.7f,0},{1,0,0},4,h) && h.t==2);
+        return h.kgM2;
+    };
+    assert(ray()==0.7f);
+    // A removed inspection must no longer hide the source organ.
+    nodes[1].pos[0]=3;
+    assert(ray()==0.5f);
+    m.trimCanopy(1);
+    m.orderOrgan(0,1,0.8f);
+    assert(ray()==0.8f);
+}
+
 void timber(){
     MovingMesh m;
     Node nodes[]{at(0,0,0),at(2,1,0)};
@@ -210,6 +240,7 @@ void propagation(){
 
 int main(){
     canopyPose();
+    canopyEdit();
     frond();
     timber();
     fragments();

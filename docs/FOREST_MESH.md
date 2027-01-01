@@ -38,6 +38,26 @@ growth, cutting, range controls and a return trip across the ocean.
 
 ## Mesh construction
 
+When a new tree enters the living canopy, unchanged organs keep their
+vertex records. A comparison of the exact generation inputs determines
+which records remain valid. The renderer copies their index spans on the
+GPU in spatial order and recomputes bounds and tube transforms. Acoustic
+geometry uses 16,384-vertex pages so adding a tree rarely moves existing
+data. An edit to the first plant can still require a full rebuild.
+
+For the pine camera above, the initial 296 plants occupied 1,156,553
+vertices. On an i7-7700 and RX 640 the median time to regenerate and
+upload the mesh over 15 single-tree additions changed from 110.99 ms to
+6.19 ms with acoustic geometry enabled and from 96.69 ms to 3.55 ms
+without it. Peak process memory in the first test fell from 365 to
+235 MiB. These timings exclude initial growth and the rest of the frame.
+Across 88 additions to the 384-plant limit, the median was 7.08 ms, the
+95th percentile 11.02 ms and the maximum 13.76 ms.
+
+The comparison checked 50 complete vertex and index buffer readbacks
+across 25 states, 30,312 acoustic rays, growth, changed root attachments,
+organ removal, construction, held items and checkpoint replay.
+
 ```cpp
 auto palm = tl::buildForestTree(true, 2, 0);
 auto distantPine = tl::buildForestTree(false, 0, 3);
