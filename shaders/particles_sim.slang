@@ -2,12 +2,15 @@
 // breaking-wave spray droplets emitted from the actual swash state (type 2),
 // and wading/footstep splash droplets (type 3). No ambient floating "dust motes".
 #include "common.slang"
+#include "saltation.slangh"
 
 [[vk::binding(1, 0)]] RWStructuredBuffer<Particle> parts;
 [[vk::binding(2, 0)]] Texture2D<float> heightTex;
 [[vk::binding(3, 0)]] SamplerState sampClamp;
 [[vk::binding(4, 0)]] Texture2D<float4> swashTex;
 [[vk::binding(5, 0)]] Texture2D<float4> bedTex;
+[[vk::binding(6, 0)]] Texture2D<float4> matTex;
+[[vk::binding(7, 0)]] Texture2D<float4> shoreTex;
 
 float randHash(uint i, uint k) { return hashUf(i * 747796405u + k * 2891336453u + 12345u); }
 
@@ -21,6 +24,33 @@ void simWaterAt(float2 xz, out float bed, out float h, out float2 vel, out float
     foam = inside > 0.5 ? max(sw.a, 0.0) : 0.0;
 }
 
+// A zero return rejects both wet and immobile sites. The material ID
+// and flags are categorical, so never filter across a rock boundary.
+float mobileSand(float2 xz, out float diameter, out float bedChange) {
+    diameter = 0.0;
+    bedChange = 0.0;
+    if (swashInside(xz)<0.5) return 0.0;
+    int2 index = int2(floor((xz-float2(SWASH_X0,SWASH_Z0))/SWASH_CELL));
+    float4 m = matTex.Load(int3(clamp(index,int2(0,0),int2(SWASH_NX-1,SWASH_NZ-1)),0));
+    int flags = matFlagsFromTex(m);
+    if ((flags & (MF_ERODIBLE|MF_ROCK|MF_OBSTACLE|MF_GRAVEL))!=MF_ERODIBLE) return 0.0;
+    float inside;
+    float h = swashSample(swashTex,xz,inside).r;
+    // The shore texture includes lingering rain, footprint wetness and
+    // the changing bed. Legacy setups can disable the canonical solver.
+    float wet;
+    if (u.p12.z>0.5) {
+        float4 shore = swashSample(shoreTex,xz,inside);
+        wet = max(shore.r,0.0);
+        bedChange = shore.g;
+    } else {
+        wet = max(swashSample(bedTex,xz,inside).r,0.0);
+    }
+    if (h>SWASH_DRY_EPS || wet>=0.18) return 0.0;
+    diameter = matD50FromTex(m);
+    return max(0.0,saltationRatio(diameter,wet)-1.0)*(1.0-wet/0.18);
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void particles_sim_main(uint3 id : SV_DispatchThreadID) {
@@ -30,7 +60,6 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
     float dt = clamp(u.p1.y, 0.0, 0.05);
     if (dt <= 0.0) return;
     float t = u.p1.x;
-    float sea = u.p1.z;
     float windSpeed = u.p1.w;
     // Natural gust modulation (two incommensurate frequencies) so transport pulses instead of
     // blowing as a steady sheet.
@@ -48,88 +77,52 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
     float3 pos = p.posSize.xyz;
     float3 vel = p.velType.xyz;
     float size = p.posSize.w;
-    uint seed = i * 2654435761u;
 
-    if (type < 0.5) {
-        // ---------- fine wind-lifted sand grains: stay in the boundary layer, gravity + drag
-        float bed = heightSample(heightTex, sampClamp, pos.xz);
-        float2 swVel; float swFoam; float h;
-        simWaterAt(pos.xz, bed, h, swVel, swFoam);
-        bool submerged = (h > 0.008) || (bed < sea - 0.04);
-        float alt = max(pos.y - bed, 0.002);
-        // logarithmic-ish wind shear: weak right at the bed, approaching wind speed by ~0.4 m
-        float shear = clamp(log(alt / 0.003) / log(0.45 / 0.003), 0.05, 1.4);
-        float3 target = wind3 * (0.30 + 0.75 * shear);
-        vel += (target - vel) * clamp(dt * 2.6, 0.0, 1.0);
-        vel.y -= gravAccel() * dt;
-        pos += vel * dt;
-        if (pos.y <= bed + 0.002) {
-            pos.y = bed + 0.002;
-            float r = randHash(i, uint(t * 9.0) + 13u);
-            vel.y = 0.05 + 0.35 * r * max(windSpeed, 0.2);
-            vel.x = wind3.x * (0.25 + 0.25 * r);
-            vel.z = wind3.z * (0.25 + 0.25 * r);
+    if (type<1.5) {
+        // Track a sample of airborne fines and larger saltating grains.
+        // A rejected source stays parked. Never pile rejected candidates
+        // up at the ground directly beneath the viewer.
+        bool fine = type<0.5;
+        float density = u.skyWeight[5].w;
+        float shear = u.skyWeight[4].w;
+        bool flying = pos.y>-90.0 && density>0.0;
+        if (flying) {
+            // Drag on a quartz grain. A semi-implicit update keeps the
+            // smallest grains from overshooting the boundary-layer wind.
+            float3 relative = vel-wind3*0.36;
+            float speed = length(relative);
+            float d = max(size,0.00006);
+            float Re = max(1.0,d*speed/1.5e-5);
+            float Cd = 0.4 + 4.0*rsqrt(Re) + 24.0/Re;
+            float drag = 0.75*(1.225/2650.0)*Cd*speed*dt/d;
+            vel -= relative*(drag/(1.0+drag));
+            vel.y -= gravAccel()*dt;
+            pos += vel*dt;
+            float diameter, bedChange;
+            float source = mobileSand(pos.xz,diameter,bedChange);
+            float ground = heightSample(heightTex,sampClamp,pos.xz)+bedChange;
+            flying = source>0.0 && pos.y>ground+0.5*d && length(pos.xz-cam.xz)<20.0;
         }
-        // respawn if it drifted off the dry beach, too high, or wind died
-        float inW; float4 bdW = swashSample(bedTex, pos.xz, inW);
-        float wetS = inW > 0.5 ? clamp(bdW.r, 0.0, 1.0) : 0.0;
-        float liftThresh = 3.0 + 4.5 * wetS;   // damp/cohesive sand raises the entrainment threshold
-        bool off = (length(pos.xz - cam.xz) > 20.0) || (alt > 0.45) || submerged || (windSpeed * gust < liftThresh) ||
-                   (pos.x < -127.0 || pos.x > 127.0 || pos.z < -70.0 || pos.z > 86.0);
-        if (off) {
-            float x = cam.x + (randHash(i, uint(t * 2.0) + 21u) - 0.5) * 34.0;
-            float z = cam.z + (randHash(i, uint(t * 2.0) + 22u) - 0.5) * 34.0;
-            float nb = heightSample(heightTex, sampClamp, float2(x, z));
-            float nh; float2 nv; float nf;
-            simWaterAt(float2(x, z), nb, nh, nv, nf);
-            if (nh > 0.008 || nb < sea - 0.04) {
-                x = cam.x; z = cam.z;
-                nb = heightSample(heightTex, sampClamp, float2(x, z));
+        if (!flying) {
+            pos.y = -100.0;
+            vel = 0.0;
+            if (shear>0.0 && density>0.0) {
+                uint tick = uint(floor(t*120.0))*4099u;
+                float2 uv = float2(randHash(i,tick+21u),randHash(i,tick+22u));
+                float2 candidate = cam.xz + (uv-0.5)*(fine ? 34.0 : 24.0);
+                float diameter, bedChange;
+                float source = mobileSand(candidate,diameter,bedChange);
+                float chance = 1.0-exp(-dt*24.0*density*source);
+                if (randHash(i,tick+23u)<chance) {
+                    float r = randHash(i,tick+24u);
+                    size = diameter*(fine ? 0.32+0.49*r : 0.78+0.99*r);
+                    float y = heightSample(heightTex,sampClamp,candidate)+bedChange;
+                    pos = float3(candidate.x,y+0.5*size,candidate.y);
+                    float kick = sqrt(min(1.0,source))*min(shear,0.65);
+                    vel = wind3*(0.07+0.14*r);
+                    vel.y = kick*(fine ? 2.2+2.8*r : 1.3+1.6*r);
+                }
             }
-            pos = float3(x, nb + 0.01 + 0.25 * randHash(i, 23u), z);
-            vel = wind3 * 0.3 + float3(0.0, 0.1, 0.0);
-        }
-    } else if (type < 1.5) {
-        // ---------- saltating sand grains: ballistic hops with wind drag and inelastic bounce
-        float bed = heightSample(heightTex, sampClamp, pos.xz);
-        float2 swVel; float swFoam; float h;
-        simWaterAt(pos.xz, bed, h, swVel, swFoam);
-        bool submerged = (h > 0.01) || (bed < sea - 0.04);
-        float3 rel = vel - wind3;
-        vel -= rel * clamp(dt * (1.1 + windSpeed * 0.10), 0.0, 1.0);
-        vel.y -= gravAccel() * dt;
-        pos += vel * dt;
-        float alt = pos.y - bed;
-        if (alt <= 0.004) {
-            pos.y = bed + 0.004;
-            float r = randHash(i, uint(t * 11.0) + 7u);
-            float r2 = randHash(i, uint(t * 7.0) + 31u);
-            // Hop height scales with wind shear (5-45 cm), never hovering
-            float up = (0.10 + 0.22 * r2) * (0.15 + 0.08 * windSpeed);
-            vel.y = abs(vel.y) * 0.22 + up;
-            vel.x = wind3.x * (0.35 + 0.35 * r) + vel.x * 0.35;
-            vel.z = wind3.z * (0.35 + 0.35 * r) + vel.z * 0.35;
-        }
-        float inW; float4 bdW = swashSample(bedTex, pos.xz, inW);
-        float wetS = inW > 0.5 ? clamp(bdW.r, 0.0, 1.0) : 0.0;
-        float liftThresh = 2.6 + 4.0 * wetS;
-        bool off = submerged || (windSpeed * gust < liftThresh) || (alt > 0.5) || (length(pos.xz - cam.xz) > 16.0) ||
-                   (pos.x < -127.0 || pos.x > 127.0 || pos.z < -70.0 || pos.z > 86.0) ||
-                   (randHash(i, uint(floor(t * 0.7)) + 5u) < 0.012);
-        if (off) {
-            float x = cam.x + (randHash(i, uint(t * 2.0) + 41u) - 0.5) * 24.0;
-            float z = cam.z + (randHash(i, uint(t * 2.0) + 42u) - 0.5) * 24.0;
-            float nb = heightSample(heightTex, sampClamp, float2(x, z));
-            float nh; float2 nv; float nf;
-            simWaterAt(float2(x, z), nb, nh, nv, nf);
-            float inB; float4 bdB = swashSample(bedTex, float2(x, z), inB);
-            float wetB = inB > 0.5 ? clamp(bdB.r, 0.0, 1.0) : 0.0;
-            if (nh > 0.005 || nb < sea + 0.02 || wetB > 0.42) {
-                x = cam.x; z = cam.z;
-                nb = heightSample(heightTex, sampClamp, float2(x, z));
-            }
-            pos = float3(x, nb + 0.008, z);
-            vel = wind3 * 0.45 + float3(0.0, 0.25, 0.0);
         }
     } else {
         // ---------- spray / splash droplets (type 2 surf spray, type 3 wading splash)
@@ -262,7 +255,7 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
     }
 
     if (pos.y < -200.0) pos.y = -100.0;
-    size = clamp(size, 0.0005, 0.08);
+    size = clamp(size, type<1.5 ? 0.00006 : 0.0005, 0.08);
     p.posSize = float4(pos, size);
     p.velType = float4(vel, type);
     parts[i] = p;

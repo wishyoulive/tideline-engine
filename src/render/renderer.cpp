@@ -292,7 +292,9 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(3, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
-        .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
+        .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
+        .add(7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
     skyGenLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
@@ -1409,18 +1411,12 @@ void Renderer::initParticles(){
     std::vector<PData> ps(particleCount);
     RNG rng(0xC0FFEEu ^ world->variation());
     for(int i=0;i<particleCount;i++){
-        if(i < DUST_COUNT){
-            // Fine wind-lifted sand grains: start just above the beach surface near the view.
-            float x = rng.range(-24,24), z = rng.range(0,34);
-            float bed = std::max(world->heightAt(x,z), 0.02f);
-            ps[i].a[0]=x; ps[i].a[1]=bed + rng.range(0.02f,0.35f); ps[i].a[2]=z; ps[i].a[3]=rng.range(0.0006f, 0.0016f);
-            ps[i].b[0]=0.2f; ps[i].b[1]=0.1f; ps[i].b[2]=0.1f; ps[i].b[3]=0.0f;
-        } else if(i < DUST_COUNT + SAND_COUNT){
-            // Saltating sand grains hopping along the ground.
-            float x = rng.range(-22,22), z = rng.range(-2,30);
-            float bed = std::max(world->heightAt(x,z), 0.02f);
-            ps[i].a[0]=x; ps[i].a[1]=bed + 0.015f; ps[i].a[2]=z; ps[i].a[3]=rng.range(0.0007f, 0.0019f);
-            ps[i].b[0]=0.4f; ps[i].b[1]=rng.range(0.0f,0.4f); ps[i].b[2]=0.0f; ps[i].b[3]=1.0f;
+        if(i < DUST_COUNT + SAND_COUNT){
+            // Only a running coastal grid can identify dry, mobile sand.
+            // The first particle step samples the actual camera window.
+            ps[i].a[1]=-100.0f;
+            ps[i].a[3]=0.00025f;
+            ps[i].b[3]=i < DUST_COUNT ? 0.f : 1.f;
         } else {
             // Wave spray droplets: dead below the bed on start-up, respawned from the simulated
             // breaking/foam state by the compute kernel (no analytic shoreline placement).
@@ -1504,6 +1500,8 @@ void Renderer::writeDescriptors(){
     writeSampler(g, dsetSim, 3, sampClamp);
     writeImg(g, dsetSim, 4, swashTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     writeImg(g, dsetSim, 5, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetSim, 6, matTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetSim, 7, shoreTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
     writeUbo(g, dsetSky, 0, uboSky);
     writeImg(g, dsetSky, 1, skyLut.view, VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
@@ -1609,6 +1607,7 @@ void Renderer::writeSceneSwashDescriptors(){
     writeFoamSceneDescriptors();
     writeImg(g, dsetSim, 4, swashTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     writeImg(g, dsetSim, 5, bedTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    writeImg(g, dsetSim, 7, shoreTex[cur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 void Renderer::createPipelines(){
@@ -2123,6 +2122,10 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     }
     if(undergrowth.litterView() && P.get("foliage.enabled",1)>.5)
         d.f[U_SPECTRUM+1][3]=P.getf("foliage.groundCover",1)*std::min(P.getf("foliage.density",1),1.f);
+    // Two unused W components of the spectral weights. Saltation uses
+    // air-side friction velocity, independent of the water-side wave UBO.
+    d.f[U_SPECTRUM+4][3]=std::sqrt(std::max(1.e-6f,P.getf("swash.wind.drag",0.0012f)))*d.f[U_P1][3];
+    d.f[U_SPECTRUM+5][3]=P.getf("particles.dustDensity",1.f);
     auto waterBand=[&](int slot,const radiometry::RGB& rgb,double index){
         set4(d,slot,rgb[0],rgb[1],rgb[2],index);
     };

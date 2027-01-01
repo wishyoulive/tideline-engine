@@ -34,6 +34,7 @@
 uint terrainView() { return TERRAIN_PASS & 3u; }
 bool surfaceChart() { return (TERRAIN_PASS & 4u) != 0u; }
 #include "sand.slang"
+#include "saltation.slangh"
 #include "litter.slangh"
 #ifdef TL_TERRAIN_RAYS
 #include "contact_light.slang"
@@ -258,7 +259,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float2 g = heightGrad(heightTex, sampClamp, p);
     g += bedSlope*(canonicalOn*domBlend*noiseAA(pix,0.5/SWASH_CELL));
     float a1 = noiseAA(pix, 3.9), a2 = noiseAA(pix, 17.0), a3 = noiseAA(pix, 64.0);
-    float a4 = noiseAA(pix, 13.0), a5 = noiseAA(pix, 34.0);
+    float a4 = noiseAA(pix, 13.0);
     float3 mound = sandRelief(mp,0.65,float2(0.96,0.28),425u)*noiseAA(pix,0.65);
     float3 furrow = 0.0, clump = 0.0, grit = 0.0;
     if (a1>0.015) furrow = sandRelief(mp,3.9,float2(0.6,-0.8),421u)*a1;
@@ -267,19 +268,23 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float2 ripGrad = 0.0;
     float crest = 0.0;
     if (pix < 0.32 && u.p3.y>0.0) {
-        float3 warp = float3(mound.x*8.0+furrow.x*1.55,mound.yz*5.2+furrow.yz*6.045);
+        // Break long trains at drift margins. Each phase derivative
+        // includes its physical spatial frequency, so its screen-space
+        // filter follows the bent crest instead of a straight wave.
+        float3 warp = float3(mound.x*11.0+furrow.x*2.8+clump.x*0.32,
+                            mound.yz*7.15+furrow.yz*10.92+clump.yz*5.44);
         float3 beds = aeolianBed(mp,mdx,mdy,warp);
         // The saltation threshold follows the shore solver. A residue of
         // established relief remains in calm air. Packing flattens crests.
-        float threshold = 0.18*sqrt(4000.0*d50*(1.0+1.5*wet));
-        float gust = smoothstep(0.55,1.65,u.wave.hdr[1].x/threshold);
+        float gust = smoothstep(1.0,1.85,saltationRatio(d50,wet));
+        gust *= saturate(1.0-wet/0.18);
         float strength = (0.43+1.01*gust)*(1.0-0.88*wet)*(1.0-gravel)*loose*u.p3.y;
         strength *= (0.20+0.80*smoothstep(0.0,0.76,patchN+0.45*mound.x))*(1.0-smoothstep(0.15,0.32,pix));
-        ripGrad = beds.yz*(0.0047*strength);
+        strength *= saturate(0.81+0.58*furrow.x+0.38*clump.x-0.46*erosion);
+        ripGrad = beds.yz*(0.0057*strength);
         crest = strength*beds.x;
     }
-    float2 macroSlope = g + mound.yz*(0.038*(1.0-0.65*wet));
-    float2 microSlope = (furrow.yz*0.038 + clump.yz*0.042 + grit.yz*0.053) * loose*(1.0-0.69*wet);
+    float2 microSlope = (furrow.yz*0.038 + clump.yz*0.042 + grit.yz*0.069) * loose*(1.0-0.69*wet);
     float2 fpSlope = 0.0;
     // footprint relief: depressed sole + raised rim from the deformation map gradient
     if (fpIn && (fpDep > 0.002 || fpRim > 0.002)) {
@@ -306,11 +311,10 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float fade = noiseAA(pix,12.0*length(g)+1.8);
         seam = smoothstep(-0.085,0.38,band)*fade;
     }
-    float shellLag = saturate(0.28 + 0.38*mound.x + 0.64*furrow.x + 0.44*seam + 0.3*erosion
+    float shellLag = saturate(0.28 + 0.38*mound.x + 0.64*furrow.x + 0.44*seam + 0.3*erosion + 0.25*clump.x + 0.14*crest
                               + 0.45*armour + strand*1.2 - 0.28*burial - 0.42*dune);
-    float vein = 0.0, fine = 0.0;
+    float vein = 0.0;
     if (a4>0.015) vein = sandRelief(surfaceChart() ? mp : p*float2(1.0,13.0/7.0),7.0,float2(1,0),430u).x*a4;
-    if (a5>0.015) fine = sandRelief(mp,34.0,float2(1,0),436u).x*a5;
     float dusty = saturate(0.42*mound.x + 0.43*seam + 0.41*vein + 0.24*clump.x + 0.18*crest);
     float4 bulk = sedimentBlend(2,dune,gravel);
     float3 dry = bulk.rgb * (0.95 + 0.12*patchN + 0.14*mound.x + 0.12*furrow.x);
@@ -334,39 +338,50 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float3 sand = dry * (1.0 - bulk.w*saturation*float3(0.95,1.0,1.04));
     sand *= 1.0 - 0.15*pack + 0.085*fpRim - 0.06*burial;
     sand *= 1.0 - sedTint*float3(0.03,0.06,0.10);
-    float variation = 0.16*clump.x + 0.13*vein + 0.20*fine + 0.29*grit.x + 0.096*crest;
+    float variation = 0.20*clump.x + 0.13*vein + 0.34*grit.x + 0.096*crest;
     // Sort each scale separately. Millimetre pockets cast relief in dry
     // sand but are largely flattened by water, shoe pressure and burial.
     float grainPix = max(0.72*max(length(dpx),length(dpy)),pix);
     float grainLight = loose*(1.0-0.67*wet);
-    if (grainPix<0.006) {
-        float3 chip = sandRelief(mp,190.0,float2(0.6,0.8),431u)*noiseAA(grainPix,190.0);
-        variation += 0.30*chip.x;
-        microSlope += chip.yz*(0.068*grainLight);
-    }
     if (grainPix<0.037) {
         float3 fleck = sedimentBands(mp,grainPix,clamp(d50,0.00018,0.00054));
         fleck *= 1.0-smoothstep(0.018,0.037,grainPix);
-        variation += 0.70*fleck.x;
-        microSlope += fleck.yz*(0.43*grainLight);
+        variation += 0.42*fleck.x;
+        microSlope += fleck.yz*(0.45*grainLight);
     }
     sand *= clamp(1.0 + variation*(0.8+0.2*loose),0.18,1.52);
-    float2 grains = 0.0;
+    float2 grains = microSlope;
     float polish = 0.0;
     // Use a fixed grid for the quartz matrix and vary coverage with grain
     // diameter. Large clasts and shell fragments have their own size bands.
-    mineralMatrix(mp,grainPix,clamp(d50,0.00018,0.00029),dune,gravel,wet,loose,sand,grains);
+    float sunMask = 1.0;
+    if (grainPix<0.0011) {
+        float diameter = clamp(d50,0.00018,0.00029);
+        float sigma = min(sedimentBlend(4,dune,gravel).z,0.72);
+        float4 composition = sedimentBlend(3,dune,gravel);
+        float coarse = saturate(0.18+0.55*shellLag + 0.14*crest + 0.65*gravel);
+        grainLayer(mp,grainPix,2780.0,diameter,sigma,1.0,composition,wet,loose,sand,grains,polish);
+        grainLayer(mp,grainPix,700.0,diameter,sigma,coarse,composition,wet,loose,sand,grains,polish);
+    }
     float3 carbonateTint=lerp(float3(0.83,0.795,0.715),float3(0.51,0.495,0.45),wet);
     sand=lerp(sand,carbonateTint,carbonateCover*(1.0-0.8*burial));
-    float richness = saturate(0.74*shellLag*shellLag + gravel + 0.12*erosion);
+    float richness = saturate(0.90*shellLag*shellLag + gravel + 0.12*erosion);
     float shells = (0.11+0.48*shellLag)*(1.0-0.65*gravel);
-    lagFragments(mp,grainPix,130.0,0x45DB3E51u,0.065+0.82*richness,shells,wet,pack,sand,grains,polish);
-    lagFragments(mp,grainPix,35.0,0xFAB92B83u,0.025+0.30*richness+0.58*gravel,shells,wet,pack,sand,grains,polish);
-    float2 slope = macroSlope + fpSlope + ripGrad + microSlope + grains;
+    float2 look = float2(dot(V.xz,b.xy),dot(V.xz,b.zw))/max(0.15,abs(V.y));
+    float2 sun = float2(dot(u.sunDir.xz,b.xy),dot(u.sunDir.xz,b.zw));
+    lagFragments(mp,p,look,sun,microSlope,grainPix,130.0,0x45DB3E51u,
+                 0.065+0.82*richness,shells,gravel,wet,pack,sand,grains,polish,sunMask);
+    lagFragments(mp,p,look,sun,microSlope,grainPix,35.0,0xFAB92B83u,
+                 0.025+0.30*richness+0.58*gravel,shells,gravel,wet,pack,sand,grains,polish,sunMask);
+    // Both the diffuse grain bed and the wet film use the same
+    // chart-to-world rotation. Only the fine slopes submerge.
+    float2 drifts = mound.yz*(0.038*(1.0-0.65*wet)) + ripGrad;
     if (surfaceChart()) {
-        float2 ds = mound.yz*(0.038*(1.0-0.65*wet)) + ripGrad + microSlope + grains;
-        slope = g + fpSlope + ds.x*b.xy + ds.y*b.zw;
+        drifts = drifts.x*b.xy + drifts.y*b.zw;
+        grains = grains.x*b.xy + grains.y*b.zw;
     }
+    float2 macroSlope = g + fpSlope + drifts;
+    float2 slope = macroSlope + grains;
     float3 Ns = normalize(float3(-slope.x,1.0,-slope.y));
 
     // ---------------- lighting
@@ -399,7 +414,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     if (sh>0.0) sh *= cloudShadowTrans(wp, u.sunDir.xyz);
     // Physical 1/pi Lambert with the same sun + 5-tap sky irradiance as the ocean/shore, so the
     // dry beach and wet sand bed share one radiometric scale (no ad-hoc sun multipliers).
-    float3 litSand = sand * (sunRad * ndl * sh / PI + amb);
+    float3 litSand = sand * (sunRad * ndl * sh * sunMask / PI + amb);
 
     // ---------------- biome substrate: dune grass / coastal scrub and exposed rock cliffs
     // Universal slope/elevation/moisture-driven material blend (no beach-only assumptions):
@@ -493,13 +508,21 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float wetIndent = fpDep * fpWet;
     // A saturated pore network darkens sand before it becomes a
     // continuous mirror. A receding sheet bridges rough grain tops.
-    float poreFill = smoothstep(0.53,1.0,wet+0.16*wetIndent);
+    // The capillary bundle estimate r² = 8k / porosity gives a
+    // characteristic pore throat. Compare its wetting pressure with
+    // the head of the capillary fringe. Larger pores drain sooner.
+    float porosity = sedimentBlend(0,dune,gravel).w;
+    float permeability = sedimentBlend(1,dune,gravel).x;
+    float throat = sqrt(8.0*permeability/max(porosity,0.05))*(1.0-0.48*pack);
+    float drainage = 1000.0*gravAccel()*u.p5.z*throat/(2.0*0.072);
+    float onset = lerp(0.39,0.74,drainage/(1.0+drainage));
+    float poreFill = smoothstep(onset,1.0,wet+0.16*wetIndent);
     float connected = max(sheetCover,max(poreFill*wet,wetIndent));
     float film = saturate(connected)*(1.0-0.52*gravel);
-    float2 glossSlope = macroSlope + fpSlope + ripGrad + (microSlope+grains)*(1.0-0.82*film);
+    float2 glossSlope = macroSlope + grains*(1.0-0.82*film);
     float3 glossN = normalize(float3(-glossSlope.x,1.0,-glossSlope.y));
     float roughDist = saturate(1.0 - 0.65*a2 - 0.35*a3);
-    float porousAlpha = lerp(0.48-0.13*wet,0.051,polish);
+    float porousAlpha = lerp(0.48+0.05*gravel-0.13*wet,0.064,polish);
     float meniscus = (1.0-sheetCover)*(1.0-0.7*wetIndent);
     float alpha = lerp(porousAlpha,0.034 + 0.042*roughDist + 0.05*gravel + 0.085*meniscus,film);
     float cosT = saturate(dot(glossN,V));
@@ -546,7 +569,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         float Fh = FresnelSchlick(sqrt(saturate(0.5+0.5*dot(L,V))),f0);
         float masking = lerp(0.24+0.24*wet,1.0,max(film,polish));
         float specS = ggxSpecAlpha(glossN,L,V,alpha);
-        sandCol += sunRad * (masking*Fh*specS*saturate(dot(glossN,L))*sh);
+        sandCol += sunRad * (masking*Fh*specS*saturate(dot(glossN,L))*sh*sunMask);
     }
     sandCol = lerp(sandCol,grassLit,grassMask);
     sandCol = lerp(sandCol,rockLit,rockMask*(1.0-0.45*grassMask));
@@ -559,6 +582,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
                    * smoothstep(.26,1.35,elevAbove) * (1.-smoothstep(.29,.74,slopeG))
                    * (1.-rockMask) * (1.-smoothstep(.0,.015,h));
         if(mask>.001) {
+            float a5 = noiseAA(pix, 34.0);
+            float fine = a5>0.015 ? sandRelief(mp,34.0,float2(1,0),436u).x*a5 : 0.0;
             float2 smallSlope = mound.yz*.055+clump.yz*.036;
             float2 normalXZ = -g - fpSlope - smallSlope.x*b.xy - smallSlope.y*b.zw;
             float3 groundLit = forestFloor(mp,b,pix,normalXZ,L,sh,sunRad,amb,

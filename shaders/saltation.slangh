@@ -1,0 +1,6 @@
+// Same air-side shear and entrainment threshold as the shore solver.
+// The surface wave spectrum carries the water-side friction velocity.
+float saltationRatio(float diameter, float wet) {
+    float threshold = 0.18*sqrt(max(diameter,5e-5)*4000.0*(1.0+1.5*wet));
+    return u.skyWeight[4].w/threshold;
+}

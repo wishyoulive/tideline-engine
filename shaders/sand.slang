@@ -129,10 +129,10 @@ struct SandSite {
     float coverage;
     uint key;
 };
-SandSite sandSite(float2 p, float frequency, float occupancy, uint seed) {
-    const float2 axis = float2(0.8,0.6);
-    // Site frequencies are multiples of five, so the 3:4:5 rotation
-    // also has exact, integer cell offsets between neighbouring sectors.
+SandSite sandSite(float2 p, float frequency, float occupancy, uint seed, float2 axis) {
+    // Independent axes keep the matrix and coarser fragments from
+    // forming parallel rows. Each lattice repeats its phase at a
+    // sector edge while the integer key advances across it.
     float2 basis = round(float2(axis.x,-axis.y)*(frequency*SAND_SECTOR));
     float2 q = (basis*p.x + float2(-basis.y,basis.x)*p.y)/SAND_SECTOR;
     float2 base = floor(q-0.5);
@@ -166,15 +166,59 @@ SandSite sandSite(float2 p, float frequency, float occupancy, uint seed) {
     return best;
 }
 
-// The sorted tail contains shell splinters, weathered lithics and quartz.
-// They are embedded in the matrix. Shade a chipped cap, contact shadow and
-// curved growth lines in the fragment's own frame, never in screen space.
-void lagFragments(float2 p, float pix, float frequency, uint seed,
-                  float abundance, float shells, float wet, float pack,
-                  inout float3 albedo, inout float2 slope, inout float polish) {
+// Mineral reflectances relative to the host material. The expected
+// multiplier is one in each channel, including when the mix changes.
+float3 grainTint(float4 minerals, float pick, out float polish) {
+    const float3 quartz = float3(1.0,1.0,1.0);
+    const float3 feldspar = float3(1.0,0.68,0.44);
+    const float3 mica = float3(0.51,0.56,0.64);
+    const float3 mafic = float3(0.25,0.27,0.31);
+    float3 mean = minerals.x*quartz + minerals.y*feldspar + minerals.z*mica + minerals.w*mafic;
+    bool q = pick<minerals.x;
+    bool f = pick<minerals.x+minerals.y;
+    bool flake = pick<1.0-minerals.w;
+    polish = q ? 0.43 : f ? 0.22 : flake ? 0.83 : 0.29;
+    float3 tint = q ? quartz : f ? feldspar : flake ? mica : mafic;
+    return tint/max(mean,0.01);
+}
+
+// Look up the solid source of a loose chip near an outcrop. Read the
+// categorical map at the chip's centre and probe the adjacent half metre.
+// The order is fixed per chip, so meeting two rock types creates a mixture.
+// No additional material lookups on the ordinary quartz matrix.
+int localLithology(float2 wp, float2 offset, uint bits) {
+    if (surfaceChart()) {
+        float4 b = sandWorld[0].materialBasis;
+        offset = offset.x*b.xy + offset.y*b.zw;
+    }
+    int2 cell = int2(floor((wp-offset-float2(SWASH_X0,SWASH_Z0))/SWASH_CELL));
+    int2 d = (bits&1u) != 0u ? int2(1,0) : int2(0,1);
+    if ((bits&2u)!=0u) d=-d;
+    int2 side = int2(-d.y,d.x);
+    int stepSize = 1+int((bits>>2)&1u);
+    [unroll]
+    for (int j=0; j<4; ++j) {
+        int2 delta = j==0 ? d : j==1 ? side : j==2 ? -d : -side;
+        int2 at = clamp(cell+delta*stepSize, int2(0,0), int2(SWASH_NX-1,SWASH_NZ-1));
+        float4 tap = matTex.Load(int3(at,0));
+        if ((matFlagsFromTex(tap)&MF_ROCK)!=0) return min(matIdFromTex(tap),31);
+    }
+    return MAT_GRAVEL;
+}
+
+// The sorted tail contains shell splinters and weathered lithics. The
+// bevel, cast shadow, colour and roughness belong to the same fixed site.
+void lagFragments(float2 p, float2 wp, float2 look, float2 sun,
+                  float2 matrixSlope, float pix, float frequency, uint seed,
+                  float abundance, float shells, float gravel, float wet, float pack,
+                  inout float3 albedo, inout float2 slope, inout float polish, inout float sunMask) {
     float pitch = pix*frequency;
     if (pitch>=0.49 || abundance<=0.0) return;
-    SandSite site = sandSite(p,frequency,abundance,seed);
+    float2 grid = frequency<100.0 ? float2(0.8,0.6) : float2(0.28,0.96);
+    SandSite site = sandSite(p,frequency,abundance,seed,grid);
+    // Partially buried clasts expose smaller caps. A whole translucent
+    // stone would let the sand grain pattern show through its centre.
+    site.radius *= sqrt(max(0.01,site.coverage));
     float2 r = site.offset / site.radius;
     if (dot(r,r)>2.56) return;
     uint bits = hashU(site.key^0x7577DF21u);
@@ -184,40 +228,65 @@ void lagFragments(float2 p, float pix, float frequency, uint seed,
     float kind = float(bits>>24)/256.0;
     bool shell = kind<shells;
     float squash = lerp(1.04,1.84,m)+(shell ? 0.44 : 0.0);
-    float2 v = float2(dot(r,axis),dot(r,side)*squash);
-    float d = dot(v,v);
-    // Truncate two sides for an uneven, angular outline.
-    float cut = max(1.75*v.x - 0.45*v.y + 0.9 - m, -1.7*v.y + 0.34*v.x);
-    d = max(d,cut*(shell ? 0.94 : 0.63));
+    float2 plane = float2(dot(r,axis),dot(r,side)*squash);
     float filter = pitch/site.radius;
-    float aa = clamp(filter*1.2,0.04,1.0);
-    float vis = site.coverage*(1.0-smoothstep(0.045,0.49,pitch));
+    float lift = 1.0-0.55*pack;
+    // The exposed cap has height H*(1-r²). Intersect the eye ray with
+    // this local paraboloid. Limit its projection to the search support
+    // and recover the flat ensemble as the chip becomes unresolved.
+    float height = (shell ? 0.16 : 0.28)*lift*(1.0-smoothstep(0.35,1.1,filter));
+    float2 w = float2(dot(look,axis),dot(look,side)*squash)*height;
+    w *= rsqrt(max(1.0,6.25*dot(w,w)));
+    float b0 = 1.0+2.0*dot(plane,w);
+    float c0 = saturate(1.0-dot(plane,plane));
+    float hit = 2.0*c0/max(0.20,b0+sqrt(b0*b0+4.0*dot(w,w)*c0));
+    float2 v = plane + w*hit;
+    float aa = clamp(filter*1.2,0.10,1.0);
+    // Two irregular fractures truncate a rounded cap. Differentiate the
+    // same planes that clip the visible silhouette to light their facets.
+    float bevel = shell ? 0.94 : 0.63;
+    float2 a = float2(1.75,-0.45)*bevel;
+    float2 b = float2(0.34,-1.70)*bevel;
+    float cutA = dot(v,a)+(0.90-m)*bevel;
+    float cutB = dot(v,b);
+    float d = max(dot(v,v),max(cutA,cutB));
+    float2 grad = lerp(v,(cutA>cutB ? a : b)*0.50,smoothstep(-aa-0.20,aa+0.22,max(cutA,cutB)-dot(v,v)));
+    float vis = smoothstep(0.0,0.09,site.coverage)*(1.0-smoothstep(0.045,0.49,pitch));
+    vis *= 1.0-smoothstep(0.9,2.5,filter);
     float mask = (1.0-smoothstep(1.0-aa,1.0+aa,d))*vis;
     float cap = saturate(1.0-d);
-    float2 normal = axis*v.x + side*v.y*squash;
-    float3 mineral = lerp(float3(0.13,0.115,0.104),float3(0.66,0.63,0.54),m);
+    float2 normal = axis*grad.x + side*grad.y*squash;
+    float3 mineral;
+    float smoothness;
     if (shell) {
         float rib = sin(25.0*(v.x+0.31*v.y*v.y)) * noiseAA(filter,3.9);
-        mineral = lerp(float3(0.64,0.43,0.27),float3(0.89,0.85,0.78),m) * (1.0+0.12*rib);
+        mineral = lerp(float3(0.64,0.43,0.27),float3(0.89,0.85,0.78),m)*(1.0+0.12*rib);
+        mineral *= 1.0-0.22*wet;
         normal = normal*0.46 + axis*(0.20*rib);
-    } else if (kind>0.86) {
-        mineral = lerp(float3(0.27,0.15,0.07),float3(0.78,0.73,0.62),m);
+        smoothness = 0.72;
+    } else {
+        uint h = hashU(bits);
+        int source = MAT_GRAVEL;
+        if (gravel>0.03 && mask>0.0) source = localLithology(wp,site.offset/frequency,h);
+        float4 body = sandWorld[0].mat[source].p[2];
+        float4 mix = sandWorld[0].mat[source].p[3];
+        float3 ratio = grainTint(mix,float(h>>8)*(1.0/16777216.0),smoothness);
+        mineral = body.rgb*(1.0-body.w*wet)*lerp(1.0,ratio,0.75);
+        mineral *= 0.74+0.54*m;
+        smoothness += 0.16*m;
     }
-    float lift = 1.0-0.55*pack;
-    // Occlude a narrow contact band, offset a little down-sun according
-    // to the exposed height. The displaced cap tapers before the cell edge.
-    float2 shift = u.sunDir.xz*(0.36*lift/(0.7+saturate(u.sunDir.y)));
-    float2 vs = v + float2(dot(shift,axis),dot(shift,side)*squash);
-    float shadow = 1.0-smoothstep(0.5,1.22+aa,dot(vs,vs));
+    // Direct light is occluded down-sun. Diffuse sky sees just the
+    // narrow contact band, even under an overcast sky.
+    float2 shift = sun*(0.36*lift/(0.55+saturate(u.sunDir.y)));
+    float2 vs = plane + float2(dot(shift,axis),dot(shift,side)*squash);
+    float shadow = 1.0-smoothstep(0.5,1.35+aa,dot(vs,vs));
     float ring = 1.0-smoothstep(0.85,1.65+aa,d);
-    float shade = (0.21*ring + 0.47*shadow)*(1.0-smoothstep(1.8,2.56,dot(r,r)));
-    albedo *= 1.0 - shade*vis*lift;
-    mineral *= (0.79 + 0.21*cap)*(1.0 - (shell ? 0.22 : 0.47)*wet);
+    float rim = vis*lift*(1.0-smoothstep(1.8,2.56,dot(r,r)));
+    sunMask = lerp(sunMask*(1.0-0.64*shadow*rim),1.0,mask);
+    albedo *= 1.0-0.18*ring*rim;
+    mineral *= 0.83+0.17*cap;
     albedo = lerp(albedo,mineral,mask);
-    slope = lerp(slope,-normal*(0.54*lift),mask);
-    // Wet, polished grains have a narrower lobe than the porous bed.
-    // Collapse the response smoothly as a facet falls below a pixel.
-    float smoothness = shell ? 0.72 : 0.42 + 0.51*kind;
+    slope = lerp(slope,0.31*matrixSlope-normal*(0.54*lift),mask);
     polish = lerp(polish,smoothness*(1.0-smoothstep(0.07,0.56,filter)),mask);
 }
 
@@ -267,25 +336,41 @@ float4 sedimentBlend(int property, float dune, float gravel) {
     return lerp(fines,sandWorld[0].mat[MAT_GRAVEL].p[property],gravel);
 }
 
-// The smallest resolved grains carry mineral-specific tints and slopes.
-// For sub-pixel grains the bed's bulk colour and roughness already include
-// their ensemble. Do not scatter bright hash noise into distant pixels.
-void mineralMatrix(float2 p, float pix, float diameter, float dune, float gravel, float wet,
-                   float loose, inout float3 albedo, inout float2 slope) {
-    const float frequency = 2780.0;
-    float f = pix*frequency;
-    if (f>=0.76) return;
-    float4 minerals = sedimentBlend(3,dune,gravel);
-    SandSite site = sandSite(p,frequency,1.0,0x714A61D9u);
-    float2 v = site.offset * (0.00025/(diameter*(site.radius+0.17)));
-    float d = dot(v,v);
-    float aa = clamp(f*3.2,0.08,1.4);
-    float vis = 1.0-smoothstep(0.12,0.76,f);
-    float coverage = (1.0-smoothstep(1.0-aa,1.0+aa,d))*vis;
-    float pick = float(site.key>>24)/256.0;
-    float3 ratio = pick<minerals.x ? float3(1.17,1.19,1.23) :
-                   pick<minerals.x+minerals.y ? float3(0.94,0.73,0.59) :
-                   pick<1.0-minerals.w ? float3(0.51,0.56,0.63) : float3(0.17,0.18,0.21);
-    albedo *= (1.0-0.15*vis) + coverage*(ratio-0.80);
-    slope -= v * (0.40*coverage*loose*(1.0-0.42*wet));
+// Resolve the fine matrix and its upper tail independently. Median
+// diameter and phi sorting set grain size at fixed positions. A large
+// pixel falls back to the ensemble colour and slope variance.
+void grainLayer(float2 p, float pix, float frequency, float diameter, float sigma,
+                float density, float4 minerals, float wet, float loose,
+                inout float3 albedo, inout float2 slope, inout float polish) {
+    float pitch = frequency*pix;
+    if (pitch>=0.76) return;
+    bool coarse = frequency<1500.0;
+    float2 axis = coarse ? float2(0.96,0.28) : float2(0.8,-0.6);
+    SandSite site = sandSite(p,frequency,density,coarse ? 0x26D04971u : 0x714A61D9u,axis);
+    if (dot(site.offset,site.offset)>0.70) return;
+    uint bits = hashU(site.key^0x394F0B5Fu);
+    float pick = float(bits>>16)*(1.0/65536.0);
+    float smoothness;
+    float3 ratio = grainTint(minerals,pick,smoothness);
+    // The central quartiles and the much less numerous coarse fraction
+    // both occupy fixed physical bands. Limit the radius to the support
+    // of the four-site search.
+    float phi = (site.radius-0.25)*10.0 + (coarse ? 2.55 : 0.0);
+    float radius = clamp(0.5*frequency*diameter*exp2(sigma*phi),0.105,0.47);
+    float2 r = site.offset/radius;
+    float2 along = normalize(float2(bits&255u,(bits>>8)&255u)-127.5);
+    float2 normal = r + along*(0.36*dot(r,along));
+    float d = dot(r,normal);
+    float aa = clamp(pitch/radius,0.08,1.25);
+    float resolve = site.coverage*(1.0-smoothstep(0.12,0.76,pitch));
+    float mask = resolve*(1.0-smoothstep(1.0-aa,1.0+aa,d));
+    float cap = saturate(1.0-d);
+    float relief = loose*(1.0-0.42*wet);
+    // Fractional grain coverage converges to the host's bulk value.
+    float3 tint = lerp(1.0,ratio,coarse ? 0.89 : 0.68);
+    float pocket = 1.0-smoothstep(0.92,1.65+aa,d);
+    albedo *= 1.0-0.11*relief*resolve*pocket*(1.0-mask);
+    albedo *= lerp(1.0,tint*(0.96+0.13*cap),mask);
+    slope = lerp(slope,-normal*(relief*0.72),mask);
+    polish = lerp(polish,smoothness*(1.0-smoothstep(0.05,0.75,pitch)),mask);
 }

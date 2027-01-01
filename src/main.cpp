@@ -100,7 +100,7 @@ static void defineParams(bool interactive){
     P.define("shadow.terrain", 1, "1", "Terrain and deformed shore cast shadows", 0, 1);
     P.define("shadow.size", 2048.0, "px", "Local shadow resolution over 56 m, up to 32K on resident pages", 512.0, 32768.0);
     P.define("shadow.pages", 4, "tiles/frame", "Refresh budget for the 16K and 32K shadow detail atlas, zero uses clipmaps alone", 0, 8);
-    P.define("particles.dustDensity", 1.0, "1", "Ambient dust/salt mote density multiplier (applied at world start)", 0.0, 3.0);
+    P.define("particles.dustDensity", 1.0, "1", "Wind-driven sand grain emission multiplier", 0.0, 3.0);
     P.define("render.fov", 56.0, "deg", "Vertical field of view", 20.0, 110.0);
     P.define("refl.enabled", 1.0, "1", "Planar water/wet-sand reflections (0 = sky reflection only)", 0.0, 1.0);
     P.define("fabric.substeps", 8, "1", "Internal fabric solves per 120 Hz contact tick", 4, 32);

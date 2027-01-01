@@ -559,7 +559,10 @@ def test_static():
     main = open(os.path.join(src, "main.cpp"), encoding="utf-8", errors="replace").read()
     SUITE.check(tid, "debug.view registered with soft max 29", re.search(r'P\.define\("debug\.view",[^;]*?,\s*29\.0\);', main, re.S) is not None, "")
     SUITE.check(tid, "debug views 10-14 implemented in common swashDebugView", "swashDebugView" in common and "view < 13.5" in common, "")
-    SUITE.info(tid, "particles_sim.slang legacy shoreZ respawn (outside swash solver/rendering)", "particles_sim.slang:98 still calls shoreZ (known cross-worker item)")
+    sim = open(os.path.join(shaders, "particles_sim.slang"), encoding="utf-8", errors="replace").read()
+    SUITE.check(tid, "windblown sand samples material and shore state in the particle pass",
+                "[[vk::binding(6, 0)]] Texture2D<float4> matTex" in sim and
+                "[[vk::binding(7, 0)]] Texture2D<float4> shoreTex" in sim and "shoreZ(" not in sim, "")
     # ---- rendering world-quality contracts (w5): shared scene bindings 14/15, 3D cloud volume,
     # extended FrameUB (32 slots), shared haze/AA helpers
     sky = open(os.path.join(shaders, "sky.slang"), encoding="utf-8", errors="replace").read()
