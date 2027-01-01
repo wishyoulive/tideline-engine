@@ -21,7 +21,10 @@ struct TargetPlan {
         // Fixed images: ten RGBA32F coast grids, R32 elevation and RGBA8
         // material, footprints, heightfield, sky, cloud volume/noise, tile maps.
         constexpr uint64_t fixed = 132 * textureMiB + 3ull * 128 * 80 * 16 + 8ull * 8 * 8 * 16; // catchment, ground, minerals and weather
-        return fixed + (staged ? 20ull : 12ull) * vw * vh + 12ull * rw * rh +
+        // Litter is an RGBA8 mip chain from 1024² through 32². Leave
+        // space even when travelling from an empty chart into woodland.
+        constexpr uint64_t litter = 4ull * (1024*1024*4-32*32)/3;
+        return fixed + litter + (staged ? 20ull : 12ull) * vw * vh + 12ull * rw * rh +
                16ull * bw * bh + 4ull * shadow * shadow + clouds.bytes();
     }
     uint64_t total(int width, int height) const {

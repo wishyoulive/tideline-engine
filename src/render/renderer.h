@@ -27,6 +27,7 @@
 #include "physics/engine/woody_contact.h"
 #include "render/canopy_upload.h"
 #include "render/forest_draw.h"
+#include "render/ground_draw.h"
 #include "physics/engine/root_water.h"
 #include <array>
 #include <memory>
@@ -137,6 +138,7 @@ public:
     uint64_t rayBytes() const { return rays.scene.residentBytes(); }
     uint64_t rayBuilds() const { return rays.builds; }
     const ForestDraw& forestView() const { return forest; }
+    const GroundDraw& groundCover() const { return undergrowth; }
     float cameraUnderDepth() const { return lastCamDepth; }
     bool renderFrame(const CameraState& cam, double time, float dt, bool advanceParticles, const uint8_t* uiPixels = nullptr);
     bool saveLdrPng(const std::string& path);
@@ -368,6 +370,7 @@ private:
     phys::fol::FoliageSystem foliage;
     phys::fol::WoodyContact wood;
     ForestDraw forest;
+    GroundDraw undergrowth;
     std::unique_ptr<phys::RangeWorkers> simWorkers;
     int requestedWorkers=-1;
     phys::fol::FoliageWeather foliageWeather{};

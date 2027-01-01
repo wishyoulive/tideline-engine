@@ -223,6 +223,9 @@ version.
 - [x] Repeatable beach generation, wind-driven fruit fall, carrying, eating and movement costs.
 - [x] Foliage distance detail, resolution presets, scale-aware sharpening, shadow-size warnings
   and hardware limits. Added Linux headless builds and a synchronized benchmark.
+- [x] [Streamed ground cover](docs/GROUND_COVER.md) follows slope, moisture, canopy shade
+  and riverbanks. Grass moves with gusts and footsteps. Forest soils accumulate a layer
+  of needles, twigs and leaves. F1 adjusts vegetation density and draw distance.
 - [x] Revisited the T3–T12 physics and rendering checks and refreshed the image baselines.
 
 ### Physics rebuild and playable systems

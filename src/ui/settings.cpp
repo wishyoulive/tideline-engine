@@ -130,6 +130,8 @@ const Item kSim[] = {
     {"foliage.windResponse", "Foliage wind response"},
     {"foliage.density", "Foliage density (world start)"},
     {"foliage.forestRange", "Forest range (m)"},
+    {"foliage.groundRange", "Ground vegetation range (m)"},
+    {"foliage.groundCover", "Ground vegetation density"},
     {"ecology.treeRadius", "Living tree radius (m)"},
     {"ecology.succession", "Natural regeneration"},
     {"ecology.seedInterval", "Seed dispersal interval (s)"},

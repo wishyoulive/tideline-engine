@@ -38,8 +38,9 @@ hardware and content.
 - The planner reserves 25% of available local memory for other uses. With
   `VK_EXT_memory_budget`, it checks pressure every 120 interactive frames.
   Otherwise Vulkan Memory Allocator estimates the initial budget from heap sizes.
-- The estimate covers images, including about 132 MiB of persistent simulation
-  and world textures. It excludes swapchain images, staging, mesh buffers and
+- The estimate covers images, including about 138 MiB of persistent simulation
+  and world textures. That includes the 5.33 MiB forest-floor mip chain even
+  in a treeless chart. It excludes swapchain images, staging, mesh buffers and
   driver padding. The limit is soft. If minimum targets exceed it, the renderer
   logs a warning. Reduce output dimensions on a memory-constrained device.
 - The renderer reduces oversized shadows, then bloom and reflection dimensions,
@@ -237,3 +238,29 @@ Use `set lod.dryCoast 0` for the paired control. Both trials ran at a fixed
 simulation rate of 60 Hz with 8 warmup and 32 settling frames. The test
 `dry_coast` in `tests/run_water_contact.py` covers rain films, footprint
 compaction, tide, incoming runoff and restoring dry fields over a wet grid.
+
+## Terrain material cost
+
+GPU timestamps on the RX 640 isolate the changes to terrain sampling in
+`6a4237d`. The comparison uses the same scene on both builds, before the
+ground vegetation pass. It holds the simulation at 60 Hz and takes the
+median of three independent run medians per view.
+
+| View | Ground before | Ground after | GPU frame before | GPU frame after |
+| --- | ---: | ---: | ---: | ---: |
+| Temperate forest, 1280 × 720 | 7.714 ms | 6.874 ms | 18.88 ms | 18.00 ms |
+| Golden shore, 3840 × 2160 | 27.190 ms | 23.581 ms | 129.48 ms | 126.56 ms |
+
+The forest run used seed 1337, 8 warmup steps, 24 settling frames and
+60 measured frames. The shore used the same seed, 8 warmup steps,
+6 settling frames and 22 measured frames. Use the default first preset
+for the shore. The forest used the following arguments.
+
+~~~
+--surface 45 -30 --camera -7.91358 246.40651 -24.20288 51.31125 -6 --exec "set sun.elevation 26"
+~~~
+
+The terrain vertex stage now shares one estimate of diffuse sky irradiance
+across each triangle. Mineral selection reuses lattice coordinates and
+defers work on grains smaller than the pixel footprint. Main and reflected
+images matched byte for byte across 18 paired captures on RADV.

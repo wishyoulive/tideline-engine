@@ -46,6 +46,7 @@ public:
         size_t total=0;
     };
     size_t size() const { return sites.size(); }
+    std::span<const ForestTree> stand() const { return trees; }
     unsigned active() const { return promoted; }
     void reset(std::vector<ForestTree>&&,const phys::fol::FoliageWeather&);
     // The complete checkpoint is authoritative, including dead stems. A

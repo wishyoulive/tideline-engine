@@ -718,7 +718,8 @@ void Gpu::transition(VkCommandBuffer cmd, Img& im, VkImageLayout newLayout,
     b.oldLayout = im.layout; b.newLayout = newLayout;
     b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = im.image;
-    b.subresourceRange = { aspect, 0, 1, 0, 1 };
+    // Img tracks one layout shared by all mip levels in the view.
+    b.subresourceRange = { aspect, 0, VK_REMAINING_MIP_LEVELS, 0, 1 };
     vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
     im.layout = newLayout;
 }

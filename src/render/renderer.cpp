@@ -499,6 +499,7 @@ void Renderer::shutdown(){
     shutdownSwapchain();
     destroyRayLighting();
     forest.shutdown(*gpu);
+    undergrowth.shutdown(*gpu);
     if(pipeRiver) vkDestroyPipeline(gpu->device,pipeRiver,nullptr);
     pipeRiver=VK_NULL_HANDLE;
     gpu->destroyBuffer(riverVB);
@@ -725,7 +726,7 @@ void Renderer::createImages(int width, int height){
                                  VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                  0, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, true);
     sampSky = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
-    sampNoise = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT, 0.0f, VK_SAMPLER_ADDRESS_MODE_REPEAT);
+    sampNoise = g.createSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_LOD_CLAMP_NONE, VK_SAMPLER_ADDRESS_MODE_REPEAT);
 
     // upload zeros into dummy8 (transparent UI) and transition all dummies to sampled
     uint8_t zero8[4] = {0,0,0,0};
@@ -1105,8 +1106,10 @@ void Renderer::initFoliage(){
     if(!gpu || !world) return;
     auto& P = Params::I();
     forest.sites.reset({},{});
+    // During chart changes the old descriptors have retired with the frame.
     wood.clear();
     if(P.get("foliage.enabled", 1.0) <= 0.5){
+        undergrowth.shutdown(*gpu);
         foliage.clear(); foliageReady = false; return;
     }
     auto& g = *gpu;
@@ -1126,6 +1129,15 @@ void Renderer::initFoliage(){
     foliageWeather.saltSpray = 0.08;
     seedCanopy();
     wood.rebuild(foliage);
+    std::vector<GroundCrown> crowns;
+    crowns.reserve(forest.sites.size()+foliage.plants.size());
+    for(const auto& t:forest.sites.stand()) crowns.push_back({float(t.x),float(t.z),t.radius});
+    for(const auto& t:foliage.plants){
+        using S=phys::fol::Species;
+        if(t.species==S::CoastalPine || t.species==S::CoconutPalm)
+            crowns.push_back({float(t.x),float(t.z),t.species==S::CoastalPine?2.16f:4.5f});
+    }
+    undergrowth.reset(g,*world,crowns);
     if(P.get("ecology.enabled",1.0)>0.5) foliage.seedWildlife(world->seed,sceneQuery());
     foliageReady = true;
     foliageMeshVersion = 0;
@@ -1215,11 +1227,16 @@ void Renderer::stepFoliage(double time, float dt){
     auto& P = Params::I();
     static_cast<phys::SceneQuery&>(foliageWeather) = sceneQuery();
     if(!foliageReady || P.get("foliage.enabled", 1.0) <= 0.5){
+        if(undergrowth.count()) undergrowth.invalidate();
         if(wood.size()) wood.clear();
         advanceLooseBodies(dt);
         return;
     }
     // Live parameters always reflected; external weather supplies temperature/humidity/rain/soil.
+    const float range=P.getf("foliage.groundRange",26);
+    const float density=std::min(P.getf("foliage.density",1),1.f)*P.getf("foliage.groundCover",1);
+    if(undergrowth.settingsChanged(range,density)) shadowDirty=true;
+    undergrowth.update(*gpu,*world,detailView,range,density,mainRP,shadowRP,scenePipeLayout);
     foliageWeather.windSpeed = P.getf("wind.speed", 4.5f) * P.getf("foliage.windResponse", 1.0f);
     foliageWeather.windDirRad = P.getf("wind.angle", 0.0f);
     foliageWeather.cloudCover = weatherCoupled() ? air.now.optics.cloudFraction : P.getf("sky.clouds", 0.16f);
@@ -1413,7 +1430,8 @@ void Renderer::writeDescriptors(){
         writeImg(g, ds, 4, reflView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 5, heightTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 12, swashElevTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        writeImg(g, ds, 6, dummy16.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        auto litter=undergrowth.litterView();
+        writeImg(g, ds, 6, litter?litter:dummy16.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 7, sampSky);
         writeImg(g, ds, 8, swashTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 9, bedTex[swashCur].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -2066,6 +2084,8 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
         const auto& w=spectrum.bands[i];
         set4(d,U_SPECTRUM+i,w[0],w[1],w[2],0);
     }
+    if(undergrowth.litterView() && P.get("foliage.enabled",1)>.5)
+        d.f[U_SPECTRUM+1][3]=P.getf("foliage.groundCover",1)*std::min(P.getf("foliage.density",1),1.f);
     auto waterBand=[&](int slot,const radiometry::RGB& rgb,double index){
         set4(d,slot,rgb[0],rgb[1],rgb[2],index);
     };
@@ -2171,6 +2191,9 @@ void Renderer::tsReadback(){
     if(logIt){
         if(breakdown){
             fprintf(stderr,"[viewport] width=%d height=%d target=%.1f\n",VW,VH,adaptive.fps);
+            if(undergrowth.count())
+                fprintf(stderr,"[cover] resident=%zu visible=%u triangles=%u\n",
+                        undergrowth.count(),undergrowth.visible,undergrowth.triangles);
             if(forest.sites.size())
                 fprintf(stderr,"[forest] total=%zu living=%u visible=%u,%u,%u,%u triangles=%u\n",
                         forest.sites.size(),forest.sites.active(),forest.counts[0],forest.counts[1],
@@ -2725,12 +2748,11 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
         const bool shadowPass=pass>=2;
         if(!foliageReady) return;
         vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeLayout, 0, 1, &ds, 0, nullptr);
-        if(forest.sites.size()){
-            ForestView::Pass view{cull,pass==1,forestRange,mirrorHeight};
-            if(pass==1) view.pixelRatio=float(RH)/VH;
-            if(shadowPass) view.shadowTexel=pass==pageView ? sunPages.table.params[3] : tiles[pass-2].texel;
-            forest.draw(*gpu,c,detailView,volumes[pass],view);
-        }
+        ForestView::Pass view{cull,pass==1,forestRange,mirrorHeight};
+        if(pass==1) view.pixelRatio=float(RH)/VH;
+        if(shadowPass) view.shadowTexel=pass==pageView ? sunPages.table.params[3] : tiles[pass-2].texel;
+        undergrowth.draw(c,volumes[pass],cull,pass==1,view.shadowTexel);
+        if(forest.sites.size()) forest.draw(*gpu,c,detailView,volumes[pass],view);
         if(foliageIndexCount==0 || !pipe) return;
         vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         VkDeviceSize offsets[2] = {0, foliageInstanceOffset};

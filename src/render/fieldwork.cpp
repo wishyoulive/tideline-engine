@@ -252,6 +252,7 @@ void Renderer::updateFieldwork(Checkpoint& s,double dt) {
 }
 
 void Renderer::refreshGround(float cx,float cz,bool all) {
+    undergrowth.invalidate();
     if(!all) buildMaterialPatch(*world,world->matTex,cx,cz,1.6f);
     std::vector<size_t> changed;
     for(size_t i=0;i<gravel.pieces.size();++i){

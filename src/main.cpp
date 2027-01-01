@@ -105,6 +105,8 @@ static void defineParams(bool interactive){
     P.define("foliage.enabled", 1.0, "1", "Procedural cellular foliage/vegetation (growth, physiology, wind, weather response)", 0.0, 1.0);
     P.define("foliage.density", 1.0, "1", "Foliage placement density multiplier (applied at world start)", 0.0, 3.0);
     P.define("foliage.forestRange",500,"m","Visible forest radius on surface charts",0,500);
+    P.define("foliage.groundRange",26,"m","View radius for grass, ground herbs and leaf litter",0,42);
+    P.define("foliage.groundCover",1,"1","Density of short vegetation and leaf litter",0,1);
     P.define("ecology.treeRadius",14,"m","Activate nearby trees as living tissue up to the region plant limit",0,50);
     P.define("foliage.growth", 1.0, "1", "Live foliage growth rate multiplier (meristem division/carbon allocation)", 0.0, 5000.0);
     P.define("foliage.windResponse", 1.0, "1", "Foliage mechanical wind response gain", 0.0, 3.0);

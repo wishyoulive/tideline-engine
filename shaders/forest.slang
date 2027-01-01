@@ -78,7 +78,15 @@ float leafCoverage(Crown i) {
     float period=fwidth(rib);
     float gap=abs(frac(rib)-0.5)*2;
     float resolved=1.0-smoothstep(0.21,0.74,period);
-    float slot=palm ? smoothstep(0.055,0.93,d)*0.48 : smoothstep(0.4,0.99,d)*0.72;
+    float slot=palm ? smoothstep(0.055,0.93,d)*0.48 : smoothstep(0.18,0.99,d)*0.87;
+    // Break up the ends of the pine sprays in branch coordinates.
+    // Irregularly spaced whorls leave gaps under the leading shoot. Keep
+    // the innermost shaft solid in silhouettes and the shadow atlas.
+    if(i.surface.x>0.5 && !palm){
+        float notch=vnoise2(float2(i.uv.x*5.7,v*11.4)+i.surface.z*73.,589u);
+        float open=smoothstep(.1,.48,d+.41*notch-.18);
+        if(notch<open*.43*(1.-smoothstep(.48,1.9,period))) discard;
+    }
     if(i.surface.x>0.5 && gap<slot*resolved) discard;
     return i.surface.x<0.5 ? 1.0 : 1.0-slot*(1.0-resolved);
 }
@@ -99,7 +107,8 @@ float4 forest_fs_main(Crown i) : SV_Target {
     float3 L=normalize(u.sunDir.xyz);
     float3 sun=sunLightRadiance();
     float3 sky=skyIrradiance(skyTex,sampSky,L)/PI;
-    float visibility=shadowOnPlane(wp,N,shadowTex)*cloudShadowTrans(wp,L);
+    float clouds=cloudShadowTrans(wp,L);
+    float visibility=shadowOnPlane(wp,N,shadowTex)*clouds;
     float ao=saturate(i.surface.y);
     float pigment=saturate(0.13+0.71*i.surface.w+0.31*(i.variation-0.5)+0.15*(i.surface.z-0.5));
     float ndl=dot(N,L);
@@ -114,17 +123,28 @@ float4 forest_fs_main(Crown i) : SV_Target {
         albedo=lerp(float3(.20,.16,.047),float3(.032,.104,.023),pigment);
         transmit=lerp(float3(.16,.104,.022),float3(.070,.141,.019),pigment);
     } else {
-        albedo=lerp(float3(.119,.102,.031),float3(.020,.061,.026),pigment);
-        transmit=albedo*float3(.74,.87,.35);
+        // The coarse facets stand in for many needles. Younger tips
+        // have less chlorophyll and a higher near-green transmittance.
+        float young=saturate(i.uv.y*.54+.38*i.surface.z+.32*i.variation-.24);
+        albedo=lerp(float3(.152,.139,.056),float3(.032,.079,.046),pigment);
+        albedo=lerp(albedo,float3(.122,.182,.066),young*young);
+        transmit=albedo*float3(.61,.91,.56);
     }
     float caught=u.p18.w*saturate(N.y*1.4)*saturate(u.p18.z*1.5);
     albedo=lerp(albedo*age*(1.0-0.24*wet),float3(0.74,0.81,0.86),caught);
-    float3 diffuse=sky*(0.66+0.34*N.y)*lerp(.32,1.0,ao);
+    float3 incident=sun*saturate(L.y)/PI;
+    float3 daylight=sky+incident*(.19*(1.-clouds));
+    float3 bounce=float3(.23,.21,.115)*(daylight+.71*incident*clouds);
+    float3 diffuse=lerp(bounce,daylight,.5+.5*N.y)*lerp(.48,1.,ao);
+    float3 rear=lerp(daylight,bounce,.5+.5*N.y)*lerp(.33,.94,ao);
     float3 direct=sun*(visibility/PI);
     float3 col=albedo*(diffuse+direct*saturate(ndl));
     float forward=pow(saturate(-dot(L,V)),4.0);
-    col+=transmit*(1-caught)*(diffuse*0.31+direct*saturate(-ndl)*(0.64+0.75*forward));
-    col*=cover;
+    col+=transmit*(1-caught)*(rear+direct*saturate(-ndl)*(0.72+0.75*forward));
+    // Unresolved gaps expose the lit inner crown. Darkening gaps to
+    // black biases summer forests toward a silhouette at distance.
+    float3 interior=albedo*(daylight+.11*incident*clouds)*(.43+.38*ao);
+    col=lerp(interior,col,cover);
     if(ndl>0.0 && visibility>0.0) {
         float lobe=ggxSpec(N,L,V,lerp(0.62,0.34,wet));
         col+=sun*(ndl*visibility*lobe*0.024);

@@ -1,0 +1,32 @@
+// The macro field in red uses chart coordinates. GBA store a separate
+// periodic field of broken needles, curled leaves and twigs, 512 texels/m.
+// Work in the geodetic tangent frame so the fragments stay fixed on travel.
+float3 forestFloor(float2 p,float4 basis,float footprint,float2 normalXZ,
+                   float3 L,float visibility,float3 sunlight,float3 diffuse,
+                   float wet,float humidity,float grass,float fall,float patch,
+                   float mound,float clump,float vein,float fine) {
+    float level=clamp(log2(max(1.,footprint*512.)),0.,5.);
+    float3 duff = litterTex.SampleLevel(sampNoise,.5*p,level).gba;
+    float2 tilt=duff.xy-128./255.;
+    // A second, angled layer of finer fragments, with the gradients
+    // transformed back to the first basis. Preserve 128 m chart wrap.
+    float2 q = float2(p.x+p.y,p.y-p.x)*.5;
+    float3 debris=litterTex.SampleLevel(sampNoise,q+.27,level+.5).gba;
+    float2 grain=debris.xy-128./255.;
+    float2 relief=1.65*tilt+.82*float2(grain.x-grain.y,grain.x+grain.y);
+    normalXZ+=relief.x*basis.xy+relief.y*basis.zw;
+    float3 N=normalize(float3(normalXZ.x,1,normalXZ.y));
+    float patchiness=.67*patch+.74*mound+.59*clump+.26*vein+.20*fine;
+    float moss=smoothstep(.21,.77,patchiness+.48*grass+.27*humidity-.21*fall);
+    float3 mineral=lerp(float3(.062,.036,.019),float3(.19,.117,.058),
+                        saturate(.17+.64*patch+.27*vein+fine));
+    float3 herb=lerp(float3(.096,.095,.022),float3(.052,.101,.024),humidity);
+    float3 pigment=lerp(mineral,herb,moss);
+    float stem=duff.z+.64*debris.z*(1.-duff.z);
+    float3 fibre=lerp(float3(.117,.063,.029),float3(.455,.286,.104),stem);
+    pigment=lerp(pigment,fibre,saturate(stem*1.75)*(.51+.49*fall)*(1.-.64*moss));
+    pigment*=max(.38,.95+.55*clump+.46*vein+.35*fine+.31*mound);
+    pigment*=1.-wet*float3(.39,.37,.32);
+    float ao=saturate(.93-.17*fall+.12*clump+.16*vein+.07*fine);
+    return pigment*(ao*diffuse+sunlight*(visibility*saturate(dot(N,L))/PI));
+}

@@ -8,6 +8,7 @@
 [[vk::binding(3, 0)]] Texture2D<float> shadowTex;
 [[vk::binding(4, 0)]] Texture2D<float4> reflTex;
 [[vk::binding(5, 0)]] Texture2D<float> heightTex;
+[[vk::binding(6, 0)]] Texture2D<float4> litterTex;
 [[vk::binding(7, 0)]] SamplerState sampSky;
 [[vk::binding(8, 0)]] Texture2D<float4> swashTex;   // r=h, g=qx, b=qy, a=foam F
 [[vk::binding(9, 0)]] Texture2D<float4> bedTex;     // r=wetness, g=suspended sediment, b=stranded foam, a=TKE
@@ -33,6 +34,7 @@
 uint terrainView() { return TERRAIN_PASS & 3u; }
 bool surfaceChart() { return (TERRAIN_PASS & 4u) != 0u; }
 #include "sand.slang"
+#include "litter.slangh"
 #ifdef TL_TERRAIN_RAYS
 #include "contact_light.slang"
 #endif
@@ -524,6 +526,22 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     }
     sandCol = lerp(sandCol,grassLit,grassMask);
     sandCol = lerp(sandCol,rockLit,rockMask*(1.0-0.45*grassMask));
+    if(u.skyWeight[1].w>0.0 && elevAbove>.26 && h<.015 && dbg<.5) {
+        float deposition = litterTex.SampleLevel(sampClamp,.5+p/1024.0,0).r;
+        float base = surfaceChart() ? growth * smoothstep(1.4,6.0,elevAbove) *
+            (1.-sandWorld[0].habitat.w)*(.41+.44*humidity) : 0.;
+        float cover = saturate(max(deposition*1.32,base)+.22*clump.x+.33*mound.x);
+        float mask = u.skyWeight[1].w * smoothstep(.12,.66,cover)
+                   * smoothstep(.26,1.35,elevAbove) * (1.-smoothstep(.29,.74,slopeG))
+                   * (1.-rockMask) * (1.-smoothstep(.0,.015,h));
+        if(mask>.001) {
+            float2 smallSlope = mound.yz*.055+clump.yz*.036;
+            float2 normalXZ = -g - fpSlope - smallSlope.x*b.xy - smallSlope.y*b.zw;
+            float3 groundLit = forestFloor(mp,b,pix,normalXZ,L,sh,sunRad,amb,
+                wet,humidity,grassMask,deposition,patchN,mound.x,clump.x,vein,fine);
+            sandCol=lerp(sandCol,groundLit,mask);
+        }
+    }
 
     // Dry, unstranded sand needs neither the two foam grids nor bubble optics.
     FoamSample foamState = zeroFoamSample();
