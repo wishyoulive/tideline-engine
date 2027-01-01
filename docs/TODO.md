@@ -1,10 +1,9 @@
 # Tideline Engine — TODO / Roadmap
 
 ## Priority fixes / open items (read this first)
-- [ ] **Rock surface detail regression.** The refreshed `a27ea8e` golden-shore capture showed the
-  large boulder looking smoother/flatter than the previous pass. Audit rock mesh/triangulation,
-  vertex normals, strata/cavity/AO and grain/salt shaders and restore close-up rock detail; add a
-  repeatable boulder close-up capture/test so this cannot silently regress again.
+- [x] **Rock surface detail.** The [granite geometry and shader audit](ROCK_DETAIL.md)
+  found loss of intermediate relief under filtering. The corrected shade and slopes
+  passed four close-up and relighting checks on the Intel HD 630 and Radeon RX 640.
 - [x] **Ray tracing in active lighting.** [Local sun and sky rays](RAY_LIGHTING.md) use
   `TriangleScene` geometry. The F1 toggle and `render.rayTracing` command use the same
   setting. The software ray driver and raster fallback passed image and runtime tests.
@@ -144,10 +143,10 @@ The older milestone notes below are historical. The universe section is a resear
 - **Audio.** Contact-work synthesis, plume/aeration tracing and solver boundary blending are in.
   [Moving canopy and debris](AUDIO.md) now use posed triangles. Native Windows playback,
   more contact materials and diffraction around multiple edges remain open.
-- **Clouds and weather.** Moving volumetric clouds, droplet spectra, radiative extinction,
-  restartable moist atmosphere and cloud shadows are in. Still open: exact multiple scattering,
-  aerosol/precipitation chemistry beyond the Kessler/droplet slice, and long-run weather validation
-  against measurements.
+- **Clouds and weather.** Moving clouds, droplet spectra, radiative extinction,
+  restartable moist atmosphere and [marine salt transport](MARINE_AEROSOL.md) are in.
+  Higher scattering orders, aerosol species beyond sea salt and long-run weather
+  validation against observations remain open.
 - **Coupled water/chemistry.** Coastal heat/brine/carbon/carbonate, shallow aquifer/springs, root
   uptake and rock-pore gas/heat are coupled and persisted. Still open: full reactive multi-species
   chemistry, quantitative conservation audits across every transition, and oceanic-scale coupling.
@@ -236,16 +235,16 @@ The older milestone notes below are historical. The universe section is a resear
     nodes with terrain-height callback; console status shows what was harvested; tests added.
   - Leaf collision: foliage vertex shader now samples terrain height + canonical swash/rock obstacle
     elevation and clamps leaf/frond/flower/coconut/cone vertices above the surface (per-vertex contact).
-- REMAINING foliage extensions: broader uses for harvested parts beyond eating and carrying,
-  more species/ecology succession, GPU instancing/LOD for massive forests, leaf-vs-branch collision,
-  visual secondary growth rings.
+- [x] [Instanced forests](FOREST_MESH.md), live activation with persistence, and
+  [branch and trunk contact](WOODY_CONTACT.md) for the walker and loose bodies.
+- Remaining foliage work includes more uses for harvested parts, more species,
+  leaf-to-branch collision and visual secondary growth rings.
 
 ## SOON AFTER — Visual/world fidelity
 - Done: 32K paged sun shadows + clipmaps, grain-scale terrain detail, spectral water/underwater,
   moving volumetric clouds, foliage organ optics, shoreline/foam advection and quality/render scale.
 - Extend cellular plants and intertidal ecology to additional species and biomes.
-- Wire optional ray-query TriangleScene into lighting with an RT on/off toggle; profile 4K60 on
-  native Windows and multi-GPU; tree/forest LOD and large-workload budgets.
+- Profile native Windows rendering and large forest workloads on additional GPUs.
 
 ## POTENTIAL IDEAS - Whole-universe engine architecture (expanded)
 

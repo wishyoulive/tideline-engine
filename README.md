@@ -193,6 +193,11 @@ version.
   to heat, acidity and mineral reactions.
 - [Acoustic propagation](docs/AUDIO.md) tests moving foliage, detached parts and
   clasts at the time of each sound update.
+- [Forest stands](docs/FOREST_MESH.md) use four mesh resolutions. Trees near
+  the player grow living tissue and have [trunk and branch contacts](docs/WOODY_CONTACT.md).
+  Try `--seed 1337 --surface 45 -30` for coastal pines or `--surface 0 -15` for palms.
+- [Sea spray](docs/MARINE_AEROSOL.md) travels with the wind, collects in
+  droplets, falls in rain and snow, and changes haze and soil salinity.
 
 ### Planetary and physics rebuild through `a27ea8e`
 
@@ -230,12 +235,11 @@ version.
   excavation, felling, planting, inventory, shelter, fire and [shore crabs](docs/ECOLOGY.md).
 - [x] [GPU instancing and render budgets](docs/RENDER_BUDGET.md), [seam fuzzing](docs/SEAM_TESTS.md)
   and a separate [two-stage orbital survey](docs/MISSION.md).
+- [x] Restored [granite relief and grain contrast](docs/ROCK_DETAIL.md). Four repeatable
+  Vulkan captures check the golden-shore boulder in backlight and direct sun.
 
 ### Still to do
 
-- [ ] **Fix rock surface detail regression** seen in the latest golden-shore capture (large boulder
-  appeared smoother/flatter than the previous pass): audit rock mesh/normals/strata/cavity/AO and
-  grain/salt shading, restore close-up detail and add a repeatable boulder capture/test.
 - [ ] Measure the new defaults on the RTX 2050 that originally ran at 4–30 fps with
   fixed 4K rendering. Test ray-query speed on a supported discrete GPU and record
   native and adaptive results separately in [the frame budget](docs/RENDER_BUDGET.md).
