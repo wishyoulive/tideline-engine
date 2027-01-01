@@ -364,6 +364,12 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     postPipeLayout = g.createPipeLayout({postLayout}, 2*sizeof(uint32_t));
     swashPipeLayout = g.createPipeLayout({swashLayout});
     shorePipeLayout = g.createPipeLayout({shoreLayout});
+    // Reuse both descriptor sets in the fused dispatch. Four storage images
+    // in the swash layout plus three in the shore layout count toward limits,
+    // even though the shader only needs five distinct outputs.
+    if(g.props.limits.maxPerStageDescriptorStorageImages>=7 &&
+       g.props.limits.maxDescriptorSetStorageImages>=7)
+        fusedCoastLayout=g.createPipeLayout({swashLayout,shoreLayout});
     tilePipeLayout = g.createPipeLayout({tileLayout});
 
     // UBO buffers (host visible, mapped)
@@ -496,11 +502,11 @@ void Renderer::shutdown(){
     pipeRiver=VK_NULL_HANDLE;
     gpu->destroyBuffer(riverVB);
     gpu->destroyBuffer(riverIB);
-    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeFusedCoast,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene,fbSkyMain,fbSkyMirror}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
-    for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout,tilePipeLayout,displayPipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
+    for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout,fusedCoastLayout,tilePipeLayout,displayPipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
     for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout,tileLayout,displayLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
     if(tsPool) vkDestroyQueryPool(gpu->device, tsPool, nullptr);
@@ -1569,6 +1575,13 @@ void Renderer::createPipelines(){
     pipeSim = g.makeCompute(simPipeLayout, sPartSim, "particles_sim_main");
     pipeSwash = g.makeCompute(swashPipeLayout, sSwash, "swash_step_main");
     pipeShore = g.makeCompute(shorePipeLayout, sShore, "shore_step_main");
+    if(fusedCoastLayout){
+        auto module=mod(SPV_coast_gpu_fused,SPV_coast_gpu_fused_size);
+        if(module){
+            pipeFusedCoast=g.makeCompute(fusedCoastLayout,module,"swash_shore_main");
+            vkDestroyShaderModule(g.device,module,nullptr);
+        }
+    }
     pipeCoastTiles = g.makeCompute(tilePipeLayout, sTiles, "coast_tiles_main");
     pipeBloomPre = g.makeCompute(bloomPipeLayout, sBloomPre, "bloom_pre_main");
     pipeBloomH = g.makeCompute(bloomPipeLayout, sBloomH, "bloom_h_main");
@@ -3604,12 +3617,19 @@ void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt,
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
         uint32_t dyn = (uint32_t)s * swashUboStride;
-        if(!shoreOnly){
+        const bool fused = canonical && !shoreOnly && pipeFusedCoast;
+        if(fused){
+            VkDescriptorSet sets[]={dsetSwash[cur],dsetShore[cur]};
+            uint32_t offsets[]={dyn,dyn};
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeFusedCoast);
+            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fusedCoastLayout,0,2,sets,2,offsets);
+            vkCmdDispatch(cmd, (SWASH_NX + 7) / 8, (SWASH_NZ + 7) / 8, 1);
+        } else if(!shoreOnly){
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeSwash);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, swashPipeLayout, 0, 1, &dsetSwash[cur], 1, &dyn);
             vkCmdDispatch(cmd, (SWASH_NX + 7) / 8, (SWASH_NZ + 7) / 8, 1);
         }
-        if(canonical){
+        if(canonical && !fused){
             VkMemoryBarrier mb2{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
             mb2.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb2.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb2, 0, nullptr, 0, nullptr);

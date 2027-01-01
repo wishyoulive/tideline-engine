@@ -5,7 +5,7 @@
 //   stateIn/out = (h [m], qx [m^2/s], qy [m^2/s], foam F [0..foamMax])
 //   bedIn/out   = (wetness [0..1], suspended sediment [kg/m^2], stranded foam [0..1], TKE [m^2/s^2])
 //
-// Numerical method (one dispatch per substep, dt is CFL-limited by the host):
+// Numerical method (dt is CFL-limited by the host):
 //   - Primitive reconstruction: MUSCL with MC limiter on water surface eta = h + z_b and (u,v),
 //     first-order fallback at wet/dry interfaces.
 //   - Well-balanced hydrostatic reconstruction (Audusse et al. 2004) with the interface bed
@@ -66,7 +66,7 @@ struct WaveUB {
 };
 [[vk::binding(8, 0)]] ConstantBuffer<WaveUB> wv;
 [[vk::binding(7, 0)]] Texture2D<float4> matTex;       // canonical per-cell material (RGBA8)
-[[vk::binding(14, 0)]] Texture2D<float4> shoreTexIn;  // canonical shore state (RGBA16F): r=wet,g=dz,b=comp,a=armour
+[[vk::binding(14, 0)]] Texture2D<float4> shoreTexIn;  // canonical shore state (RGBA32F): r=wet,g=dz,b=comp,a=armour
 [[vk::binding(15, 0)]] Texture2D<float4> footprintTex;// player deformation (2048^2 RGBA8)
 [[vk::binding(9, 0)]] Texture2D<float4> foamIn;
 [[vk::binding(10, 0)]] Texture2D<float4> foamAuxIn;
@@ -159,7 +159,7 @@ float swWaveDispersionShoal(float k0, float depth, out float ks) {
     ks = clamp((1.0 / sqrt(base)) * (1.0 / sqrt(sqrt(tk))), 0.45, 4.0);
     return kl;
 }
-// Canonical support maps (manual bilinear for the RGBA8 footprint map, texel Load for RGBA16F shore).
+// Canonical support maps (manual bilinear for the RGBA8 footprint map, texel Load for RGBA32F shore).
 float footprintDepSwash(float2 xz) {
     float2 uv = (xz - float2(-80.0, -24.0)) / 160.0;
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 0.0;
@@ -365,74 +365,16 @@ void hllcFlux(float hL, float unL, float utL, float hR, float unR, float utR, fl
     }
 }
 
-// x-direction face between L and R. rightCorr=false adds the left-cell hydrostatic pressure
-// correction (flux seen by cell L); rightCorr=true adds the right-cell correction (cell R).
-FaceFlux evalXFace(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float g,
-                   float minDepth, bool rightCorr) {
-    FaceFlux outF; outF.fh = 0.0; outF.fx = 0.0; outF.fy = 0.0;
-    float zf = max(L.z, R.z);
-    float etaL = L.eta + 0.5 * sL.de;
-    float etaR = R.eta - 0.5 * sR.de;
-    float hLf = max(0.0, etaL - L.z);
-    float hRf = max(0.0, etaR - R.z);
-    float hLs = max(0.0, etaL - zf);
-    float hRs = max(0.0, etaR - zf);
-    float uL = clamp(L.u + 0.5 * sL.du, -maxSpeed, maxSpeed);
-    float vL = clamp(L.v + 0.5 * sL.dv, -maxSpeed, maxSpeed);
-    float uR = clamp(R.u - 0.5 * sR.du, -maxSpeed, maxSpeed);
-    float vR = clamp(R.v - 0.5 * sR.dv, -maxSpeed, maxSpeed);
-    if (hLs <= 0.0) { uL = 0.0; vL = 0.0; }
-    if (hRs <= 0.0) { uR = 0.0; vR = 0.0; }
-    float Fh, Fqn, Fqt;
-    hllcFlux(hLs, uL, vL, hRs, uR, vR, g, Fh, Fqn, Fqt);
-    float hf = rightCorr ? hRf : hLf;
-    float hs = rightCorr ? hRs : hLs;
-    float corr = 0.5 * g * (hf * hf - hs * hs);
-    outF.fh = Fh;
-    outF.fx = Fqn + corr;
-    outF.fy = Fqt;
-    return outF;
-}
-
-FaceFlux evalZFace(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float g,
-                   float minDepth, bool rightCorr) {
-    FaceFlux outF; outF.fh = 0.0; outF.fx = 0.0; outF.fy = 0.0;
-    float zf = max(L.z, R.z);
-    float etaL = L.eta + 0.5 * sL.de;
-    float etaR = R.eta - 0.5 * sR.de;
-    float hLf = max(0.0, etaL - L.z);
-    float hRf = max(0.0, etaR - R.z);
-    float hLs = max(0.0, etaL - zf);
-    float hRs = max(0.0, etaR - zf);
-    float vL = clamp(L.v + 0.5 * sL.dv, -maxSpeed, maxSpeed);
-    float uL = clamp(L.u + 0.5 * sL.du, -maxSpeed, maxSpeed);
-    float vR = clamp(R.v - 0.5 * sR.dv, -maxSpeed, maxSpeed);
-    float uR = clamp(R.u - 0.5 * sR.du, -maxSpeed, maxSpeed);
-    if (hLs <= 0.0) { uL = 0.0; vL = 0.0; }
-    if (hRs <= 0.0) { uR = 0.0; vR = 0.0; }
-    float Fh, Fqn, Fqt;
-    // normal = +z, tangent = +x
-    hllcFlux(hLs, vL, uL, hRs, vR, uR, g, Fh, Fqn, Fqt);
-    float hf = rightCorr ? hRf : hLf;
-    float hs = rightCorr ? hRs : hLs;
-    float corr = 0.5 * g * (hf * hf - hs * hs);
-    outF.fh = Fh;
-    outF.fx = Fqt;
-    outF.fy = Fqn + corr;
-    return outF;
-}
-
 struct FaceBase {
     float4 flux;   // x=fh, y=fN (normal momentum), z=fT (tangential momentum), w=zf
     float2 hydro;  // x=hLf, y=hLs (hydrostatic reconstruction depths on the L side)
 };
-FaceBase evalXFaceBase(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float g) {
+FaceBase evalFaceBase(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float g, bool alongZ) {
     FaceBase o; o.flux = float4(0.0, 0.0, 0.0, max(L.z, R.z)); o.hydro = float2(0.0, 0.0);
     float zf = o.flux.w;
     float etaL = L.eta + 0.5 * sL.de;
     float etaR = R.eta - 0.5 * sR.de;
     float hLf = max(0.0, etaL - L.z);
-    float hRf = max(0.0, etaR - R.z);
     float hLs = max(0.0, etaL - zf);
     float hRs = max(0.0, etaR - zf);
     float uL = clamp(L.u + 0.5 * sL.du, -maxSpeed, maxSpeed);
@@ -442,33 +384,12 @@ FaceBase evalXFaceBase(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float
     if (hLs <= 0.0) { uL = 0.0; vL = 0.0; }
     if (hRs <= 0.0) { uR = 0.0; vR = 0.0; }
     float Fh, Fqn, Fqt;
-    hllcFlux(hLs, uL, vL, hRs, uR, vR, g, Fh, Fqn, Fqt);
+    hllcFlux(hLs, alongZ ? vL : uL, alongZ ? uL : vL,
+             hRs, alongZ ? vR : uR, alongZ ? uR : vR, g, Fh, Fqn, Fqt);
     o.flux = float4(Fh, Fqn, Fqt, zf);
     o.hydro = float2(hLf, hLs);
     return o;
 }
-FaceBase evalZFaceBase(Cell L, Slope sL, Cell R, Slope sR, float maxSpeed, float g) {
-    FaceBase o; o.flux = float4(0.0, 0.0, 0.0, max(L.z, R.z)); o.hydro = float2(0.0, 0.0);
-    float zf = o.flux.w;
-    float etaL = L.eta + 0.5 * sL.de;
-    float etaR = R.eta - 0.5 * sR.de;
-    float hLf = max(0.0, etaL - L.z);
-    float hRf = max(0.0, etaR - R.z);
-    float hLs = max(0.0, etaL - zf);
-    float hRs = max(0.0, etaR - zf);
-    float vL = clamp(L.v + 0.5 * sL.dv, -maxSpeed, maxSpeed);
-    float uL = clamp(L.u + 0.5 * sL.du, -maxSpeed, maxSpeed);
-    float vR = clamp(R.v - 0.5 * sR.dv, -maxSpeed, maxSpeed);
-    float uR = clamp(R.u - 0.5 * sR.du, -maxSpeed, maxSpeed);
-    if (hLs <= 0.0) { uL = 0.0; vL = 0.0; }
-    if (hRs <= 0.0) { uR = 0.0; vR = 0.0; }
-    float Fh, Fqn, Fqt;
-    hllcFlux(hLs, vL, uL, hRs, vR, uR, g, Fh, Fqn, Fqt);
-    o.flux = float4(Fh, Fqn, Fqt, zf);
-    o.hydro = float2(hLf, hLs);
-    return o;
-}
-
 // ---------------------------------------------------------------- w3 foam population state helpers
 // foamTex RGBA32F: r=Ft thick whitecap air thickness [m], g=Fr raft thickness [m],
 //                  b=Gb submerged bubble-column air thickness [m], a=Nb submerged number [1/m^2]
@@ -802,19 +723,17 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float w
     legacyF = saturate((Ft + Fr) / 0.0035);
 }
 
-// Shared-memory face cache: each cell computes only its +x and +z face HLLC fluxes; the
-// left/down faces come from the neighbouring thread's shared result (only workgroup-edge
-// columns/rows recompute the full face). Cuts HLLC work ~44% with identical conservation.
+// Cache the common flux of every face of the 8x8 tile. Each cell solves its +x
+// and +z faces, and the first two rows of lanes cover the remaining 16 faces.
 // The two-cell cardinal halo covers the entire MUSCL stencil. Each lane loads
 // one interior sample and one halo sample, including the original ghost rules.
 // The four unused 2x2 corners are never referenced.
 groupshared Cell stencil[12][12];
-groupshared float4 shFluxX[8][8];
-groupshared float4 shFluxZ[8][8];
+groupshared uint wetTile;
+groupshared float4 shFluxX[8][9];
+groupshared float4 shFluxZ[9][8];
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void swash_step_main(uint3 id : SV_DispatchThreadID) {
+void advanceSwash(uint3 id, out float4 st, out float4 bd) {
     int NX = int(ub.u[0].x + 0.5);
     int NZ = int(ub.u[0].y + 0.5);
     int i = int(id.x);
@@ -863,26 +782,35 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float playerVZ = ub.u[11].y;
     float footImpulse = ub.u[11].z;
 
-    if (!(dt > 0.0) || !(cell > 0.0) || !(g > 0.0)) return;
-    float canonical = ub.u[7][3];
-    float manningCell = manning;
-    float infiltrationCell = infiltration;
-    if (canonical > 0.5) {
-        float4 matC = matTex.Load(int3(clamp(i, 0, NX - 1), clamp(j, 0, NZ - 1), 0));
-        int mflags = matFlagsFromTex(matC);
-        manningCell = manning * clamp(matManningMulFromTex(matC), 0.3, 2.5);
-        float infScale = ((mflags & MF_ROCK) != 0) ? 0.12 : (((mflags & MF_GRAVEL) != 0) ? 0.55 : 1.0);
-        infiltrationCell = infiltration * infScale;
-    }
-
     int lx = i & 7, lz = j & 7;
     int cx = lx + 2, cz = lz + 2;
     int edge = (lz & 1) + (((lz & 2) != 0) ? 10 : 0);
     int2 halo = lz < 4 ? int2(lx + 2, edge) : int2(edge, lx + 2);
-    [loop] for (int pass = 0; pass < 2; ++pass) {
-        int2 tile = pass == 0 ? int2(cx, cz) : halo;
-        stencil[tile.y][tile.x] = loadCell(i + tile.x - cx, j + tile.y - cz,
-            NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean);
+
+    // Only interior tiles can bypass reconstruction. A wet origin rules
+    // out the fast path cheaply. Otherwise check all 64 depths plus the
+    // 32 cardinal neighbours that can make any dryFlat test fail. Every
+    // lane reaches both barriers regardless of subgroup size.
+    int2 origin = int2(i-lx, j-lz);
+    bool checkDry = origin.x > 0 && origin.x+8 < NX && origin.y > 0 && origin.y+8 < NZ &&
+                    safeVal(stateIn.Load(int3(origin, 0)).x) <= minDepth;
+    if (lx == 0 && lz == 0) wetTile = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (checkDry) {
+        float hHere = safeVal(stateIn.Load(int3(i, j, 0)).x);
+        float hEdge = 0;
+        if (edge == 1 || edge == 10)
+            hEdge = safeVal(stateIn.Load(int3(i+halo.x-cx, j+halo.y-cz, 0)).x);
+        if (max(hHere, hEdge) > minDepth) InterlockedOr(wetTile, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    bool dryTile = checkDry && wetTile == 0;
+    if (!dryTile) {
+        [loop] for (int pass = 0; pass < 2; ++pass) {
+            int2 tile = pass == 0 ? int2(cx, cz) : halo;
+            stencil[tile.y][tile.x] = loadCell(i + tile.x - cx, j + tile.y - cz,
+                NX, NZ, x0, z0, cell, time, seaLevel, g, minDepth, inflowMean);
+        }
     }
     GroupMemoryBarrierWithGroupSync();
     float4 bC = bedIn.Load(int3(i, j, 0));
@@ -891,29 +819,50 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float strandC = max(0.0, safeVal(bC.z));
     float tkeC = clamp(safeVal(bC.w), 0.0, 8.0);
 
-    Cell cM = stencil[cz][cx];
-    Cell cL1 = stencil[cz][cx-1], cR1 = stencil[cz][cx+1];
-    Cell cD1 = stencil[cz-1][cx], cU1 = stencil[cz+1][cx];
-    float hCheck = max(cM.h, max(max(cL1.h, cR1.h), max(cD1.h, cU1.h)));
-    bool dryFlat = hCheck <= minDepth && i >= 2 && i < NX-2 && j >= 2 && j < NZ-2;
+    Cell cM = (Cell)0;
+    Cell cL1 = cM, cR1 = cM, cD1 = cM, cU1 = cM;
+    bool dryFlat = dryTile;
+    if (!dryTile) {
+        cM = stencil[cz][cx];
+        cL1 = stencil[cz][cx-1];
+        cR1 = stencil[cz][cx+1];
+        cD1 = stencil[cz-1][cx];
+        cU1 = stencil[cz+1][cx];
+        float hCheck = max(cM.h, max(max(cL1.h, cR1.h), max(cD1.h, cU1.h)));
+        dryFlat = hCheck <= minDepth && i >= 2 && i < NX-2 && j >= 2 && j < NZ-2;
+    }
     Slope sCx = {0.0, 0.0, 0.0};
-    Slope sCz = sCx, sLx = sCx, sDz = sCx;
+    Slope sCz = sCx;
     FaceBase bx; bx.flux = float4(0.0, 0.0, 0.0, 0.0); bx.hydro = float2(0.0, 0.0);
     FaceBase bz = bx;
     if (!dryFlat) {
-        Cell cL2 = stencil[cz][cx-2], cR2 = stencil[cz][cx+2];
-        Cell cD2 = stencil[cz-2][cx], cU2 = stencil[cz+2][cx];
+        Cell cR2 = stencil[cz][cx+2];
+        Cell cU2 = stencil[cz+2][cx];
         sCx = slopeFor(cL1, cM, cR1, minDepth);
         Slope sRx = slopeFor(cM, cR1, cR2, minDepth);
-        sLx = slopeFor(cL2, cL1, cM, minDepth);
         sCz = slopeFor(cD1, cM, cU1, minDepth);
         Slope sUz = slopeFor(cM, cU1, cU2, minDepth);
-        sDz = slopeFor(cD2, cD1, cM, minDepth);
-        bx = evalXFaceBase(cM, sCx, cR1, sRx, maxSpeed, g);
-        bz = evalZFaceBase(cM, sCz, cU1, sUz, maxSpeed, g);
+        bx = evalFaceBase(cM, sCx, cR1, sRx, maxSpeed, g, false);
+        bz = evalFaceBase(cM, sCz, cU1, sUz, maxSpeed, g, true);
     }
-    shFluxX[lz][lx] = bx.flux;
-    shFluxZ[lz][lx] = bz.flux;
+    shFluxX[lz][lx+1] = bx.flux;
+    shFluxZ[lz+1][lx] = bz.flux;
+    // Both leading edges use the same face-aligned HLLC solve. Consume
+    // the result below with each cell's own hydrostatic correction.
+    if (!dryTile && lz < 2) {
+        bool alongZ = lz != 0;
+        int2 start = alongZ ? int2(lx+2, 0) : int2(0, lx+2);
+        int2 dir = alongZ ? int2(0, 1) : int2(1, 0);
+        Cell a = stencil[start.y][start.x];
+        Cell b = stencil[start.y+dir.y][start.x+dir.x];
+        Cell c = stencil[start.y+2*dir.y][start.x+2*dir.x];
+        Cell d = stencil[start.y+3*dir.y][start.x+3*dir.x];
+        Slope sb = slopeFor(a, b, c, minDepth);
+        Slope sc = slopeFor(b, c, d, minDepth);
+        float4 flux = evalFaceBase(b, sb, c, sc, maxSpeed, g, alongZ).flux;
+        if (alongZ) shFluxZ[0][lx] = flux;
+        else shFluxX[lx][0] = flux;
+    }
     GroupMemoryBarrierWithGroupSync();
 
     if (dryFlat) {
@@ -952,8 +901,8 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
             foamAuxOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
         }
         float tkeD = clamp(safeVal(tkeC * exp(-max(turbDamp, 0.05) * dt)), 0.0, 8.0);
-        stateOut[int2(i, j)] = float4(0.0, 0.0, 0.0, 0.0);
-        bedOut[int2(i, j)] = float4(wetD, sedD, strandD, tkeD);
+        st = float4(0.0, 0.0, 0.0, 0.0);
+        bd = float4(wetD, sedD, strandD, tkeD);
         return;
     }
 
@@ -969,16 +918,15 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         fD = loadFoamCell(i, j - 1, NX, NZ);
         fU = loadFoamCell(i, j + 1, NX, NZ);
     }
-    // Right/up faces from this thread's base flux + hydrostatic correction for the L side.
+    // The two sides of a face share the same base flux. Apply the
+    // hydrostatic pressure correction for this cell on each side.
     FaceFlux fRx, fLx, fRz, fLz;
     {
         float corrL = 0.5 * g * (bx.hydro.x * bx.hydro.x - bx.hydro.y * bx.hydro.y);
         fRx.fh = bx.flux.x; fRx.fx = bx.flux.y + corrL; fRx.fy = bx.flux.z;
     }
-    if (lx == 0u) {
-        fLx = evalXFace(cL1, sLx, cM, sCx, maxSpeed, g, minDepth, true);
-    } else {
-        float4 nbF = shFluxX[lz][lx - 1u];
+    {
+        float4 nbF = shFluxX[lz][lx];
         float etaR = cM.eta - 0.5 * sCx.de;
         float hRf = max(0.0, etaR - cM.z);
         float hRs = max(0.0, etaR - nbF.w);
@@ -1017,10 +965,8 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
             fU.aux = 0;
         }
     }
-    if (lz == 0u) {
-        fLz = evalZFace(cD1, sDz, cM, sCz, maxSpeed, g, minDepth, true);
-    } else {
-        float4 nbF = shFluxZ[lz - 1u][lx];
+    {
+        float4 nbF = shFluxZ[lz][lx];
         float etaR = cM.eta - 0.5 * sCz.de;
         float hRf = max(0.0, etaR - cM.z);
         float hRs = max(0.0, etaR - nbF.w);
@@ -1035,10 +981,17 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float qy = cM.qy - dt * invDx * ((fRx.fy - fLx.fy) + (fRz.fy - fLz.fy));
     float foam = foamC;
     FoamCell fState = fC;
-    if (usePop) {
+    // With no gas or bubbles in the five cells, both transport operators
+    // preserve the centre labels. Test all stored bits (including counts)
+    // so even a trace of gas takes the full path. Local sources still run.
+    uint4 gasBits = asuint(fC.q) | asuint(fL.q) | asuint(fR.q) | asuint(fD.q) | asuint(fU.q);
+    uint numberBits = asuint(fC.aux.z) | asuint(fL.aux.z) | asuint(fR.aux.z)
+                    | asuint(fD.aux.z) | asuint(fU.aux.z);
+    bool transportGas = any(gasBits != 0) || numberBits != 0;
+    if (usePop && transportGas) {
         fState = advectFoam(fC, fL, fR, fD, fU, fRx.fh, fLx.fh, fRz.fh, fLz.fh,
                             cM.h, cL1.h, cR1.h, cD1.h, cU1.h, dt, invDx, maxSpeed);
-    } else {
+    } else if (!usePop) {
         foam = foamC - dt * invDx * (
             (fRx.fh * ((fRx.fh >= 0.0) ? foamC : cR1.foam) - fLx.fh * ((fLx.fh >= 0.0) ? cL1.foam : foamC)) +
             (fRz.fh * ((fRz.fh >= 0.0) ? foamC : cU1.foam) - fLz.fh * ((fLz.fh >= 0.0) ? cD1.foam : foamC)));
@@ -1080,6 +1033,17 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     float strainMag = 0.0;
     float h13 = 0.0;
     float wakeGas = 0.0;
+
+    float canonical = ub.u[7][3];
+    float manningCell = manning;
+    float infiltrationCell = infiltration;
+    if (canonical > 0.5) {
+        float4 matC = matTex.Load(int3(clamp(i, 0, NX - 1), clamp(j, 0, NZ - 1), 0));
+        int mflags = matFlagsFromTex(matC);
+        manningCell = manning * clamp(matManningMulFromTex(matC), 0.3, 2.5);
+        float infScale = ((mflags & MF_ROCK) != 0) ? 0.12 : (((mflags & MF_GRAVEL) != 0) ? 0.55 : 1.0);
+        infiltrationCell = infiltration * infScale;
+    }
 
     if (h > minDepth) {
         h13 = pow(h, 0.3333333333);
@@ -1138,7 +1102,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
         qy += dt * nuT * lapV;
 
         // mild foam diffusion (legacy scalar or population gas/moment fields)
-        if (usePop) {
+        if (usePop && transportGas) {
             float kdiff = min(max(nuT, 2e-4), 2e-3) * dt * invDx2;
             // zero-gradient (zero-flux) at domain edges and dry neighbours: diffusion must not
             // leak gas into dry/no-data cells where it would be silently discarded.
@@ -1147,7 +1111,7 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
             FoamCell dD = (j > 0 && hD > minDepth) ? fD : fState;
             FoamCell dU = (j < NZ - 1 && hU > minDepth) ? fU : fState;
             fState = diffuseFoam(fState, dL, dR, dD, dU, kdiff);
-        } else {
+        } else if (!usePop) {
             float lapF = (cR1.foam - 2.0 * foamC + cL1.foam + cU1.foam - 2.0 * foamC + cD1.foam) * invDx2;
             foam += dt * min(max(nuT, 2e-4), 2e-3) * lapF;
         }
@@ -1234,9 +1198,9 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     kNew = clamp(safeVal(kNew), 0.0, 8.0);
 
     // ---- sediment erosion / deposition ----
-    // Canonical path: conservative Exner exchange (finite mobile inventory, dz) is performed by
-    // shore_step_main right after this substep and writes bedOut.g in place. Legacy path keeps
-    // the original local source/sink formula so shore.canonical=0 reproduces the old hash.
+    // Canonical sediment exchange runs in advanceShore after this update,
+    // either inline or in the next dispatch. Keep the original source/sink
+    // formula for shore.canonical=0.
     if (canonical > 0.5) {
         sed = clamp(safeVal(sed), 0.0, SED_CAP);
     } else if (h > minDepth) {
@@ -1348,6 +1312,39 @@ void swash_step_main(uint3 id : SV_DispatchThreadID) {
     qy = (qy == qy && abs(qy) < 1e9) ? qy : 0.0;
     if (h <= 0.0) { h = 0.0; qx = 0.0; qy = 0.0; }
 
-    stateOut[int2(i, j)] = float4(h, qx, qy, foam);
-    bedOut[int2(i, j)] = float4(wetNew, sed, strandNew, kNew);
+    st = float4(h, qx, qy, foam);
+    bd = float4(wetNew, sed, strandNew, kNew);
+}
+
+bool validSwashStep() {
+    return ub.u[1].w > 0.0 && ub.u[1].z > 0.0 && ub.u[2].z > 0.0;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void swash_step_main(uint3 id : SV_DispatchThreadID) {
+    if (!validSwashStep()) return;
+    float4 st, bd;
+    advanceSwash(id, st, bd);
+    stateOut[int2(id.xy)] = st;
+    bedOut[int2(id.xy)] = bd;
+}
+
+// The shore step reads only the local swash result and immutable maps.
+// Keep both conserved fields in registers until Exner exchange and runoff
+// are complete. All lanes, including dry returns from advanceSwash, must
+// participate in the final wave-signal reduction.
+#define TIDELINE_FUSED
+#include "coast_gpu_shore.slang"
+#undef TIDELINE_FUSED
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void swash_shore_main(uint3 id : SV_DispatchThreadID) {
+    if (!validSwashStep()) return;
+    float4 st, bd;
+    advanceSwash(id, st, bd);
+    advanceShore(int2(id.xy), st, bd);
+    stateOut[int2(id.xy)] = st;
+    bedOut[int2(id.xy)] = bd;
 }

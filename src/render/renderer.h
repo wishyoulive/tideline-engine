@@ -400,7 +400,7 @@ private:
                           tileLayout = VK_NULL_HANDLE;
     VkPipelineLayout scenePipeLayout = VK_NULL_HANDLE, simPipeLayout = VK_NULL_HANDLE, skyGenPipeLayout = VK_NULL_HANDLE,
                      bloomPipeLayout = VK_NULL_HANDLE, postPipeLayout = VK_NULL_HANDLE, swashPipeLayout = VK_NULL_HANDLE, shorePipeLayout = VK_NULL_HANDLE,
-                     tilePipeLayout = VK_NULL_HANDLE;
+                     fusedCoastLayout = VK_NULL_HANDLE, tilePipeLayout = VK_NULL_HANDLE;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
     VkDescriptorSet dsetShadow[sunViews]{}, dsetReflect = VK_NULL_HANDLE, dsetMain = VK_NULL_HANDLE,
                       dsetSim = VK_NULL_HANDLE, dsetSky = VK_NULL_HANDLE,
@@ -419,7 +419,7 @@ private:
                pipeOcean = VK_NULL_HANDLE, pipeOceanCover = VK_NULL_HANDLE, pipeParticles = VK_NULL_HANDLE, pipePost = VK_NULL_HANDLE,
                pipeBloomPre = VK_NULL_HANDLE, pipeBloomH = VK_NULL_HANDLE, pipeBloomV = VK_NULL_HANDLE,
                pipeSkyGen = VK_NULL_HANDLE, pipeSim = VK_NULL_HANDLE, pipeSwash = VK_NULL_HANDLE, pipeShore = VK_NULL_HANDLE,
-               pipeCoastTiles = VK_NULL_HANDLE, pipeFoliage = VK_NULL_HANDLE, pipeFoliageDepth = VK_NULL_HANDLE;
+               pipeFusedCoast = VK_NULL_HANDLE, pipeCoastTiles = VK_NULL_HANDLE, pipeFoliage = VK_NULL_HANDLE, pipeFoliageDepth = VK_NULL_HANDLE;
 
     // swapchain (windowed)
     bool swapchainReady = false;

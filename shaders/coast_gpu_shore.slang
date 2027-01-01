@@ -4,25 +4,36 @@
 //   shore.g = morphodynamic bed delta dz [m] (Exner, finite mobile inventory)
 //   shore.b = compaction [0..1] (footprint + swash consolidation)
 //   shore.a = armouring [0..1] (lag / Bagnold saltation sorting, reduces erodibility)
-// Also writes bed.g = suspended sediment after local exchange so mass is conserved:
+// Updates bed.g = suspended sediment after local exchange so mass is conserved:
 //   d(sed)/dt + d(rho_bulk * dz)/dt = 0 within each cell (plus advective flux in solver).
+#ifndef TIDELINE_FUSED
 #include "surface.slang"
+#endif
 
 struct ShoreUB {
     float4 u[8];
 };
 
-[[vk::binding(0, 0)]] ConstantBuffer<ShoreUB> ub;
+#ifdef TIDELINE_FUSED
+// The combined entry point already binds elevation, material, footprints
+// and the previous shore through set 0. Set 1 is the normal shore layout.
+[[vk::binding(0, 1)]] ConstantBuffer<ShoreUB> shoreUB;
+[[vk::binding(7, 1)]] RWTexture2D<float4> shoreOut;
+[[vk::binding(8, 1)]] Texture2D<float4> catchmentTex;
+[[vk::binding(9, 1)]] RWStructuredBuffer<float> tileSignals;
+#else
+[[vk::binding(0, 0)]] ConstantBuffer<ShoreUB> shoreUB;
 [[vk::binding(1, 0)]] RWTexture2D<float4> stateRW;   // swash state after solver substep
 [[vk::binding(2, 0)]] RWTexture2D<float4> bedRW;     // bed after solver substep; .g updated in place
 [[vk::binding(3, 0)]] Texture2D<float> elevTex;      // base terrain + rock obstacle top (R32F)
 [[vk::binding(4, 0)]] Texture2D<float4> matTex;      // static material map (RGBA8)
 [[vk::binding(5, 0)]] Texture2D<float4> footprintTex;// player deformation (2048^2 RGBA8, world -80..80 / -24..136)
-[[vk::binding(6, 0)]] Texture2D<float4> shoreIn;     // previous canonical shoreTex parity
+[[vk::binding(6, 0)]] Texture2D<float4> shoreTexIn;  // previous canonical shoreTex parity
 [[vk::binding(7, 0)]] RWTexture2D<float4> shoreOut;  // next canonical shoreTex parity
 
 [[vk::binding(8, 0)]] Texture2D<float4> catchmentTex; // snow, surface film, salt crust, delivered runoff
 [[vk::binding(9, 0)]] RWStructuredBuffer<float> tileSignals;
+#endif
 groupshared uint peakSignal;
 
 static const float SH_SPEC_GRAV_MINUS1 = 1.65;
@@ -47,44 +58,36 @@ float4 footprintSample(float2 xz) {
     return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void shore_step_main(uint3 id : SV_DispatchThreadID) {
-    int NX = int(ub.u[0].x + 0.5);
-    int NZ = int(ub.u[0].y + 0.5);
-    int i = int(id.x);
-    int j = int(id.y);
-    // NX and NZ are multiples of 8 (checked by the host). Every lane must
-    // reach both barriers below, including completely dry tiles.
+void advanceShore(int2 ip, inout float4 st, inout float4 bd) {
+    int NX = int(shoreUB.u[0].x + 0.5);
+    int i = ip.x, j = ip.y;
+    // Every lane reaches the wave-signal reduction, including dry tiles.
 
-    float x0 = ub.u[1].x, z0 = ub.u[1].y;
-    float cell = ub.u[1].z, dt = ub.u[1].w;
-    float seaLevel = ub.u[2].y;
-    float friction = max(ub.u[2].w, 0.0);
-    float capillary = max(ub.u[3].x, 1e-4);
-    float erodeRate = max(ub.u[3].y, 0.0);
-    float depositScale = max(ub.u[3].z, 0.0);
-    float rhoBulk = max(ub.u[3].w, 1.0);
-    float mobileDepth = max(ub.u[4].x, 0.0);
-    float armourRate = max(ub.u[4].y, 0.0);
-    float compactRate = max(ub.u[4].z, 0.0);
-    float maxDz = max(ub.u[4].w, 0.0);
-    float windSpeed = max(ub.u[5].x, 0.0);
-    float windDrag = max(ub.u[5].z, 0.0);
-    float shieldsCrit = max(ub.u[6].z, 1e-4);
-    float settling = max(ub.u[6].w, 0.0);
+    float x0 = shoreUB.u[1].x, z0 = shoreUB.u[1].y;
+    float cell = shoreUB.u[1].z, dt = shoreUB.u[1].w;
+    float seaLevel = shoreUB.u[2].y;
+    float friction = max(shoreUB.u[2].w, 0.0);
+    float capillary = max(shoreUB.u[3].x, 1e-4);
+    float erodeRate = max(shoreUB.u[3].y, 0.0);
+    float depositScale = max(shoreUB.u[3].z, 0.0);
+    float rhoBulk = max(shoreUB.u[3].w, 1.0);
+    float mobileDepth = max(shoreUB.u[4].x, 0.0);
+    float armourRate = max(shoreUB.u[4].y, 0.0);
+    float compactRate = max(shoreUB.u[4].z, 0.0);
+    float maxDz = max(shoreUB.u[4].w, 0.0);
+    float windSpeed = max(shoreUB.u[5].x, 0.0);
+    float windDrag = max(shoreUB.u[5].z, 0.0);
+    float shieldsCrit = max(shoreUB.u[6].z, 1e-4);
+    float settling = max(shoreUB.u[6].w, 0.0);
 
-    int2 ip = int2(i, j);
-    float4 st = stateRW[ip];
-    float4 bd = bedRW[ip];
     float elev = elevTex.Load(int3(i, j, 0));
     float4 mat = matTex.Load(int3(i, j, 0));
-    float4 shPrev = shoreIn.Load(int3(i, j, 0));
+    float4 shPrev = shoreTexIn.Load(int3(i, j, 0));
 
     float x = x0 + ((float)i + 0.5) * cell;
     float z = z0 + ((float)j + 0.5) * cell;
     float4 fp = 0.0;
-    if (ub.u[5].w > 0.5) fp = footprintSample(float2(x, z));
+    if (shoreUB.u[5].w > 0.5) fp = footprintSample(float2(x, z));
     float footDep = -0.026 * fp.r + 0.007 * fp.a;
 
     float h = max(0.0, shorelineSafe(st.x));
@@ -94,7 +97,7 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
     float sed = clamp(shorelineSafe(bd.y), 0.0, SH_SED_CAP);
     float tke = clamp(shorelineSafe(bd.a), 0.0, 8.0);
     float wetPrev = clamp(shorelineSafe(shPrev.x), 0.0, 1.0);
-    float dryTau = max(ub.u[7].x, 1e-3);
+    float dryTau = max(shoreUB.u[7].x, 1e-3);
     float dz = clamp(shorelineSafe(shPrev.y), -maxDz, maxDz);
     float comp = clamp(shorelineSafe(shPrev.b), 0.0, 1.0);
     float armour = clamp(shorelineSafe(shPrev.a), 0.0, 1.0);
@@ -207,7 +210,7 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
     if (h > 0.0005) wet = max(wet, 0.98);
     // Liquid rain and drying share the CPU solver's exact film update. Keep
     // the original dry-weather calculation for deterministic regression runs.
-    float film = ub.u[7].z > 0.0 ? wetPrev * ub.u[7].y + ub.u[7].z : wetPrev * exp(-dt / dryTau);
+    float film = shoreUB.u[7].z > 0.0 ? wetPrev * shoreUB.u[7].y + shoreUB.u[7].z : wetPrev * exp(-dt / dryTau);
     wet = max(wet, film);
     float zbNew = elev + dzNew + footDep;
     float capWet = canonicalCapillaryWetness(zbNew, seaLevel, capillary);
@@ -217,31 +220,40 @@ void shore_step_main(uint3 id : SV_DispatchThreadID) {
 
     // Only the last substep can consume a 10 Hz catchment delivery.
     // Fresh water adds depth and zero horizontal momentum.
-    if (ub.u[7].w > 0.5) {
+    if (shoreUB.u[7].w > 0.5) {
         float depth = catchmentTex.Load(int3(ip/8,0)).w;
-        if (depth>0.0) {
-            st.x += depth;
-            stateRW[ip] = st;
-        }
+        if (depth>0.0) st.x += depth;
     }
     shoreOut[ip] = float4(wet, dzNew, compNew, armourNew);
-    // This is the solver's in-place bed image. Only suspension can
-    // change here. Preserve signed zero when comparing the stored bits.
-    if (asuint(sedNew) != asuint(bd.g))
-        bedRW[ip] = float4(bd.r, sedNew, bd.b, bd.a);
+    bd.g = sedNew;
 
     // Last substep only. Reduce the positive characteristic speed over
     // every cell including shore fronts. The next frame consumes 40 KiB
     // after its normal fence, without downloading any full-resolution grid.
-    if (ub.u[0].w > 0.5) {
+    if (shoreUB.u[0].w > 0.5) {
         bool leader = ((i | j) & 7) == 0;
         if (leader) peakSignal = 0;
         GroupMemoryBarrierWithGroupSync();
         float depth = max(st.x, 0.0);
-        float signal = sqrt(depth * max(ub.u[2].z, 0.0));
+        float signal = sqrt(depth * max(shoreUB.u[2].z, 0.0));
         if (depth > 0.0) signal += length(st.yz) / max(depth, 1e-6);
         InterlockedMax(peakSignal, asuint(isfinite(signal) ? signal : 1e30));
         GroupMemoryBarrierWithGroupSync();
         if (leader) tileSignals[(j >> 3) * (NX >> 3) + (i >> 3)] = asfloat(peakSignal);
     }
 }
+
+#ifndef TIDELINE_FUSED
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void shore_step_main(uint3 id : SV_DispatchThreadID) {
+    int2 ip = int2(id.xy);
+    float4 st = stateRW[ip], bd = bedRW[ip];
+    float oldH = st.x, oldSed = bd.g;
+    advanceShore(ip, st, bd);
+    // Only catchment discharge and sediment exchange can modify these
+    // planes. Preserve signed zero when comparing the stored bits.
+    if (asuint(st.x) != asuint(oldH)) stateRW[ip] = st;
+    if (asuint(bd.g) != asuint(oldSed)) bedRW[ip] = bd;
+}
+#endif
