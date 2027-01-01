@@ -940,10 +940,11 @@ def test_conservation(preset_runs):
             SUITE.check(tid, "bed wetness higher with infiltration (added to substrate)", float(w_on.mean()) > float(w_off.mean()),
                         "wet_mean infil_on=%.4f infil_off=%.4f" % (float(w_on.mean()), float(w_off.mean())))
         SUITE.check(tid, "infiltration changes state hash", a["hash"] != b["hash"], "%s vs %s" % (a["hash"], b["hash"]))
-    # --- T3e dt convergence: channel, halve dt by doubling substeps (CFL nsub 9 -> 18)
+    # T3e holds both step counts above the adaptive CFL estimate so
+    # doubling the substeps actually halves dt throughout the channel run.
     n_c1, n_c2 = "channel_dt_w300", "channel_dt_half_w300"
     r_c1 = run_exe(n_c1, ["--shot", rel_out(n_c1 + ".png"), "--preset", "1", "--width", "640", "--height", "360",
-                          "--warmup", "300", "--sim-init", "channel", "--exec", CHANNEL_FLOW,
+                          "--warmup", "300", "--sim-init", "channel", "--exec", CHANNEL_FLOW + "; set swash.substeps 9",
                           "--dump-sim", rel_out(n_c1 + "_sim")])
     r_c2 = run_exe(n_c2, ["--shot", rel_out(n_c2 + ".png"), "--preset", "1", "--width", "640", "--height", "360",
                           "--warmup", "300", "--sim-init", "channel", "--exec", CHANNEL_FLOW + "; set swash.substeps 18",

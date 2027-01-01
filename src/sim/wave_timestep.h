@@ -24,6 +24,20 @@ struct WaveTimestep {
         }
     }
 
+    // The transport CFL does not resolve rapid deceleration at a rough
+    // wetting front. Estimate the Manning rate at critical flow in a 1 cm
+    // film (the solver's face velocity depth floor), or the dry cutoff if
+    // deeper. For q' = q/(1 + rate*dt), limiting the loss to one quarter
+    // gives rate*dt <= 1/3. Never demand more than the reference CFL.
+    static int dragSteps(float dt, float g, float manning, float minDepth, int reference) {
+        if (!(dt > 0 && g > 0 && manning > 0)) return 1;
+        const float h = std::max(0.01f, minDepth);
+        const float rate = g*manning*manning*std::sqrt(g*h) / (h*std::cbrt(h));
+        const float steps = 3*dt*rate;
+        if (!std::isfinite(steps) || steps >= reference) return reference;
+        return std::max(1, int(std::ceil(steps)));
+    }
+
     // A change in forcing or external impulses invalidates the forecast.
     // The safety allowance covers growth between successive observations.
     // The configured velocity cap remains the cold-start/reference bound.

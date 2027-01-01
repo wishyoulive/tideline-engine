@@ -79,6 +79,14 @@ int main(){
         }
         assert(c.pending==0);
     }
+    // Smooth sand remains transport-limited. Strong Manning friction needs
+    // the same physical step at either frame rate and stays within budget.
+    assert(WaveTimestep::dragSteps(1.f/30,9.81f,0.025f,1e-4f,9)==1);
+    assert(WaveTimestep::dragSteps(1.f/30,9.81f,0.2f,1e-4f,9)==6);
+    assert(WaveTimestep::dragSteps(1.f/60,9.81f,0.2f,1e-4f,5)==3);
+    assert(WaveTimestep::dragSteps(1.f/30,9.81f,0.2f,0.02f,9)<6);
+    assert(WaveTimestep::dragSteps(1.f/30,9.81f,2.f,1e-4f,9)==9);
+    assert(WaveTimestep::dragSteps(1.f/30,9.81f,0.f,1e-4f,9)==1);
     WaveTimestep waves;
     waves.gravity=9.81f;
     auto bound=[&](bool contact){return waves.advectiveBound(1.f/60,9.81f,8,20,0,0,0,contact);};

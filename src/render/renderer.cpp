@@ -3404,6 +3404,10 @@ int Renderer::swashSubstepsFor(float dt){
     if(forecast){
         vAdvect = waveStep.advectiveBound(dt,sp.gravity,hBound,sp.maxSpeed,sp.seaLevel+sp.inflowMean,
             sp.windSpeed,P.getf("ocean.swell",1),!reactions.empty() || playerFootImpulse>0 || playerSpeed>0.02f);
+        if(vAdvect < sp.maxSpeed){
+            int reference = swashSubstepCount(dt, requested, sp.gravity, sp.maxSpeed, hBound, SWASH_CELL);
+            requested = std::max(requested, WaveTimestep::dragSteps(dt, sp.gravity, sp.friction, sp.minDepth, reference));
+        }
     }
     int nsub = swashSubstepCount(dt, requested, sp.gravity, vAdvect, hBound, SWASH_CELL);
     waveStep.substeps = nsub;
