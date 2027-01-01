@@ -151,7 +151,24 @@ double Renderer::dropletRadiusM() const {
            air.now.optics.liquidRadiusM : 0.;
 }
 
-void Renderer::uploadAtmosphere(VkCommandBuffer cmd){
+void Renderer::advanceFrameCatchment(double dt){
+    // The 100 ms weather tick has already published its cloud volume and
+    // fallout. The soil budget feeds the next tick, so its integration
+    // and this frame's light transport can run independently.
+    if(!climateDirty || !simWorkers || simWorkers->size()<2 ||
+       int(Params::I().get("sim.workers",0))==1 || requestedLightSweeps()==0){
+        advanceCatchment(dt);
+        return;
+    }
+    // Run one lane per worker so lane zero stays on the render thread.
+    // The pool joins both tasks before runoff or staging data is used.
+    simWorkers->parallelFor(simWorkers->size(),[&](int lane,int){
+        if(lane==0) stageAtmosphere();
+        if(lane==1) advanceCatchment(dt);
+    });
+}
+
+void Renderer::stageAtmosphere(){
     const int sweeps=requestedLightSweeps();
     const double dropletG=sweeps ? phys::DropletPhase::asymmetry(dropletRadiusM()) : .85;
     const V3 delta=lightDir-lightGridSun;
@@ -174,6 +191,16 @@ void Renderer::uploadAtmosphere(VkCommandBuffer cmd){
     lightGridG=dropletG;
     lightGridSun=lightDir;
     g.writeBuffer(climateStaging,packed.data(),sizeof(packed));
+    climateDirty=false;
+    climateStaged=true;
+}
+
+void Renderer::uploadAtmosphere(VkCommandBuffer cmd){
+    // Initialization and frames without a concurrent soil update still
+    // refresh here. Record the transfer in the usual command order.
+    stageAtmosphere();
+    if(!climateStaged) return;
+    auto& g=*gpu;
     g.transition(cmd,climateTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -184,6 +211,6 @@ void Renderer::uploadAtmosphere(VkCommandBuffer cmd){
     g.transition(cmd,climateTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
-    climateDirty=false;
+    climateStaged=false;
 }
 } // namespace tl

@@ -240,7 +240,7 @@ static void defineParams(bool interactive){
     P.define("camera.lookSens", 0.10, "deg/count", "Mouse look sensitivity (degrees per raw mouse count)", 0.005, 2.0);
     P.define("camera.eyeHeight", 1.70, "m", "Eye height above ground in walk mode", 0.2, 10.0);
     P.define("sim.timeScale", 1.0, "1", "Simulation time scale (dt multiplier)", 0.0, 8.0);
-    P.define("sim.workers",0,"threads","Plant simulation CPU threads including the caller (0 auto, 1 serial)",0,8);
+    P.define("sim.workers",0,"threads","Simulation CPU threads including the caller (0 auto, 1 serial)",0,8);
     P.define("sim.maxDt", 0.0333333, "s", "Maximum simulation dt per frame (clamps hitches)", 0.001, 0.25);
     P.define("window.vsync", 1.0, "1", "1 = FIFO vsync, 0 = try mailbox/immediate", 0.0, 1.0);
 }

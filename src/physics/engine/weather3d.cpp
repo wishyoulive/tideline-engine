@@ -949,15 +949,13 @@ void WeatherModel3D::applyDiffusionTendencyMomentum(const std::vector<double>& u
                                                     std::vector<double>& du, std::vector<double>& dv,
                                                     std::vector<double>& dw) const {
     if (cfg_.turbulence == TurbulenceScheme::None) return;
-    auto Kc = [&](int i, int j, int k) -> double {
-        if (k < 0 || k >= nz_) return 0.0;
-        if (!inDomainX(i) || !inDomainY(j)) return 0.0;
-        int ii = cfg_.periodicX ? wrapI(i) : i;
-        int jj = cfg_.periodicY ? wrapJ(j) : j;
-        return isFluid(ii, jj, k) ? kma[cidx(ii, jj, k)] : 0.0;
-    };
-    auto UC = [&](int i,int j,int k){ return sampleU(uu,i,j,k); };
-    auto VC = [&](int i,int j,int k){ return sampleV(vv,i,j,k); };
+    // Each stencil below wraps its neighbours or skips the boundary.
+    // Eddy diffusivity is zero in solid cells, including under terrain.
+    auto Kc = [&](int i,int j,int k){ return kma[cidx(i,j,k)]; };
+    // Only the normal offsets can cross the periodic seam. Non-periodic
+    // u and v have a stored endpoint at nx and ny respectively.
+    auto UC = [&](int i,int j,int k){ return uu[uidx(wrapI(i),j,k)]; };
+    auto VC = [&](int i,int j,int k){ return vv[vidx(i,wrapJ(j),k)]; };
     const double invdx2 = 1.0 / (dx_ * dx_), invdy2 = 1.0 / (dy_ * dy_), invdz2 = 1.0 / (dz_ * dz_);
 
     // ---- u faces ----
@@ -1076,12 +1074,8 @@ void WeatherModel3D::applyDiffusionTendencyMomentum(const std::vector<double>& u
                     d -= Kdn * (wc - wDn) * invdz2;
                 }
                 // horizontal K at the w point = average of the two cells straddling the face
-                auto Kwp = [&](int a, int b) -> double {
-                    if (k - 1 < 0 || k >= nz_) return 0.0;
-                    if (!inDomainX(a) || !inDomainY(b)) return 0.0;
-                    int aa = cfg_.periodicX ? wrapI(a) : a;
-                    int bb = cfg_.periodicY ? wrapJ(b) : b;
-                    return 0.5 * (Kc(aa, bb, k - 1) + Kc(aa, bb, k));
+                auto Kwp = [&](int a, int b) {
+                    return 0.5 * (Kc(a, b, k - 1) + Kc(a, b, k));
                 };
                 // x direction
                 if (nx_ > 1) {

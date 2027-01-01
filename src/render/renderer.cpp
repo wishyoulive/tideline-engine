@@ -3097,7 +3097,7 @@ bool Renderer::renderFrame(const CameraState& cam, double time, float dt, bool a
     if(!advanceParticles) uploadCatchment(cmd);
     else {
         int nsub = swashSubstepsFor(dt);
-        if(nsub<=0){ advanceCatchment(dt); uploadCatchment(cmd); }
+        if(nsub<=0){ advanceFrameCatchment(dt); uploadCatchment(cmd); }
         if(nsub > 0){
             recordSwashCompute(cmd, time, dt, nsub);
             writeSceneSwashDescriptors();
@@ -3675,7 +3675,6 @@ void Renderer::uploadCatchment(VkCommandBuffer cmd) {
 
 void Renderer::recordGpuCoastCompute(VkCommandBuffer cmd, double time, float dt, int nsub){
     if(!gpu || !world || nsub <= 0) return;
-    advanceCatchment(dt);
     uploadCatchment(cmd);
     // The swash and shore kernels both read this frame's deformation.
     cmdUploadFootprints(cmd);
@@ -3802,6 +3801,7 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
     auto& P = Params::I();
     if(P.get("swash.enabled", 1.0) < 0.5) return;
     if(coastBackend == 1){
+        advanceFrameCatchment(dt);
         recordGpuCoastCompute(cmd, time, dt, nsub);
         recordProbes(cmd);
         return;
@@ -3809,7 +3809,7 @@ void Renderer::recordSwashCompute(VkCommandBuffer cmd, double time, float dt, in
     if(!coast) return;
     const bool wading = (playerSpeed > 0.02f || playerFootImpulse > 0.0f) && std::isfinite(playerFeet.x) && std::isfinite(playerFeet.z);
     const double rainFlux = precipitationNow().liquid() * Precipitation::maxFlux;
-    advanceCatchment(dt);
+    advanceFrameCatchment(dt);
     coast->sim.params.reactions.swap(reactions);
     coast->step(time, dt, waveData.f, wading, playerFeet.x, playerFeet.z, playerVel.x, playerVel.z, playerFootImpulse, rainFlux);
     coast->receiveRunoff(catchment);
@@ -3850,6 +3850,7 @@ void Renderer::stepSwash(double time, float dt){
     if(coastBackend == 1){
         auto& g = *gpu;
         VkCommandBuffer cmd = g.beginCmd();
+        advanceCatchment(dt);
         recordGpuCoastCompute(cmd, time, dt, nsub);
         writeSceneSwashDescriptors();
         g.submitCmd(cmd, true);
@@ -4376,7 +4377,7 @@ bool Renderer::presentFrame(const CameraState& cam, double time, float dt, bool 
     }
     if(advanceParticles){
         int nsub = swashSubstepsFor(dt);
-        if(nsub<=0){ advanceCatchment(dt); uploadCatchment(frameCmd); }
+        if(nsub<=0){ advanceFrameCatchment(dt); uploadCatchment(frameCmd); }
         if(nsub > 0){
             recordSwashCompute(frameCmd, time, dt, nsub);
             writeSceneSwashDescriptors();

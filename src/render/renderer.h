@@ -206,13 +206,14 @@ private:
     bool catchmentDirty = false;
     bool initCarbonate();
     void advanceCatchment(double dt);
+    void advanceFrameCatchment(double dt);
     void classifyGround(int i, float x, float z);
     void uploadCatchment(VkCommandBuffer cmd);
     Img shoreTex[2];             // ping-pong canonical shore state RGBA32F: wetness, dz, compaction, armouring
     Img cloudNoiseTex;           // 512^2 RGBA8 tileable 2D cloud weather/cirrus noise
     Img dropletPhaseTex;         // Angular response of gamma-distributed liquid droplets
     Atmosphere air;
-    bool climateDirty=true;
+    bool climateDirty=true, climateStaged=false;
     double airClock=0,airWater=0,airHeat=0;
     // The local weather and catchment share a 100 ms tick. Keep all
     // discharges when a single long frame advances more than one tick.
@@ -230,6 +231,7 @@ private:
     Atmosphere::Forcing airForcing() const;
     void resetAtmosphere();
     void advanceAtmosphere(double dt);
+    void stageAtmosphere();
     void uploadAtmosphere(VkCommandBuffer cmd);
     Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;

@@ -13,7 +13,7 @@ texture estimate, memory budget and chosen dimensions at startup and on changes.
 | `render.rayTracing` | 0 | [Local ray-query contact shadows and sky visibility](RAY_LIGHTING.md). |
 | `render.indirect` | 3 | [Diffuse colour and contact shading](LOCAL_LIGHT.md). Choose 0 off, 1 short, 2 detailed or 3 by quality. |
 | `render.rayMiB` | 64 | Working budget for local ray geometry, acceleration data and build buffers. |
-| `sim.workers` | 0 | Automatic plant worker count, 1 for serial updates or 2–8 for an explicit pool. |
+| `sim.workers` | 0 | Automatic worker count for plants, soil and cloud lighting, 1 for serial updates or 2–8 for an explicit pool. |
 | `refl.scale` | 0.5 | Fraction of scene width and height for planar reflections, down to 0.25. |
 | `post.bloomScale` | 0.5 | Same range for both bloom buffers. |
 | `shadow.size` | 2048 | Requested inner shadow density over 56 m, from 512 to 32768 texels. |
@@ -33,6 +33,24 @@ At a 3840 × 2160 scene, the second configuration saves 43,545,600 bytes of
 uncompressed render targets. Each secondary pass covers a quarter as many pixels.
 Check the logged scene dimensions before comparing results. Timing depends on
 hardware and content.
+
+## Weather and soil scheduling
+
+Every 100 ms the atmosphere publishes the cloud volume and precipitation.
+The renderer can integrate light through the new volume while a worker advances
+the catchment using that precipitation. Both tasks finish before the coast
+receives runoff. Soil fluxes drive the next atmospheric step. Vulkan work stays
+on the render thread. `python3 tests/restart.py --live` checks the full images
+and serialized state for one and two workers on each coast backend.
+
+In a 720p live viewer simulation on an i7-7700 and RX 640, the 95th percentile
+CPU time fell from 6.52 to 5.83 ms. CPU time including the GPU wait went from
+22.24 to 21.47 ms at the 95th percentile and from 17.54 to 17.72 ms at the
+median. The instrumented test interleaved both schedules across 480 frames at
+a 60 Hz simulation rate after 72 warmup frames. It included contact, plant and
+sound geometry updates and excluded window presentation, UI and audio mixing.
+Separate 240-step tests of the momentum diffusion changes saved 0.28–0.31 ms
+per atmospheric tick across five wind, moisture and temperature settings.
 
 ## Policy
 

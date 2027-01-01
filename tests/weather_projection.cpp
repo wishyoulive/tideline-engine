@@ -49,11 +49,10 @@ static void manufactured(bool stratified){
     for(double x:result) assert(x==0);
 }
 
-static void trajectory(int width,bool periodic,bool hill){
+static void trajectory(int nx,int ny,bool periodicX,bool periodicY,bool hill){
     WeatherConfig cfg;
-    cfg.nx=width;
-    cfg.ny=cfg.nz=Projection::side;
-    cfg.periodicX=periodic;
+    cfg.nx=nx; cfg.ny=ny; cfg.nz=Projection::side;
+    cfg.periodicX=periodicX; cfg.periodicY=periodicY;
     cfg.dx=1000;
     cfg.dy=650;
     cfg.dz=375;
@@ -73,7 +72,7 @@ static void trajectory(int width,bool periodic,bool hill){
         model.qs[c]=0.0001*(1.2+std::cos(c*0.11));
     }
     const double water=model.totalWaterKg();
-    const bool direct=width==Projection::side && periodic && !hill;
+    const bool direct=nx==Projection::side && ny==Projection::side && periodicX && periodicY && !hill;
     WeatherModel3D replay(cfg);
     for(int step=0;step<12;++step){
         model.step(0.1);
@@ -92,9 +91,14 @@ static void trajectory(int width,bool periodic,bool hill){
 int main(){
     manufactured(false);
     manufactured(true);
-    trajectory(8,true,false);
-    trajectory(8,true,true);
-    trajectory(8,false,false);
-    trajectory(6,true,false);
+    trajectory(8,8,true,true,false);
+    trajectory(8,8,true,true,true);
+    trajectory(8,8,false,true,false);
+    trajectory(6,8,true,true,false);
+    // Momentum diffusion uses wrapped neighbours and stored wall faces.
+    // Include single-cell axes and a stepped boundary in each orientation.
+    trajectory(1,8,true,false,true);
+    trajectory(6,1,false,true,true);
+    trajectory(7,6,false,false,true);
     std::puts("PASS pressure reconstruction, fallback, water conservation and exact weather restart");
 }

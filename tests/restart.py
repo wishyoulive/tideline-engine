@@ -30,11 +30,14 @@ def check(folder, gpu, live):
         name += "-live"
     common = ["--width", "320", "--height", "180", "--validate"]
     weather = "set weather.timeScale 6; set sky.clouds 0.55" if live else "set weather.precipitation 0.3"
-    initial = ["--seed", "1337", "--warmup", "2", "--preset", "3", "--exec",
-               f"set physics.gpu {gpu}; set ocean.swell 1.21; set wind.speed 6.7; "
-               f"set swash.foam.initGb 0.00003; {weather}"]
+    forcing = (f"set physics.gpu {gpu}; set ocean.swell 1.21; set wind.speed 6.7; "
+               f"set swash.foam.initGb 0.00003; {weather}")
+    initial = ["--seed", "1337", "--warmup", "2", "--preset", "3", "--exec"]
     if live:
-        initial.append("--live")
+        serial = [*initial, forcing + "; set sim.workers 1", "--live"]
+        initial.extend([forcing + "; set sim.workers 2", "--live"])
+    else:
+        initial.append(forcing)
     hashes = {}
 
     def simulate(tag, frames, *extra):
@@ -57,6 +60,15 @@ def check(folder, gpu, live):
     assert hashes["direct"] == hashes["resumed"]
     size = compare(direct, resumed)
     print(f"PASS {name} exact {size}-byte continuation through frame 30")
+    if live:
+        # Cloud transport and soil integration share a weather tick. Check
+        # full state and rendered light against the serial path. Restore
+        # only the saved thread preference, without advancing a frame.
+        reference = simulate("serial", 30, *serial)
+        compare(direct.with_suffix(".png"), reference.with_suffix(".png"))
+        normalized = simulate("normalized", 0, "--load", reference, "--exec", "set sim.workers 2")
+        compare(direct, normalized)
+        print(f"PASS {name} exact serial and two-worker state and image")
     # The resampled state has a different discretization and must be able
     # to proceed in both directions without clearing the original scene.
     migrated = simulate("migrated", 2, "--load", first, "--exec", f"set physics.gpu {1-gpu}")
