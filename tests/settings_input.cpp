@@ -21,6 +21,7 @@ int main(){
     params.define("render.rayTracing", 0, "1", "", 0, 1);
     params.define("render.rayMiB", 64, "MiB", "", 0, 256);
     params.define("shadow.size", 2048, "px", "", 512, 32768);
+    params.define("render.indirect", 3, "1", "", 0, 3);
     params.define("swash.initialWaves", 1, "1", "", 0, 1);
     params.define("weather.lightSweeps", 16, "1", "", 0, 64);
     params.define("weather.dropletPhase", 1, "1", "", 0, 1);
@@ -53,6 +54,10 @@ int main(){
     assert(std::abs(params.get("render.rayMiB")-128)<2);
     click(530, 283);
     assert(params.get("shadow.size") == 4096);
+    click(497,311);
+    assert(params.get("render.indirect")==1);
+    click(580,311);
+    assert(params.get("render.indirect")==2);
     gui.tab=1;
     gui.scroll=12*28;
     // The first fully visible row is 12 with its centre at y=107.

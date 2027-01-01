@@ -11,6 +11,7 @@ texture estimate, memory budget and chosen dimensions at startup and on changes.
 | `render.targetFps` | 60 viewer, 0 headless | GPU time target. Set 0 for fixed resolution. |
 | `render.cloudScale` | 0 | Auto selects 0.5 with adaptive scaling or 1 otherwise. A fixed value of 0.25–1 scales only cloud radiance and transmission. |
 | `render.rayTracing` | 0 | [Local ray-query contact shadows and sky visibility](RAY_LIGHTING.md). |
+| `render.indirect` | 3 | [Diffuse colour and contact shading](LOCAL_LIGHT.md). Choose 0 off, 1 short, 2 detailed or 3 by quality. |
 | `render.rayMiB` | 64 | Working budget for local ray geometry, acceleration data and build buffers. |
 | `sim.workers` | 0 | Automatic plant worker count, 1 for serial updates or 2–8 for an explicit pool. |
 | `refl.scale` | 0.5 | Fraction of scene width and height for planar reflections, down to 0.25. |

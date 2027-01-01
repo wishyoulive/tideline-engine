@@ -154,5 +154,5 @@ float4 ground_fs_main(Leaf i) : SV_Target {
     col+=sun*(visibility*saturate(cosine)*ggxSpec(N,L,V,lerp(.60,.31,wet))*.024);
     if(u.camFwd.w<.5 && u.p6.w>.5) col=applyUnderwaterFog(col,u.camPosTime.xyz,i.wp,sun,sky);
     else col=lerp(col,hazeColor(skyTex,sampSky,-V)*.98,hazeFadeFactor(dist));
-    return float4(max(col,0),1);
+    return float4(max(col,0),protectedLight(albedo*light,col));
 }

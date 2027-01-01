@@ -62,6 +62,7 @@ struct FrameUB {
     float4 weather;       // grid blend, model time, mean extinction, fractional model time
     // xyz Planck bands. Spare w channels store [0] salt extinction in 1/m,
     // [1] litter density, [2] diffuse light sweeps, [3] droplet radius in µm.
+    // [6] diffuse quality and [7:8] size of the reduced lighting buffer.
     float4 skyWeight[10];
     float4 waterBeam;     // beam loss per metre, red index
     float4 waterDiffuse;  // diffuse loss per metre, green index
@@ -235,6 +236,15 @@ float3 clearSkyIrradiance(Texture2D<float4> skyTex, SamplerState smp, float3 sun
                 + sampleSky(skyTex, smp, d2) + sampleSky(skyTex, smp, d3);
     return max(1.1715 * up + 0.4900 * sum4, float3(0.0, 0.0, 0.0));
 }
+// Alpha in the opaque HDR target carries the part of radiance to leave
+// alone during local diffuse exchange. With source-over blending, adding
+// a water layer or spray of opacity A reduces the receiver by (1-A).
+float protectedLight(float3 indirect, float3 total) {
+    if (u.skyWeight[6].w <= 0.0) return 1.0;
+    const float3 y = float3(0.2126,0.7152,0.0722);
+    return 1.0 - saturate(dot(indirect,y)/max(dot(total,y),1e-4));
+}
+
 // Downward diffuse flux through an unresolved cloud deck. Treat the
 // projected cover as a mixture of clear and cloudy columns. A triangular
 // condensate profile occupies a larger fraction of the slab as gaps close.
@@ -638,7 +648,7 @@ float sampleSunPage(float3 ndc, float2 slope, out float weight) {
     if (any(coord<0) || any(coord>=136)) return 0;
     uint id = uint(coord.y)*136u + uint(coord.x);
     uint entry = (sunPageTable.Load(16u+4u*(id>>2))>>((id&3u)*8u))&255u;
-    if (!entry) return 0;
+    if (entry==0u) return 0;
     uint slot = entry-1u;
     float2 p = frac(coord)*248.0;
     float2 border = min(p,248.0-p);

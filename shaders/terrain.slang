@@ -675,5 +675,11 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
             return float4(saturate(depthT * caustic), 1.0);
         }
     }
-    return float4(col, 1.0);
+    float uncovered = (1.0-sheetCover)*(1.0-saturate(reflWeight));
+#ifdef TL_TERRAIN_RAYS
+    // The ray pipeline already integrates blocked sky over the same area.
+    uncovered *= 1.0 - saturate(u.p5.w)*(1.0-smoothstep(10.0,14.0,dist));
+#endif
+    float3 incoming = sunRad*(sh*ndl/PI) + amb;
+    return float4(col,protectedLight(amb*uncovered,incoming));
 }

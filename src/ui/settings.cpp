@@ -41,6 +41,7 @@ const Item kGraphics[] = {
     {"render.rayMiB", "Ray tracing budget (MiB)"},
     {"shadow.strength", "Shadow strength"},
     {"shadow.size", "Near shadow density (px)"},
+    {"render.indirect", "Bounce (off / short / fine / auto)"},
     {"shadow.atlasMax", "Shadow atlas limit (px)"},
     {"shadow.rate", "Moving shadows (Hz)"},
     {"shadow.sunRadius", "Solar radius (degrees)"},
@@ -326,7 +327,8 @@ bool settingsUpdate(SettingsGui& g, InputState& in, const UiImage& ui, double dt
                 float frac = clampf((float)(mx - L.trackX) / (float)std::max(1, L.trackW), 0.0f, 1.0f);
                 double nv = p->softMin + (double)frac * (p->softMax - p->softMin);
                 if(p->path == "fabric.substeps" || p->path == "render.quality" || p->path == "swash.substeps" ||
-                   p->path == "render.upscale" || p->path == "ecology.plantLimit" || p->path == "ecology.youngLimit" ||
+                   p->path == "render.upscale" || p->path == "render.indirect" ||
+                   p->path == "ecology.plantLimit" || p->path == "ecology.youngLimit" ||
                    p->path == "lod.maxLevel" || p->path == "weather.lightSweeps" || p->path == "debug.surface") nv = std::round(nv);
                 if(p->path == "render.textureMiB"){
                     int index = (int)std::round(frac * 6.0f);

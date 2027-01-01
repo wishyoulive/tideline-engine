@@ -145,6 +145,9 @@ VkRenderPass makeLdrRP(Gpu& g, VkFormat colorFmt, VkImageLayout finalLayout){
     deps[1].srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; deps[1].dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
     if(finalLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL){
         deps[0].srcStageMask=deps[1].dstStageMask=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        // The short diffuse pass reuses the horizontal blur image once
+        // the vertical compute dispatch has finished reading it.
+        deps[0].srcStageMask|=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         deps[0].srcAccessMask=deps[1].dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     }
     VkRenderPassCreateInfo ci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
@@ -304,16 +307,17 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT)
         .add(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT).b);
     postLayout = g.createSetLayout(DescLayoutBuilder()
-        .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(1, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(1, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(7, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(10, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(36, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
@@ -443,7 +447,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
     fprintf(stderr,"[dbg] createPipelines...\n"); fflush(stderr);
     createPipelines();
     if(!rebuildRiver()) return false;
-    if(!pipePost || !pipePostScene || !pipeResolve || !pipeGrip){
+    if(!pipePost || !pipePostScene || !pipeBounce || !pipeResolve || !pipeGrip){
         fprintf(stderr,"[vk] Failed to create display pipelines\n");
         return false;
     }
@@ -511,10 +515,10 @@ void Renderer::shutdown(){
     pipeRiver=VK_NULL_HANDLE;
     gpu->destroyBuffer(riverVB);
     gpu->destroyBuffer(riverIB);
-    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeFusedCoast,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeBounce,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeFusedCoast,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
-    for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene,fbSkyMain,fbSkyMirror}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
+    for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene,fbBounce,fbSkyMain,fbSkyMirror}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
     for(auto l:{scenePipeLayout,simPipeLayout,skyGenPipeLayout,bloomPipeLayout,postPipeLayout,swashPipeLayout,shorePipeLayout,fusedCoastLayout,tilePipeLayout,displayPipeLayout}) if(l) vkDestroyPipelineLayout(gpu->device,l,nullptr);
     for(auto l:{sceneLayout,simLayout,skyGenLayout,bloomLayout,postLayout,swashLayout,shoreLayout,tileLayout,displayLayout}) if(l) vkDestroyDescriptorSetLayout(gpu->device,l,nullptr);
     if(descPool) vkDestroyDescriptorPool(gpu->device,descPool,nullptr);
@@ -555,7 +559,7 @@ void Renderer::createSizeDependentImages(){
     reflImg = g.createImage(RW, RH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     reflDepth = g.createImage(RW, RH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     bloomA = g.createImage(BW, BH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-    bloomB = g.createImage(BW, BH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+    bloomB = g.createImage(BW, BH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT|usage);
     if(ldrImg.view) return; // only scene resolution changed
     ldrImg = g.createImage(W, H, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     createWindowImages();
@@ -566,6 +570,7 @@ void Renderer::createSizeFramebuffers(){
     fbRefl = makeFB(g, reflRP, {reflImg.view, reflDepth.view}, RW, RH);
     fbMain = makeFB(g, mainRP, {hdr.view, depthImg.view}, VW, VH);
     if(stagedPost) fbPostScene = makeFB(g, postSceneRP, {postScene.view}, VW, VH);
+    fbBounce = makeFB(g, postSceneRP, {bloomB.view}, BW, BH);
     if(layers.w) fbSkyMain=makeFB(g,postSceneRP,{skyMain.view},layers.w,layers.h);
     if(layers.rw) fbSkyMirror=makeFB(g,postSceneRP,{skyMirror.view},layers.rw,layers.rh);
     if(!fbLdr) fbLdr = makeFB(g, ldrRP, {ldrImg.view}, W, H);
@@ -1529,6 +1534,7 @@ void Renderer::writeDescriptors(){
         writeSampler(g, set, 7, sampNoise);
         writeImg(g, set, 8, skyLut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, set, 9, depthImg.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+        writeImg(g, set, 10, bloomB.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
     writePost(dsetPost, hdr.view);
     writePost(dsetResolve, stagedPost ? postScene.view : hdr.view);
@@ -1627,6 +1633,7 @@ void Renderer::createPipelines(){
     VkShaderModule sPartVS = mod(SPV_particles_vs, SPV_particles_vs_size), sPartFS = mod(SPV_particles_fs, SPV_particles_fs_size);
     VkShaderModule sBloomPre = mod(SPV_bloom_pre, SPV_bloom_pre_size), sBloomH = mod(SPV_bloom_h, SPV_bloom_h_size), sBloomV = mod(SPV_bloom_v, SPV_bloom_v_size);
     VkShaderModule sPostScene = mod(SPV_post_scene, SPV_post_scene_size);
+    VkShaderModule sBounce = mod(SPV_post_bounce, SPV_post_bounce_size);
     VkShaderModule sResolve = mod(SPV_post_resolve, SPV_post_resolve_size);
     VkShaderModule sPostVS = mod(SPV_post_vs, SPV_post_vs_size), sPostFS = mod(SPV_post_fs, SPV_post_fs_size);
     VkShaderModule sSwash = mod(SPV_coast_gpu_sim, SPV_coast_gpu_sim_size);
@@ -1702,6 +1709,7 @@ void Renderer::createPipelines(){
     };
     pipePost = fullScreen(ldrRP, sPostFS, "post_fs_main");
     pipePostScene = fullScreen(postSceneRP, sPostScene, "post_scene_main");
+    pipeBounce = fullScreen(postSceneRP, sBounce, "post_bounce_main");
     pipeResolve = fullScreen(ldrRP, sResolve, "post_resolve_main");
     {
         std::vector<VkVertexInputBindingDescription> bFol = {
@@ -1719,7 +1727,7 @@ void Renderer::createPipelines(){
                                           VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 0, true);
     }
 
-    for(auto m:{sGripFS,sWeaveFS,sSkyGen,sSkyVS,sSkyFS,sLayer,sSkyResolve,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sPostScene,sResolve,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
+    for(auto m:{sGripFS,sWeaveFS,sSkyGen,sSkyVS,sSkyFS,sLayer,sSkyResolve,sTerrVS,sTerrFS,sOceanVS,sOceanFS,sCoverFS,sRockVS,sRockFS,sDepthVS,sDepthFS,sPartSim,sPartVS,sPartFS,sBloomPre,sBloomH,sBloomV,sPostVS,sPostFS,sPostScene,sBounce,sResolve,sSwash,sShore,sTiles,sFolVS,sFolFS,sFolDepthFS})
         if(m) vkDestroyShaderModule(g.device, m, nullptr);
 }
 
@@ -2267,6 +2275,11 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     // Reuse the ten-band solar integration and live wave parameters across passes.
     UboData frame;
     setCommon(frame, cam, time, dt, 0, VW, VH, V3{});
+    const auto& p=Params::I();
+    int bounce=int(std::lround(p.get("render.indirect",3)));
+    if (bounce==3) bounce=int(frame.f[U_P13][0]);
+    if (frame.f[U_P6][2]>.5f || frame.f[U_P6][3]>.5f || frame.f[U_P17][2]>.5f) bounce=0;
+    frame.f[U_SPECTRUM+6][3]=float(bounce);
     hasClouds=frame.f[U_P3][3]>=0.002f;
     setRows(frame, U_CLIP0, clipMain);
     g.writeBuffer(uboMain, &frame, sizeof(frame));
@@ -2277,9 +2290,9 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     d.f[U_P1][2] = mirrorHeight;
     d.f[U_CAMFWD][3] = d.f[U_P5][0] = 1.0f;
     d.f[U_P6][3] = 0;
+    d.f[U_SPECTRUM+6][3] = 0;
     setRows(d, U_CLIP0, clipRefl);
     g.writeBuffer(uboReflect, &d, sizeof(d));
-    const auto& p=Params::I();
     int casters=(p.get("foliage.enabled",1)>0.5 ? 1:0) | (p.get("shadow.terrain",1)>0.5 ? 2:0)
                 | (p.get("shadow.strength",1)>0 && lightDir.y>0 ? 4:0);
     bool refresh=shadowDirty || casters!=shadowCasters;
@@ -2323,6 +2336,9 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     int filter = int(std::lround(Params::I().get("render.upscale",3)));
     if(filter==3) filter = d.f[U_P13][0] < 0.5f ? 1 : 2;
     set4(d, U_P9, float(VW), float(VH), float(filter), cameraFar);
+    stagedBounce=bounce==1 && BW>=8 && BH>=8;
+    d.f[U_SPECTRUM+7][3]=stagedBounce ? float(BW) : 0.0f;
+    d.f[U_SPECTRUM+8][3]=stagedBounce ? float(BH) : 0.0f;
     g.writeBuffer(uboPost, &d, sizeof(d));
     set4(d, U_P9, (float)BW, (float)BH, 0, 0);
     g.writeBuffer(uboBloomPre, &d, sizeof(d));
@@ -2481,7 +2497,10 @@ void Renderer::cmdBloom(VkCommandBuffer cmd){
     memBar(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
     // H blur: bloomA -> bloomB
     g.transition(cmd, bloomA, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-    g.transition(cmd, bloomB, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    g.transition(cmd, bloomB, VK_IMAGE_LAYOUT_GENERAL,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeBloomH);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bloomPipeLayout, 0, 1, &dsetBloomH, 0, nullptr);
     vkCmdDispatch(cmd, (BW+7)/8, (BH+7)/8, 1);
@@ -2690,6 +2709,10 @@ void Renderer::cmdUploadUi(VkCommandBuffer cmd, int rows){
 void Renderer::computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget){
     cmdBloom(cmd);
     tsWrite(cmd, 5);
+    if(stagedBounce){
+        drawPost(cmd,postSceneRP,fbBounce,{uint32_t(BW),uint32_t(BH)},pipeBounce,dsetPost);
+        bloomB.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
     cmdPostScene(cmd);
     mark(cmd,ScenePost);
     if(!swapchainTarget) cmdPostLdr(cmd);
@@ -3971,9 +3994,9 @@ bool Renderer::resizeTargets(int width, int height){
 
     auto& g = *gpu;
     g.waitIdle();
-    for(auto fb : {fbRefl, fbMain, fbPostScene,fbSkyMain,fbSkyMirror}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
+    for(auto fb : {fbRefl, fbMain, fbPostScene,fbBounce,fbSkyMain,fbSkyMirror}) if(fb) vkDestroyFramebuffer(g.device, fb, nullptr);
     fbSkyMain=fbSkyMirror=VK_NULL_HANDLE;
-    fbRefl = fbMain = fbPostScene = VK_NULL_HANDLE;
+    fbRefl = fbMain = fbPostScene = fbBounce = VK_NULL_HANDLE;
     if(!keepWindow && fbLdr){
         vkDestroyFramebuffer(g.device, fbLdr, nullptr);
         fbLdr = VK_NULL_HANDLE;

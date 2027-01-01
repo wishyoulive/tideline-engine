@@ -123,5 +123,5 @@ float4 grip_fs_main(GripIn i) : SV_Target {
     if(u.camFwd.w<0.5 && u.p6.w>0.5)
         col=applyUnderwaterFog(col,u.camPosTime.xyz,P,sunLightRadiance(),sky/PI);
     else col=lerp(col,hazeColor(skyTex,sampSky,-V),hazeFadeFactor(distanceM));
-    return float4(col,1);
+    return float4(col,protectedLight(albedo*sky*bounce*occlusion/(PI*(1+wrap)),col));
 }

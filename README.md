@@ -191,6 +191,8 @@ version.
 - [Ray-traced terrain lighting](docs/RAY_LIGHTING.md) adds short sun and sky visibility
   rays over terrain and rocks. Switch it on in F1 Graphics or use `set render.rayTracing 1`.
   Unsupported devices keep the raster path.
+- [Local diffuse lighting](docs/LOCAL_LIGHT.md) accounts for blocked sky and the
+  colour of nearby rocks, plants and ground. F1 Graphics controls its quality.
 - [Rivers](docs/SURFACE_RIVERS.md) share stage, current, immersion and shorelines with
   the player. [Regional saves](docs/REGION_CACHE.md) page inactive areas to disk.
   [Wet sediment](docs/OXYGEN.md) exchanges oxygen with air and couples respiration

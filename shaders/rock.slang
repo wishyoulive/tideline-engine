@@ -341,6 +341,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
     alb = lerp(alb, float3(0.83, 0.82, 0.78), crust);
     float bounce = saturate(1.0 - wp.y * 0.35 + 0.2) * 0.30 * (1.0 - smoothstep(-0.2, 1.0, N.y));
     float3 col = alb * (sunRad * (ndl * sh + bounce * ao * saturate(L.y) * float3(1.05, 0.86, 0.62)) / PI + amb * ao);
+    float3 diffuseSky = alb*amb*ao;
 
     // ---------------- specular / wet sheen ----------------
     float roughBase = M.p[5].z + grainRoughness + 0.14*(macro-0.5) - 0.1*cement;
@@ -361,6 +362,7 @@ float4 rock_fs_main(VSOut i) : SV_Target {
         float3 skyRefl = sampleSky(skyTex,sampSky,reflected);
         float3 refl = lerp(amb,skyRefl,(1.0-rough*rough)*smoothstep(0.0,0.45,reflected.y));
         col = lerp(col, refl*ao, F);
+        diffuseSky *= 1.0-F;
     }
 
     // ---------------- haze / underwater fog ----------------
@@ -373,5 +375,5 @@ float4 rock_fs_main(VSOut i) : SV_Target {
         float fog = 1.0 - exp(-dist * 0.0022);
         col = lerp(col, hazeCol * 0.95, fog * 0.85);
     }
-    return float4(col, 1.0);
+    return float4(col, protectedLight(diffuseSky,col));
 }

@@ -11,10 +11,12 @@
 [[vk::binding(7, 0)]] SamplerState sampNoise;
 [[vk::binding(8, 0)]] Texture2D<float4> skyTex;
 [[vk::binding(9, 0)]] Texture2D<float> sceneDepth;
+[[vk::binding(10, 0)]] Texture2D<float4> indirectTex;
 
 struct PostVSOut {
     float4 pos : SV_Position;
     [[vk::location(0)]] float2 uv : TEXCOORD0;
+    [[vk::location(1)]] nointerpolation float3 invSky : TEXCOORD1;
 };
 
 [shader("vertex")]
@@ -23,6 +25,11 @@ PostVSOut post_vs_main(uint vid : SV_VertexID) {
     float2 p = float2((vid == 1u) ? 3.0 : -1.0, (vid == 2u) ? 3.0 : -1.0);
     o.pos = float4(p, 1.0, 1.0);
     o.uv = float2(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5);
+    // The whole scene uses the same diffuse sky irradiance. Do this once
+    // per full-screen triangle vertex rather than in every receiver.
+    o.invSky = 0.0;
+    if (u.skyWeight[6].w > 0.0)
+        o.invSky = PI / max(0.003,skyIrradiance(skyTex,sampClamp,u.sunDir.xyz));
     return o;
 }
 
@@ -124,8 +131,20 @@ struct Presentation {
 };
 [[vk::push_constant]] ConstantBuffer<Presentation> presentation;
 
-float4 develop(float2 uv) {
-    float3 hdr = hdrTex.SampleLevel(sampClamp, uv, 0.0).rgb;
+#include "local_light.slang"
+
+[shader("fragment")]
+float4 post_bounce_main(PostVSOut i) : SV_Target {
+    int2 p=int2(i.uv*u.p9.xy);
+    if (hdrTex.Load(int3(p,0)).a>=0.995) return 0.0;
+    float z=viewDistance(p);
+    return float4(localDiffuse(p,z,i.invSky),min(z,27.0));
+}
+
+float4 develop(PostVSOut i) {
+    float2 uv=i.uv;
+    float4 surface=hdrTex.SampleLevel(sampClamp,uv,0.0);
+    float3 hdr = surface.rgb;
     // Recover local contrast lost to bilinear upscaling. Limit the high pass
     // by local range and radiance so HDR sun glints cannot create dark rings.
     if (u.p6.z < 0.5 && (u.p17.x >= 0.999 || u.p17.w > 0.0)) {
@@ -147,6 +166,13 @@ float4 develop(float2 uv) {
             float contrast = abs(dot(mean - bounded, float3(0.213,0.715,0.072)));
             hdr = lerp(bounded, filtered, smoothstep(0.01, 0.15, contrast));
         }
+    }
+    if (u.skyWeight[6].w>0.0 && surface.a<0.995) {
+        int2 p=min(int2(uv*u.p9.xy),int2(u.p9.xy)-1);
+        float z=viewDistance(p);
+        float3 response=u.skyWeight[7].w>0.0 ?
+            filterDiffuse(uv,z) : localDiffuse(p,z,i.invSky);
+        hdr *= 1.0+saturate(1.0-surface.a)*response;
     }
     float3 bloom = bloomTex.SampleLevel(sampClamp, uv, 0.0).rgb;
     float3 col = hdr + bloom * u.p4.y * 0.46;
@@ -263,12 +289,12 @@ float4 present(float4 developed, PostVSOut i) {
 
 [shader("fragment")]
 float4 post_fs_main(PostVSOut i) : SV_Target {
-    return present(develop(i.uv), i);
+    return present(develop(i), i);
 }
 
 [shader("fragment")]
 float4 post_scene_main(PostVSOut i) : SV_Target {
-    return develop(i.uv);
+    return develop(i);
 }
 
 // Five bilinear reads approximate separable Catmull-Rom. Fold the two

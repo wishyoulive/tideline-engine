@@ -75,5 +75,5 @@ float4 weave_fs_main(WeaveIn i) : SV_Target {
     if (u.camFwd.w<0.5 && u.p6.w>0.5)
         col=applyUnderwaterFog(col,u.camPosTime.xyz,P,sunLightRadiance(),sky/PI);
     else col=lerp(col,hazeColor(skyTex,sampSky,-V),hazeFadeFactor(dist));
-    return float4(col,1);
+    return float4(col,protectedLight(diffuse*sky*(ambient/PI),col));
 }

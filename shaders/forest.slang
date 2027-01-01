@@ -151,5 +151,5 @@ float4 forest_fs_main(Crown i) : SV_Target {
     }
     if(u.camFwd.w<0.5 && u.p6.w>0.5) col=applyUnderwaterFog(col,u.camPosTime.xyz,wp,sun,sky);
     else col=lerp(col,hazeColor(skyTex,sampSky,-V)*0.98,hazeFadeFactor(distance));
-    return float4(max(col,0),1);
+    return float4(max(col,0),protectedLight(albedo*diffuse*cover,col));
 }

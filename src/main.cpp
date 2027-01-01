@@ -94,6 +94,7 @@ static void defineParams(bool interactive){
     P.define("shadow.strength", 1.0, "1", "Shadow strength 0..1", 0.0, 1.0);
     P.define("render.rayTracing",0,"1","Near terrain contact shadows and sky visibility via Vulkan ray queries",0,1);
     P.define("render.rayMiB",64,"MiB","Limit for local ray geometry, acceleration structures and build workspace",0,256);
+    P.define("render.indirect",3,"1","Local diffuse exchange (0 off, 1 short, 2 detailed, 3 by render quality)",0,3);
     P.define("shadow.atlasMax", 4096, "px", "Maximum resident D32 atlas width before memory budgeting", 512, 8192);
     P.define("shadow.rate", 12, "Hz", "Nearest moving shadow refresh frequency, 0 for edits and camera changes only", 0, 120);
     P.define("shadow.sunRadius", 0.2665, "deg", "Apparent solar radius for contact hardening", 0, 2);

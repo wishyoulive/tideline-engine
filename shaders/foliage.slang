@@ -345,5 +345,5 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
     } else {
         col = lerp(col, hazeColor(skyTex,sampSky,-V)*0.98, hazeFadeFactor(dist));
     }
-    return float4(col,1.0);
+    return float4(col,protectedLight(m.albedo*front*(1.0-fresnel),col));
 }
