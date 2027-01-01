@@ -2,8 +2,8 @@
 
 All audio is synthesized at runtime from math and simulation state. There are no sample
 files, no third-party audio libraries, and no DSP assets. The game thread samples
-the coastal solver and traces the rock mesh. Only the processed snapshot and physical
-contact parameters reach the realtime audio callback.
+the coastal solver and traces terrain, rocks and posed triangles. Only processed
+snapshots and physical contact parameters reach the realtime audio callback.
 
 Files:
 
@@ -148,27 +148,48 @@ gain includes `10^(-α_b·distance/20)`.
   by the optional `AcousticScene::surfaceKindAt` callback (0 sand, 1 wet sand, 2 rock,
   3 grass, 4 water).
 
-### 3.3 Occlusion / diffraction (Maekawa single edge)
-During interactive setup the renderer builds a BVH once from the same indexed triangles
-it uploads, including the rock IDs used for shading. `occlusionBandGains` tests the
-listener-to-source segment against those triangles and samples the terrain heightfield.
-For a blocked segment, eight bisection steps estimate the height at which the path
-clears the mesh. The dominant obstruction gives an estimated excess path length
-`δ = d1 + d2 - d0`. The Maekawa approximation then gives
-`IL(N) = 10 log10(3 + 20 N)` dB for Fresnel number `N = 2δ/λ`, clamped 0–28 dB. Because
-`λ = c/f`, high bands are attenuated more than low bands. Direct surf emitter bands get
-this frequency-dependent gain instead of a binary occlusion flag.
+### 3.3 Occlusion and diffraction over multiple edges
 
-At each propagation snapshot, the viewer refits bounds for living plants, fallen
-parts and moving clasts. Rays pose only the triangles they reach, including the
-joint rings between bent branches. The tests use the full canopy at the time
-of the snapshot, independent of the camera's visual detail setting. Thin leaves
-transmit energy according to an estimated mass per area. Solid trunks and clasts
-also contribute to diffraction and reflected paths. The mixer receives gains,
-delays and directions. It never reads the live scene or waits for a vertex update.
+Shoreline emitters and contact sounds share a vertical profile between the listener
+and source. Terrain and analytic obstacles contribute up to 79 interior samples.
+The rock BVH and posed triangles each test the actual segment, catching thin
+objects between samples. A blocked ray rises until it finds a gap. The solver
+refines the silhouette by bisection and checks both legs of the resulting path.
+Nearly vertical rays probe sideways.
 
-Run `python3 tests/run_features.py moving_acoustics audio` for the posed geometry,
-propagation, snapshot isolation and offline synthesis checks.
+The upper convex hull gives the shortest route over the sampled profile. It drops
+hidden crests and coincident edges. Let `δ` be the extra length of this route and
+`e` the length along it between the first and last exposed edges. For each band,
+`λ = c/f` and `N = 2δ/λ`. The solver applies the edge spacing factor from
+[ISO 9613-2:2024](https://www.iso.org/standard/74047.html), equation 20, to the
+existing Maekawa estimate.
+
+- `C3 = (e² + 25λ²) / (e²/3 + 25λ²)` gives one for a single edge.
+- `IL = 10 log10(3 + 20 N C3)` dB, limited to 28 dB.
+- Pressure gain is `10^(-IL/20)`. A clear path has unit diffraction gain.
+
+For example, a 16 m level path with screens rising 0.4 m above it at 4 and 12 m
+has a 700 Hz pressure ratio of 0.297 at 20 °C. Removing the second screen raises
+the ratio to 0.440. A low crest between the two screens has no effect.
+
+At each scene update the viewer refits bounds for living plants, wildlife,
+fallen parts and moving clasts. Rays pose only the triangles they reach,
+including joint rings between bent branches. They use the full canopy
+independently of visual detail. The first 32 thin sheets use their mass per
+area and incidence angle for transmission. A final solid-only query can still
+find timber behind them.
+For these rays, each update marks canopy groups containing solid triangles.
+Groups of thin leaves can be skipped. Clasts, cloth and hands use separate
+bounds that are independent of the canopy mask. The first rock's porous surface
+response applies once to the diffracted field.
+
+Diffraction changes direct gains. Source timing, bearing and reflection
+visibility retain their geometric paths. All geometry queries run on the game
+thread. The mixer receives only processed parameters.
+
+Run `python3 tests/run_features.py acoustic_diffraction moving_acoustics audio`
+for reference profiles, query limits, posed geometry, snapshot isolation and
+offline synthesis.
 
 ### 3.4 HRTF / ITD / head shadow
 - **ITD** uses the Woodworth rigid-sphere formula with head radius 0.0875 m:
@@ -281,6 +302,11 @@ contact patch, d50, grain density, moisture, water depth, compaction, pan, rocki
 - Each propagation snapshot traces 96 rays with up to two bounces and six emitter
   visibility tests per bounce. BVH traversal skips entire subtrees on a bounding box
   miss. The audio engine crossfades snapshots over 250 ms.
+- Each direct path uses a fixed profile of up to 89 points, including endpoints.
+  Each mesh gets up to four silhouette searches with at most 16 expansion and
+  nine refinement probes apiece. Including direct and split segments, each path
+  uses at most 107 rock queries and 139 moving geometry queries. This work adds
+  no heap allocation to the propagation solver or state to the audio callback.
 - Memory: delay rings for spatial emitters (~3.1 MB), 4-band reflection ring (~1.0 MB),
   multiband FDN (~0.5 MB), fixed voice pools, total Impl roughly 5–6 MB.
 
@@ -326,10 +352,12 @@ verify:
 - **Solver resolution.** Surf emitters use 8×8 m averages. Individual bubble voices
   are synthesized from population statistics. The readback does not track the position
   of each physical bubble.
-- **Diffraction.** The segment tests use the rendered triangles. The single-edge
-  model approximates paths around multiple rocks and overhangs. Material damping is
-  an estimate from the substrate table. Optional analytic ellipsoids remain available
-  for synthetic scenes and legacy callers.
+- **Diffraction.** A single cross section approximates propagation. Sound going
+  around the sides of a cliff, through overhangs or past more than four exposed
+  edges on one mesh can take other paths. A nearly tangent crest can enter or
+  leave the profile within the silhouette search tolerance. The band model omits
+  phase interference and uses only the edge spacing term from ISO 9613-2.
+  Material damping is an estimate from the substrate table.
 - **Propagation cost.** Snapshots run synchronously on the game thread at about
   4 Hz. The cost depends on the number of nearby organs and rays through crowns.
   Geometry can move between samples.

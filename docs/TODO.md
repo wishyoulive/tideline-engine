@@ -140,9 +140,9 @@ The older milestone notes below are historical. The universe section is a resear
   the active lighting pass); incremental build dependency tracking.
 
 ## Remaining engineering work
-- **Audio.** Contact-work synthesis, plume/aeration tracing and solver boundary blending are in.
-  [Moving canopy and debris](AUDIO.md) now use posed triangles. Native Windows playback,
-  more contact materials and diffraction around multiple edges remain open.
+- **Audio.** Contact-work synthesis, plume tracing and solver boundary blending are in.
+  [Multiple-edge diffraction](AUDIO.md) follows terrain, rock and moving triangles.
+  Native Windows playback, additional contact materials and lateral paths remain open.
 - **Clouds and weather.** Moving clouds, droplet spectra, radiative extinction,
   restartable moist atmosphere and [marine salt transport](MARINE_AEROSOL.md) are in.
   The [diffuse lighting solve](CLOUD_LIGHT.md) integrates repeated collisions in

@@ -126,7 +126,7 @@ void MovingMesh::append(std::span<const float> v,std::span<const uint32_t> idx,
             p.sweep=std::max(p.sweep,(x[10]<2.1f ? 0.26f : 0.105f)*length(r));
             if(x[10]>=3 && x[10]<3.25f)
                 p.twist=std::max(p.twist,0.037f*x[7]*x[7]*length(r));
-        }
+        }else p.allBlades=false;
         p.clampHeight|=x[10]>0.5f;
         radius2=std::max(radius2,dot(r,r));
     }
@@ -156,10 +156,11 @@ void MovingMesh::begin(std::span<const Node> nodes,Wind w,const void* user,
     actors.clear();
     actorGroups.clear();
     actorCells.clear();
-    if(pose.empty()){ groups.clear(); cells.clear(); return; }
+    if(pose.empty()){ groups.clear(); cells.clear(); solidGroups.clear(); return; }
     for(auto& page:pages) page.posed.resize(page.local.size());
     groups.assign((parts.size()+groupSize-1)/groupSize,Box{});
     cells.assign((groups.size()+groupSize-1)/groupSize,Box{});
+    solidGroups.assign(cells.size(),0);
     if(!inspected) held=UINT32_MAX;
     for(size_t i=0;i<parts.size();++i){
         auto& p=parts[partAt(i)];
@@ -174,7 +175,9 @@ void MovingMesh::begin(std::span<const Node> nodes,Wind w,const void* user,
         float r=p.radius*std::abs(n.scale)+0.0001f;
         V3 c=position(n);
         p.box={c-V3{r,r,r},c+V3{r,r,r}};
-        groups[i/groupSize].include(p.box);
+        size_t group=i/groupSize;
+        groups[group].include(p.box);
+        if(!p.sheetOnly()) solidGroups[group/groupSize]|=uint16_t(1u<<(group%groupSize));
         // First bound the clamp for a whole group. Only rays which
         // reach that group need the tighter per-organ height query.
         if(height && p.clampHeight && n.scale>0.5f) p.box.hi.y=1e30f;
@@ -324,11 +327,14 @@ bool MovingMesh::intersect(V3 origin,V3 dir,float limit,Hit& hit,bool solidsOnly
         }
     }
     for(size_t c=0;c<cells.size();++c){
+        if(solidsOnly && !solidGroups[c]) continue;
         if(!crosses(cells[c])) continue;
         for(size_t g=c*groupSize;g<std::min(groups.size(),(c+1)*groupSize);++g){
+            if(solidsOnly && !(solidGroups[c] & (1u<<(g%groupSize)))) continue;
             if(!crosses(groups[g])) continue;
             for(size_t i=g*groupSize;i<std::min(parts.size(),(g+1)*groupSize);++i){
                 const auto& p=parts[partAt(i)];
+                if(solidsOnly && p.sheetOnly()) continue;
                 if(!crosses(p.box)) continue;
                 if(!p.ready){
                     if(!p.refined){

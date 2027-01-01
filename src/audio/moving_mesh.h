@@ -66,7 +66,8 @@ private:
         uint32_t node, page, first, end, start, count;
         float radius, kgM2, collar;
         uint32_t link;
-        bool clampHeight;
+        bool clampHeight,allBlades=true;
+        bool sheetOnly() const { return allBlades && kgM2>0; }
         V3 centre{}, extent{};
         float sweep=0,twist=0;
         mutable bool ready=false, refined=false;
@@ -92,6 +93,9 @@ private:
     std::vector<uint32_t> organOrder;
     size_t partAt(size_t i) const { return i<organOrder.size()?organOrder[i]:i; }
     std::vector<Box> groups, cells, actorGroups, actorCells;
+    // One bit per canopy group. Actors are appended separately after begin().
+    static_assert(groupSize<=16);
+    std::vector<uint16_t> solidGroups;
     std::vector<Triangle> actors;
     bool inspected=false;
     std::span<const Node> pose;

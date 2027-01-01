@@ -176,15 +176,23 @@ float maekawaDiffractionDb(float fresnelN) {
     return clampf(db, 0.0f, 28.0f);
 }
 
-void diffractionBandGains(float deltaM, float speed, float outGain[kBands]) {
+static void barrierGains(float deltaM, float between, float speed, float outGain[kBands]) {
     float delta = std::max(deltaM, 0.0f);
     float c = std::max(speed, 100.0f);
     for (int b = 0; b < kBands; ++b) {
         float lambda = c / std::max(kBandCenterHz[b], 20.0f);
         float N = 2.0f * delta / lambda;
-        float il = maekawaDiffractionDb(N);
+        // ISO 9613-2:2024 eq. 20. The C3 spacing factor tends to one
+        // when the first and last exposed edges coincide.
+        const float e2 = between * between, w2 = 25 * lambda * lambda;
+        const float spacing = (e2 + w2) / (e2 / 3 + w2);
+        float il = maekawaDiffractionDb(N * spacing);
         outGain[b] = std::pow(10.0f, -il / 20.0f);
     }
+}
+
+void diffractionBandGains(float deltaM, float speed, float outGain[kBands]) {
+    barrierGains(deltaM, 0, speed, outGain);
 }
 
 // ------------------------------------------------------------------ HRTF
@@ -505,114 +513,172 @@ bool segmentVisible(const AcousticScene& sc, float ax, float ay, float az,
     return !sc.moving || !sc.moving->intersect({ax,ay,az},{ux,uy,uz},dist-0.001f,moving);
 }
 
-// A leaf or textile transmits some direct energy. Apply the limp-sheet mass
-// law at the actual angle of incidence, then continue through it so a thin
-// foreground leaf cannot hide a solid blocker. Distances are in metres.
-void movingBandGains(const AcousticGeometry& mesh,V3 a,V3 dir,float dist,float speed,
-                     float gains[kBands]){
+// The shortest profile over the screens is the upper convex hull in a
+// vertical slice. u measures progress along the original segment, h is
+// displacement above it in metres. A nearly vertical ray bends sideways.
+struct BarrierProfile {
+    static constexpr int samples=80, meshEdges=4;
+    struct Point { float u,h; };
+    V3 origin,delta,up;
+    // Endpoints, interior terrain samples and independent rock/actor searches.
+    Point points[samples+1+2*meshEdges];
+    int count=1;
+
+    BarrierProfile(V3 a,V3 d,V3 direction):origin(a),delta(d),
+            up(std::abs(direction.y)<0.95f ? V3{0,1,0} : V3{1,0,0}){
+        points[0]={0,0};
+    }
+    void add(Point p){
+        // Terrain arrives in order. Only the few mesh edges need insertion.
+        int i=count++;
+        while(i>0 && points[i-1].u>p.u){
+            points[i]=points[i-1];
+            --i;
+        }
+        points[i]=p;
+    }
+
+    // Starting with an actual solid hit, lift the ray to a gap, then check
+    // both legs independently. Explore breadth first so the near side of
+    // a rounded rock cannot exhaust the budget before checking the far side.
+    template<class Trace> void mesh(float firstHit,float step,Trace trace){
+        struct Leg { Point a,b; };
+        Leg pending[2*meshEdges-1];
+        pending[0]={{0,0},{1,0}};
+        int end=1,searches=0;
+        for(int i=0;i<end && searches<meshEdges;++i){
+            auto [a,b]=pending[i];
+            V3 from=origin+delta*a.u+up*a.h;
+            V3 span=delta*(b.u-a.u)+up*(b.h-a.h);
+            float distance=length(span);
+            if(distance<0.002f) continue;
+            V3 dir=span/distance;
+            float t=i?trace(from,dir,distance-0.001f):firstHit;
+            if(!(t>0)) continue;
+            ++searches;
+            auto blocked=[&](float offset){
+                float hit=trace(from+up*offset,dir,distance-0.001f);
+                if(!(hit>0)) return false;
+                t=hit;
+                return true;
+            };
+            float lo=0,hi=step;
+            for(int k=0;k<16 && blocked(hi);++k){ lo=hi; hi*=2; }
+            for(int k=0;k<9 && hi-lo>0.001f;++k){
+                float mid=0.5f*(lo+hi);
+                if(blocked(mid)) lo=mid;
+                else hi=mid;
+            }
+            float u=t/distance;
+            Point edge{a.u+(b.u-a.u)*u,a.h+(b.h-a.h)*u+hi};
+            if(!(edge.u>a.u && edge.u<b.u)) continue;
+            add(edge);
+            if(searches==meshEdges) break;
+            pending[end++]={a,edge};
+            pending[end++]={edge,b};
+        }
+    }
+
+    void gains(float speed,float out[kBands]){
+        points[count++]={1,0};
+        int n=1;
+        for(int i=1;i<count;++i){
+            const Point p=points[i];
+            if(p.u==points[n-1].u){
+                if(p.h<=points[n-1].h) continue;
+                --n;
+            }
+            // Remove crests hidden below a straight leg, including coplanar
+            // duplicates. The slope must strictly decrease at each bend.
+            while(n>1){
+                Point a=points[n-2],b=points[n-1];
+                if((b.h-a.h)*(p.u-b.u)>(p.h-b.h)*(b.u-a.u)) break;
+                --n;
+            }
+            points[n++]=p;
+        }
+        // Accumulate in double to retain small detours on long paths.
+        auto distance=[&](Point a,Point b){
+            double u=double(b.u)-a.u,h=double(b.h)-a.h;
+            double dx=delta.x*u+up.x*h,dy=delta.y*u+up.y*h,dz=delta.z*u+up.z*h;
+            return std::sqrt(dx*dx+dy*dy+dz*dz);
+        };
+        double between=0;
+        for(int i=2;i+1<n;++i) between+=distance(points[i-1],points[i]);
+        double path=distance(points[0],points[1])+between+distance(points[n-2],points[n-1]);
+        barrierGains(float(path-distance(points[0],points[n-1])),float(between),speed,out);
+    }
+};
+
+// Thin leaves and fabric follow the limp-sheet mass law. On reaching the
+// layer limit, trace once for solids so a thick canopy cannot hide a trunk.
+float movingTransmission(const AcousticGeometry& mesh,V3 a,V3 dir,float dist,float speed,
+                         float gains[kBands]){
+    constexpr int maxSheets=32;
     AcousticGeometry::Hit hit;
     float start=0;
     const float impedance=speed*(speed>1000 ? 1025.f : 1.2f);
-    for(;;){
-        if(!mesh.intersect(a+dir*start,dir,dist-start-0.001f,hit)) return;
-        if(hit.kgM2<=0) break;
+    for(int layer=0;layer<=maxSheets;++layer){
+        if(!mesh.intersect(a+dir*start,dir,dist-start-0.001f,hit,layer==maxSheets)) break;
+        start+=hit.t;
+        if(hit.kgM2<=0) return start;
         float x=kPi*hit.kgM2*std::abs(dot(dir,hit.normal))/impedance;
         for(int b=0;b<kBands;++b){
             float z=x*kBandCenterHz[b];
             gains[b]=std::max(0.015f,gains[b]/std::sqrt(1+z*z));
         }
-        start+=hit.t;
     }
-    // Estimate a single diffraction edge for timber, hands and clasts.
-    // Shift a vertical ray sideways. Grow from the direct path to the first
-    // gap instead of assuming a solid wall up to the tallest tree.
-    V3 axis=std::abs(dir.y)<0.95f ? V3{0,1,0} : V3{1,0,0};
-    V3 side=normalize(axis-dir*dot(dir,axis));
-    float t=start+hit.t, low=0, high=0.01f;
-    auto blocked=[&](float h){
-        AcousticGeometry::Hit edge;
-        if(!mesh.intersect(a+side*h,dir,dist-0.001f,edge,true)) return false;
-        t=edge.t;
-        return true;
-    };
-    while(high<dist && blocked(high)){ low=high; high*=2; }
-    for(int i=0;i<8;++i){
-        float h=(low+high)*0.5f;
-        if(blocked(h)) low=h;
-        else high=h;
-    }
-    float diff[kBands];
-    diffractionBandGains(std::hypot(t,high)+std::hypot(dist-t,high)-dist,speed,diff);
-    for(int b=0;b<kBands;++b) gains[b]=std::max(0.015f,gains[b]*diff[b]);
+    return 0;
 }
 
 void occlusionBandGains(const AcousticScene& sc, float ax, float ay, float az,
                         float bx, float by, float bz, float speed, float outGain[kBands]) {
-    for (int b = 0; b < kBands; ++b) outGain[b] = 1.0f;
-    float dx = bx - ax, dy = by - ay, dz = bz - az;
-    float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (dist < 0.05f) return;
-    int steps = (int)clampf(dist / 1.2f, 16.0f, 80.0f);
-    float bestH = 0.0f;
-    float bestX = 0, bestY = 0, bestZ = 0;
-    float bestU = 0.5f;
-    for (int i = 1; i < steps; ++i) {
-        float u = (float)i / (float)steps;
-        float qx = ax + dx * u, qy = ay + dy * u, qz = az + dz * u;
-        if (sc.heightAt) {
-            float g = terrainAt(sc, qx, qz);
-            float h = g - qy;
-            if (h > bestH) { bestH = h; bestX = qx; bestY = g; bestZ = qz; bestU = u; }
-        }
-        for (int o = 0; o < sc.obstacleCount; ++o) {
-            const AcousticObstacle& ob = sc.obstacles[o];
-            float ex = (qx - ob.x) / std::max(ob.rx, 1e-3f);
-            float ez = (qz - ob.z) / std::max(ob.rz, 1e-3f);
-            float rad2 = ex * ex + ez * ez;
-            if (rad2 < 1.0f) {
-                float topY = ob.y + ob.ry * std::sqrt(std::max(0.0f, 1.0f - rad2));
-                float h = topY - qy;
-                float ey = (qy - ob.y) / std::max(ob.ry, 1e-3f);
-                bool inside = rad2 + ey * ey < 1.0f;
-                if ((inside || h > 0.0f) && h > bestH) {
-                    bestH = h; bestX = qx; bestY = topY; bestZ = qz; bestU = u;
-                }
+    std::fill_n(outGain,kBands,1.f);
+    V3 a{ax,ay,az},delta{bx-ax,by-ay,bz-az};
+    float dist=length(delta);
+    if(dist<0.05f) return;
+    V3 direction=delta/dist;
+    BarrierProfile profile(a,delta,direction);
+    if(sc.heightAt || sc.obstacleCount>0){
+        int steps=int(clampf(dist/1.2f,16,BarrierProfile::samples));
+        for(int i=1;i<steps;++i){
+            float u=float(i)/steps;
+            V3 q=a+delta*u;
+            float h=sc.heightAt?terrainAt(sc,q.x,q.z)-q.y:0;
+            for(int o=0;o<sc.obstacleCount;++o){
+                const auto& ob=sc.obstacles[o];
+                float x=(q.x-ob.x)/std::max(ob.rx,1e-3f);
+                float z=(q.z-ob.z)/std::max(ob.rz,1e-3f);
+                float r2=x*x+z*z;
+                if(r2<1) h=std::max(h,ob.y+ob.ry*std::sqrt(1-r2)-q.y);
             }
+            if(h>0.02f) profile.add({u,h});
         }
     }
-    // Test the actual segment first, including thin rocks between terrain samples.
-    // Estimate a single diffraction edge by lifting the blocked segment until
-    // it clears the mesh. This also handles vertical facets and separated rocks.
     AcousticRockMesh::Hit rock;
-    V3 direction = V3{dx,dy,dz} / dist;
-    if(sc.moving) movingBandGains(*sc.moving,{ax,ay,az},direction,dist,speed,outGain);
-    if (sc.rockMesh && sc.rockMesh->intersect({ax,ay,az}, direction, dist-0.001f, rock)) {
-        float low = 0, high = sc.rockMesh->top() - std::min(ay,by) + 0.01f;
-        float t = rock.t;
-        for (int i = 0; i < 8; ++i) {
-            float mid = (low + high) * 0.5f;
-            AcousticRockMesh::Hit edge;
-            if (sc.rockMesh->intersect({ax,ay+mid,az}, direction, dist-0.001f, edge)) {
-                low = mid;
-                t = edge.t;
-            } else high = mid;
-        }
-        if (high > bestH) {
-            bestX = ax + direction.x*t;
-            bestY = ay + direction.y*t + high;
-            bestZ = az + direction.z*t;
-        }
-    } else if (bestH <= 0.02f) return;
-    float d1x = bestX - ax, d1y = bestY - ay, d1z = bestZ - az;
-    float d2x = bx - bestX, d2y = by - bestY, d2z = bz - bestZ;
-    float d1 = std::sqrt(d1x * d1x + d1y * d1y + d1z * d1z);
-    float d2 = std::sqrt(d2x * d2x + d2y * d2y + d2z * d2z);
-    float delta = std::max(0.0f, d1 + d2 - dist);
-    (void)bestU;
+    if(sc.rockMesh && sc.rockMesh->intersect(a,direction,dist-0.001f,rock)){
+        // The BVH bounds the rock height. Keep a short first step for
+        // large surfaces and overhangs, and a finer one for moving branches.
+        float step=clampf(sc.rockMesh->top()-std::min(ay,by)+0.01f,0.01f,0.5f);
+        profile.mesh(rock.t,step,[&](V3 p,V3 d,float limit){
+            AcousticRockMesh::Hit hit;
+            return sc.rockMesh->intersect(p,d,limit,hit)?hit.t:0.f;
+        });
+    }
+    if(sc.moving){
+        float t=movingTransmission(*sc.moving,a,direction,dist,speed,outGain);
+        if(t>0) profile.mesh(t,0.01f,[&](V3 p,V3 d,float limit){
+            AcousticGeometry::Hit hit;
+            return sc.moving->intersect(p,d,limit,hit,true)?hit.t:0.f;
+        });
+    }
+    if(profile.count==1) return;
     float diff[kBands];
-    diffractionBandGains(delta, speed, diff);
-    for (int b = 0; b < kBands; ++b) outGain[b] = clampf(
-        std::min(outGain[b], diff[b] * rockResponse(rock,b,-dot(direction,rock.normal),0.4f)),0.015f,1.0f);
+    profile.gains(speed,diff);
+    for(int b=0;b<kBands;++b){
+        float porous=rockResponse(rock,b,-dot(direction,rock.normal),0.4f);
+        outGain[b]=clampf(outGain[b]*diff[b]*porous,0.015f,1.f);
+    }
 }
 
 void addTap(PropSnapshot& snap, float delayL, float delayR,
