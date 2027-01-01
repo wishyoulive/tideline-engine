@@ -37,12 +37,33 @@ bool surfaceChart() { return (TERRAIN_PASS & 4u) != 0u; }
 #include "contact_light.slang"
 #endif
 
+// Biome coordinates stay local to the chart. All four corners can
+// share the same integer lattice arithmetic as the sediment samples.
+float3 biomeField(float2 p, uint seed) {
+    float2 ip = floor(p);
+    return latticeField(p-ip,uint2(int2(ip)),seed*0xC2B2AE3Du);
+}
+float biomeNoise(float2 p, uint seed) {
+    return biomeField(p,seed).x;
+}
+float biomeLayers(float2 p, int count, uint seed) {
+    float a=0.5, s=0.0, n=0.0;
+    for(int i=0;i<count;++i){
+        s+=a*biomeNoise(p,seed+uint(i)*101u);
+        n+=a;
+        p=p*2.03+float2(13.7,-7.3);
+        a*=0.5;
+    }
+    return s/max(n,1e-5);
+}
+
 struct VSIn {
     [[vk::location(0)]] float2 xz : POSITION;
 };
 struct VSOut {
     float4 pos : SV_Position;
     [[vk::location(0)]] float3 wp : TEXCOORD0;
+    [[vk::location(2)]] nointerpolation float3 sky : TEXCOORD2;
 #ifdef TL_TERRAIN_RAYS
     [[vk::location(1)]] float baseY : TEXCOORD1;
 #endif
@@ -69,6 +90,9 @@ VSOut terrain_vs_main(VSIn i) {
     }
     float3 wp = float3(i.xz.x, h, i.xz.y);
     o.wp = wp;
+    // The five irradiance directions depend only on the sun and sky LUT.
+    // A flat varying shares their exact value across the full triangle.
+    o.sky = skyAmbientUp(skyTex, sampSky);
     o.pos = worldToClip(wp);
     return o;
 }
@@ -83,7 +107,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float2 dpx = ddx(p), dpy = ddy(p);
     float pix = max(0.5*(length(dpx)+length(dpy)),1e-5);
     // Resolve grain-scale coordinates relative to a 128 m cell. Large integer
-    // offsets enter only in sedimentKey. Broader soil patches use a wider span.
+    // offsets enter only in sedimentCell. Broader soil patches use a wider span.
     float2 mp = p, mdx = dpx, mdy = dpy, bioP = p;
     float4 b = float4(1,0,0,1);
     if (surfaceChart()) {
@@ -119,7 +143,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // Shallows, underwater cameras and debug modes retain the full material.
     if (sw.r > 0.48 && inDom > 0.5 && !camUnder && dbg < 0.5 && surfaceView < 0.5 && passMode < 0.5) {
         float3 direct = sunLightRadiance() * saturate(u.sunDir.y) / PI;
-        float3 bedLit = sandBaseColor(p, 1.0) * (direct + skyAmbientUp(skyTex, sampSky));
+        float3 bedLit = sandBaseColor(p, 1.0) * (direct + i.sky);
         return float4(bedLit * exp(-WATER_SIGMA * sw.r), 1.0);
     }
     float4 bd = swashSample(bedTex, p, inDom);
@@ -226,10 +250,6 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float bedChange = shState.g*domBlend;
     float erosion = smoothstep(0.0,0.002,-bedChange);
     float burial = smoothstep(0.0,0.002,bedChange);
-    float4 bulk = lerp(sandWorld[0].mat[MAT_SAND].p[2],sandWorld[0].mat[MAT_DUNE_SAND].p[2],dune);
-    bulk = lerp(bulk,sandWorld[0].mat[MAT_GRAVEL].p[2],gravel);
-    float4 minerals = lerp(sandWorld[0].mat[MAT_SAND].p[3],sandWorld[0].mat[MAT_DUNE_SAND].p[3],dune);
-    minerals = lerp(minerals,sandWorld[0].mat[MAT_GRAVEL].p[3],gravel);
 
     // The same band-limited field drives the relief and local grain sorting.
     // Below a sample per feature we retain only the ensemble reflectance.
@@ -290,6 +310,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     if (a4>0.015) vein = sandRelief(surfaceChart() ? mp : p*float2(1.0,13.0/7.0),7.0,float2(1,0),430u).x*a4;
     if (a5>0.015) fine = sandRelief(mp,34.0,float2(1,0),436u).x*a5;
     float dusty = saturate(0.42*mound.x + 0.43*seam + 0.41*vein + 0.24*clump.x + 0.18*crest);
+    float4 bulk = sedimentBlend(2,dune,gravel);
     float3 dry = bulk.rgb * (0.95 + 0.12*patchN + 0.14*mound.x + 0.12*furrow.x);
     dry *= 1.0 - float3(0.20,0.24,0.27)*dusty;
     float growth = 1.0, humidity = 0.0, warm = 0.0;
@@ -332,7 +353,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float polish = 0.0;
     // Use a fixed grid for the quartz matrix and vary coverage with grain
     // diameter. Large clasts and shell fragments have their own size bands.
-    mineralMatrix(mp,grainPix,clamp(d50,0.00018,0.00029),minerals,wet,loose,sand,grains);
+    mineralMatrix(mp,grainPix,clamp(d50,0.00018,0.00029),dune,gravel,wet,loose,sand,grains);
     float3 carbonateTint=lerp(float3(0.83,0.795,0.715),float3(0.51,0.495,0.45),wet);
     sand=lerp(sand,carbonateTint,carbonateCover*(1.0-0.8*burial));
     float richness = saturate(0.74*shellLag*shellLag + gravel + 0.12*erosion);
@@ -352,7 +373,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float3 sunRad = sunRadFull;
     // Match the refracted sand bed. The near-sun horizon is a poor estimate
     // of diffuse skylight, especially when the sun is close to the water.
-    float3 skyAmb = skyIrradiance(skyTex, sampSky, L) / PI;
+    float3 skyAmb = i.sky;
     float3 amb = skyAmb + sunRad * saturate(L.y) * float3(0.020, 0.014, 0.008);
     if (camUnder) {
         float wpSurf = u.p6.y>sea ? u.p6.y :
@@ -372,7 +393,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
 #ifdef TL_TERRAIN_RAYS
     contactLighting(wp, i.baseY, groundNormal, L, sh, amb);
 #endif
-    sh *= cloudShadowTrans(wp, u.sunDir.xyz);
+    // A fully blocked solar disc has no direct light left for clouds to attenuate.
+    if (sh>0.0) sh *= cloudShadowTrans(wp, u.sunDir.xyz);
     // Physical 1/pi Lambert with the same sun + 5-tap sky irradiance as the ocean/shore, so the
     // dry beach and wet sand bed share one radiometric scale (no ad-hoc sun multipliers).
     float3 litSand = sand * (sunRad * ndl * sh / PI + amb);
@@ -390,8 +412,8 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // At nBio1 = 1 the first grass contribution starts at 0.95 - 0.625 m.
     // Compute the blend weights before the two expensive material paths.
     if (elevAbove > 0.325) {
-        float nBio1 = fbm2(bioP * 0.0115 + float2(1.3, 4.7), 3, 403u);
-        float nBio2 = fbm2(bioP * 0.047 + float2(8.1, 2.2), 3, 404u);
+        float nBio1 = biomeLayers(bioP * 0.0115 + float2(1.3, 4.7), 3, 403u);
+        float nBio2 = biomeLayers(bioP * 0.047 + float2(8.1, 2.2), 3, 404u);
         float grassZone = smoothstep(0.95, 2.35, elevAbove + 1.25 * (nBio1 - 0.5))
                         * (1.0 - smoothstep(0.46, 0.90, slopeG));
         grassMask = smoothstep(0.34, 0.60, nBio1 * 0.52 + nBio2 * 0.48) * grassZone;
@@ -402,7 +424,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
         grassMask = saturate(grassMask + 0.55 * dryInland * (1.0 - rockMask));
         grassMask *= growth;
         if (grassMask>0.0) {
-            float nBio3 = fbm2(bioP * 0.19 + float2(3.4, 9.1), 3, 405u);
+            float nBio3 = biomeLayers(bioP * 0.19 + float2(3.4, 9.1), 3, 405u);
             // Coastal dune sward substrate: clumped tussock greens, dry straw, exposed sand/soil gaps.
             float3 grassA = lerp(float3(0.038, 0.062, 0.020), float3(0.115, 0.145, 0.048), nBio2);
             float3 thatch = float3(0.235, 0.190, 0.095);
@@ -412,34 +434,34 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
                 grassA *= lerp(float3(1.07,0.95,1.02),float3(0.68,1.09,0.80),warm*humidity);
                 soil *= 1.0-0.52*humidity;
             }
-            float grassClump = fbm2(bioP * 0.046 + float2(4.0, 7.0), 3, 414u);
-            float clumpHi = fbm2(bioP * 0.52 + float2(2.3, 8.7), 3, 416u);
-            float clumpLo = fbm2(bioP * 1.35 + float2(6.1, 1.4), 2, 417u);
+            float grassClump = biomeLayers(bioP * 0.046 + float2(4.0, 7.0), 3, 414u);
+            float clumpHi = biomeLayers(bioP * 0.52 + float2(2.3, 8.7), 3, 416u);
+            float clumpLo = biomeLayers(bioP * 1.35 + float2(6.1, 1.4), 2, 417u);
             float3 grassC = lerp(grassA, thatch, smoothstep(0.52, 0.84, nBio3 + 0.28 * (grassClump - 0.5)) * 0.45);
             // anisotropic blade-streak texture at several scales (reads as dense grass at distance)
             float aaBlade = noiseAA(pix, 9.0);
             float aaBlade2 = noiseAA(pix, 23.0);
             float aaBlade3 = noiseAA(pix, 48.0);
-            float bladeN = lerp(0.5, vnoise2(bioP * 9.0 + float2(0.7, 2.1), 407u), aaBlade);
-            float fineBlade = lerp(0.5, vnoise2(bioP * 23.0, 408u), aaBlade2);
-            float microBlade = lerp(0.5, vnoise2(float2(bioP.x * 31.0, bioP.y * 14.0) + float2(4.2, 1.7), 418u), aaBlade3);
-            float bladeStreak = lerp(0.5, vnoise2(float2(bioP.x * 12.0, bioP.y * 41.0), 419u) * 0.6 + vnoise2(float2(bioP.x * 34.0, bioP.y * 9.0), 420u) * 0.4, noiseAA(pix, 30.0));
+            float bladeN = lerp(0.5, biomeNoise(bioP * 9.0 + float2(0.7, 2.1), 407u), aaBlade);
+            float fineBlade = lerp(0.5, biomeNoise(bioP * 23.0, 408u), aaBlade2);
+            float microBlade = lerp(0.5, biomeNoise(float2(bioP.x * 31.0, bioP.y * 14.0) + float2(4.2, 1.7), 418u), aaBlade3);
+            float bladeStreak = lerp(0.5, biomeNoise(float2(bioP.x * 12.0, bioP.y * 41.0), 419u) * 0.6 + biomeNoise(float2(bioP.x * 34.0, bioP.y * 9.0), 420u) * 0.4, noiseAA(pix, 30.0));
             grassC *= 0.62 + 0.42 * nBio3 + 0.30 * bladeN + 0.22 * (grassClump - 0.5);
             grassC *= 0.80 + 0.28 * fineBlade + 0.18 * microBlade;
             grassC *= 0.74 + 0.40 * bladeStreak;
             // deep gaps / soil-and-sand understory between tussocks
             float gap = 1.0 - smoothstep(0.18, 0.50, clumpHi * 0.62 + clumpLo * 0.38);
             grassC = lerp(grassC, soil * (0.68 + 0.42 * clumpLo), gap * 0.48 * smoothstep(0.5, 4.5, elevAbove));
-            grassC *= 0.72 + 0.42 * clumpLo + 0.20 * (fbm2(bioP * 2.8 + float2(1.1, 4.3), 2, 421u) - 0.5);
+            grassC *= 0.72 + 0.42 * clumpLo + 0.20 * (biomeLayers(bioP * 2.8 + float2(1.1, 4.3), 2, 421u) - 0.5);
             // low-frequency sward tonal patches (stable at aerial distance)
-            grassC *= 0.88 + 0.24 * fbm2(bioP * 0.018 + float2(9.0, 3.0), 2, 415u);
+            grassC *= 0.88 + 0.24 * biomeLayers(bioP * 0.018 + float2(9.0, 3.0), 2, 415u);
             // break the grass/sand boundary organically
             float edgeBreak = smoothstep(0.32, 0.62, clumpLo * 0.55 + nBio2 * 0.45);
             grassMask *= lerp(0.55, 1.0, edgeBreak);
             // multi-scale grass tussock normal perturbation (clumps + blades)
             float2 ngG1 = float2(0.0, 0.0); float2 ngG2 = float2(0.0, 0.0);
-            if(noiseAA(pix, 3.2) > 0.02) noiseGrad2(bioP * 3.2 + float2(2.3, 5.1), 412u, ngG1);
-            if(noiseAA(pix, 11.0) > 0.02) noiseGrad2(float2(bioP.x * 11.0, bioP.y * 4.5) + float2(7.5, 0.3), 413u, ngG2);
+            if(noiseAA(pix, 3.2) > 0.02) ngG1 = biomeField(bioP * 3.2 + float2(2.3, 5.1), 412u).yz;
+            if(noiseAA(pix, 11.0) > 0.02) ngG2 = biomeField(float2(bioP.x * 11.0, bioP.y * 4.5) + float2(7.5, 0.3), 413u).yz;
             float2 gg = (ngG1 * 0.24 * noiseAA(pix, 3.2) + ngG2 * 0.12 * noiseAA(pix, 11.0));
             if (surfaceChart()) gg = gg.x*b.xy+gg.y*b.zw;
             float ndlG = saturate(dot(normalize(Ns + float3(gg.x, 0.0, gg.y)), L));
@@ -448,9 +470,9 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
             grassLit = grassC * (sunRad * ndlG * sh / PI + amb) * grassAO;
         }
         if (rockMask>0.0) {
-            float3 rockA = lerp(float3(0.115, 0.108, 0.098), float3(0.310, 0.285, 0.250), fbm2(bioP * 0.58 + wp.y * 0.27, 3, 409u));
-            float strata = 0.84 + 0.16 * sin(wp.y * 2.6 + 5.0 * fbm2(bioP * 0.30, 2, 410u));
-            rockA *= strata * (0.78 + 0.45 * fbm2(bioP * 2.4, 2, 411u) * noiseAA(pix,2.4));
+            float3 rockA = lerp(float3(0.115, 0.108, 0.098), float3(0.310, 0.285, 0.250), biomeLayers(bioP * 0.58 + wp.y * 0.27, 3, 409u));
+            float strata = 0.84 + 0.16 * sin(wp.y * 2.6 + 5.0 * biomeLayers(bioP * 0.30, 2, 410u));
+            rockA *= strata * (0.78 + 0.45 * biomeLayers(bioP * 2.4, 2, 411u) * noiseAA(pix,2.4));
             rockLit = rockA * (sunRad * ndl * sh / PI + amb) * 1.1;
         }
     }
@@ -494,10 +516,12 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float3 sandCol = lerp(litSand,reflS,reflWeight);
     // GGX returns D*G/(4 N.L N.V). Include the dielectric Fresnel term
     // using the incidence on the half-vector, including on exposed quartz.
-    float Fh = FresnelSchlick(sqrt(saturate(0.5+0.5*dot(L,V))),f0);
-    float masking = lerp(0.24+0.24*wet,1.0,max(film,polish));
-    float specS = ggxSpecAlpha(glossN,L,V,alpha);
-    sandCol += sunRad * (masking*Fh*specS*saturate(dot(glossN,L))*sh);
+    if (sh>0.0 && dot(glossN,L)>0.0) {
+        float Fh = FresnelSchlick(sqrt(saturate(0.5+0.5*dot(L,V))),f0);
+        float masking = lerp(0.24+0.24*wet,1.0,max(film,polish));
+        float specS = ggxSpecAlpha(glossN,L,V,alpha);
+        sandCol += sunRad * (masking*Fh*specS*saturate(dot(glossN,L))*sh);
+    }
     sandCol = lerp(sandCol,grassLit,grassMask);
     sandCol = lerp(sandCol,rockLit,rockMask*(1.0-0.45*grassMask));
 
@@ -565,7 +589,7 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // ---------------- aerial haze / distance fog toward horizon sky (shared with ocean)
     float3 vdir = normalize(wp - cam);
     if (camUnder) {
-        col = applyUnderwaterFog(col, cam, wp, sunRadFull, skyAmbientUp(skyTex, sampSky));
+        col = applyUnderwaterFog(col, cam, wp, sunRadFull, i.sky);
     } else {
         float3 hazeCol = hazeColor(skyTex, sampSky, vdir);
         float fog = hazeFadeFactor(dist);

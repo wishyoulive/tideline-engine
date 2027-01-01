@@ -6,7 +6,7 @@
 // Add the sector in integer space, preserving sub-millimetre detail even far
 // from the original coast. Unsigned arithmetic also covers negative sectors.
 static const float SAND_SECTOR = 128.0;
-uint sedimentKey(float2 cell, int2 cellsPerSector, uint seed, bool skew = false) {
+uint2 sedimentCell(float2 cell, int2 cellsPerSector, bool skew = false) {
     uint4 region = sandWorld[0].region;
     uint sector = region.w==0u ? 0u : region.y;
     uint2 lattice = uint2(int2(cell)) + uint2(cellsPerSector)*sector;
@@ -16,10 +16,29 @@ uint sedimentKey(float2 cell, int2 cellsPerSector, uint seed, bool skew = false)
         int2 stepZ = int2(skew ? cellsPerSector.y : -cellsPerSector.y,cellsPerSector.x);
         lattice += uint2(stepZ)*region.z;
     }
-    return hashU(lattice.x*0x9E3779B1u ^ lattice.y*0x85EBCA77u ^ seed ^ region.x*0xA511E9B3u);
+    return lattice;
 }
-float sandHash(float2 cell, int2 stride, uint seed) {
-    return float(sedimentKey(cell,stride,seed*0xC2B2AE3Du)&0xFFFFFFu)*(1.0/16777216.0);
+
+// Moving by one cell adds a constant to the corresponding integer
+// product (including at unsigned wraparound). Compute the global cell,
+// the two products and the seed once for all four interpolation sites.
+static const uint2 GRID_MUL = uint2(0x9E3779B1u,0x85EBCA77u);
+uint4 latticeKeys(uint2 cell, uint seed) {
+    uint2 lo = cell*GRID_MUL, hi = lo+GRID_MUL;
+    uint y0 = lo.y^seed, y1 = hi.y^seed;
+    return uint4(hashU(lo.x^y0), hashU(hi.x^y0), hashU(lo.x^y1), hashU(hi.x^y1));
+}
+// Derivatives use the same four corner values as the height field.
+// The compiler can omit either component for colour- or slope-only uses.
+float3 latticeField(float2 f, uint2 cell, uint seed) {
+    float4 h = float4(latticeKeys(cell,seed)&0xFFFFFFu)*(1.0/16777216.0);
+    float2 w = f*f*(3.0-2.0*f);
+    float v = lerp(lerp(h.x,h.y,w.x),lerp(h.z,h.w,w.x),w.y);
+    float2 g = 6.0*f*(1.0-f)*float2(lerp(h.y-h.x,h.w-h.z,w.y),lerp(h.z-h.x,h.w-h.y,w.x));
+    return float3(v,g);
+}
+uint sedimentSeed(uint seed) {
+    return seed ^ sandWorld[0].region.x*0xA511E9B3u;
 }
 
 // Reuse the same four hashes for the height and its two analytic derivatives.
@@ -29,12 +48,9 @@ float3 sandRelief(float2 p, float frequency, float2 axis, uint seed) {
     int2 stride = int2(basis);
     float2 q = (basis*p.x + float2(-basis.y,basis.x)*p.y)/SAND_SECTOR;
     float2 ip = floor(q), f = q-ip;
-    float2 w = f*f*(3.0-2.0*f);
-    float a = sandHash(ip,stride,seed), b = sandHash(ip+float2(1,0),stride,seed);
-    float c = sandHash(ip+float2(0,1),stride,seed), d = sandHash(ip+1,stride,seed);
-    float2 g = 6.0*f*(1.0-f) * float2(lerp(b-a,d-c,w.y),lerp(c-a,d-b,w.x));
+    float3 field = latticeField(f,sedimentCell(ip,stride),sedimentSeed(seed*0xC2B2AE3Du));
     float2 along = normalize(float2(basis.x,-basis.y));
-    return float3(lerp(lerp(a,b,w.x),lerp(c,d,w.x),w.y)-0.5, along*g.x + float2(-along.y,along.x)*g.y);
+    return float3(field.x-0.5, along*field.y + float2(-along.y,along.x)*field.z);
 }
 
 // Sample the same bilinear bed used by the vertex stage and differentiate
@@ -120,29 +136,33 @@ SandSite sandSite(float2 p, float frequency, float occupancy, uint seed) {
     float2 basis = round(float2(axis.x,-axis.y)*(frequency*SAND_SECTOR));
     float2 q = (basis*p.x + float2(-basis.y,basis.x)*p.y)/SAND_SECTOR;
     float2 base = floor(q-0.5);
-    SandSite best;
-    best.offset = float2(2,2);
-    best.radius = 0.2;
-    best.coverage = 0.0;
-    best.key = 0;
+    uint4 keys = latticeKeys(sedimentCell(base,int2(basis)),sedimentSeed(seed));
     float least = 1.0;
+    float2 offset = 2.0;
+    float radius = 0.2, eligibility = -1.0;
+    uint key = 0u;
     [unroll]
     for (int j=0;j<4;++j) {
         float2 cell = base+float2(j&1,j>>1);
-        uint h = sedimentKey(cell,int2(basis),seed);
+        uint h = keys[j];
         float2 r = float2(h&255u,(h>>8)&255u)*(0.58/255.0)-0.29;
         float2 d = q-cell-0.5-r;
-        float radius = 0.12 + 0.26 * (float((h>>16)&255u)/255.0);
-        float metric = dot(d,d) - radius*radius;
-        float eligibility = occupancy - (float(h>>24)+0.5)/256.0;
-        if (metric<least && eligibility > -0.045) {
-            least = metric;
-            best.offset = axis*d.x + float2(-axis.y,axis.x)*d.y;
-            best.radius = radius;
-            best.coverage = smoothstep(-0.045,0.045,eligibility);
-            best.key = h;
-        }
+        float size = 0.12 + 0.26 * (float((h>>16)&255u)/255.0);
+        float metric = dot(d,d) - size*size;
+        float weight = occupancy - (float(h>>24)+0.5)/256.0;
+        bool take = metric<least && weight > -0.045;
+        least = take ? metric : least;
+        offset = take ? d : offset;
+        radius = take ? size : radius;
+        eligibility = take ? weight : eligibility;
+        key = take ? h : key;
     }
+    // Transform and smooth the winner once, preserving first-site ties.
+    SandSite best;
+    best.offset = least<1.0 ? axis*offset.x + float2(-axis.y,axis.x)*offset.y : float2(2,2);
+    best.radius = radius;
+    best.coverage = smoothstep(-0.045,0.045,eligibility);
+    best.key = key;
     return best;
 }
 
@@ -205,8 +225,8 @@ void lagFragments(float2 p, float pix, float frequency, uint seed,
 // Use independent, variance-normalised lanes on a triangular grid, without
 // painting square cells into the normal map. Adjacent levels share exactly
 // the same world-space samples at the transition between them.
-float3 sedimentRandom(float2 cell, int2 stride, uint seed) {
-    uint key = sedimentKey(cell,stride,seed,true);
+float3 sedimentRandom(uint2 products, uint seed) {
+    uint key = hashU(products.x^products.y^seed);
     return float3(key&1023u,(key>>10)&1023u,(key>>20)&1023u)*(1.0/1023.0)-0.5;
 }
 float3 sedimentNoise(float2 q, uint level) {
@@ -215,7 +235,7 @@ float3 sedimentNoise(float2 q, uint level) {
     const float skew = 375.0/1024.0;
     const float unskew = skew/(1.0+2.0*skew);
     int2 stride = int2(1399,375)*int(1u<<(level-3u));
-    uint seed = level*0xAFB42FCDu;
+    uint seed = sedimentSeed(level*0xAFB42FCDu);
     float2 i = floor(q+(q.x+q.y)*skew);
     float2 r0 = q-i+(i.x+i.y)*unskew;
     float2 axis = r0.x>r0.y ? float2(1,0) : float2(0,1);
@@ -224,8 +244,11 @@ float3 sedimentNoise(float2 q, uint level) {
     float3 w = max(0.5 - float3(dot(r0,r0),dot(r1,r1),dot(r2,r2)),0.0);
     w *= w;
     w *= rsqrt(max(dot(w,w),1e-8));
-    return w.x*sedimentRandom(i,stride,seed) + w.y*sedimentRandom(i+axis,stride,seed)
-         + w.z*sedimentRandom(i+1,stride,seed);
+    uint2 lo = sedimentCell(i,stride,true)*GRID_MUL;
+    uint2 hi = lo+GRID_MUL;
+    uint2 mid = r0.x>r0.y ? uint2(hi.x,lo.y) : uint2(lo.x,hi.y);
+    return w.x*sedimentRandom(lo,seed) + w.y*sedimentRandom(mid,seed)
+         + w.z*sedimentRandom(hi,seed);
 }
 float3 sedimentBands(float2 p, float pix, float diameter) {
     float level = clamp(log2(0.46/max(pix,0.00019)),3.0,12.0);
@@ -238,14 +261,21 @@ float3 sedimentBands(float2 p, float pix, float diameter) {
     return lerp(a,b,f)*sqrt(variance/(1.0-2.0*f*(1.0-f)));
 }
 
+float4 sedimentBlend(int property, float dune, float gravel) {
+    float4 fines = lerp(sandWorld[0].mat[MAT_SAND].p[property],
+                        sandWorld[0].mat[MAT_DUNE_SAND].p[property],dune);
+    return lerp(fines,sandWorld[0].mat[MAT_GRAVEL].p[property],gravel);
+}
+
 // The smallest resolved grains carry mineral-specific tints and slopes.
 // For sub-pixel grains the bed's bulk colour and roughness already include
 // their ensemble. Do not scatter bright hash noise into distant pixels.
-void mineralMatrix(float2 p, float pix, float diameter, float4 minerals, float wet,
+void mineralMatrix(float2 p, float pix, float diameter, float dune, float gravel, float wet,
                    float loose, inout float3 albedo, inout float2 slope) {
     const float frequency = 2780.0;
     float f = pix*frequency;
     if (f>=0.76) return;
+    float4 minerals = sedimentBlend(3,dune,gravel);
     SandSite site = sandSite(p,frequency,1.0,0x714A61D9u);
     float2 v = site.offset * (0.00025/(diameter*(site.radius+0.17)));
     float d = dot(v,v);
