@@ -84,6 +84,7 @@ CASES = {
     "grip_mesh": ["tests/grip_mesh.cpp"],
     "surf": ["tests/surf_sound.cpp", *AUDIO],
     "audio_plumes": ["tests/audio_plumes.cpp", *AUDIO],
+    "surf_spectrum": ["tests/surf_spectrum.cpp", *AUDIO],
     "contact_sound": ["tests/contact_sound.cpp", *AUDIO],
     "ecology": ["tests/ecology.cpp", *PLANTS],
     "shorebird": ["tests/shorebird.cpp", "src/physics/engine/succession.cpp", *PLANTS],

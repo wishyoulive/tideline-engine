@@ -51,10 +51,9 @@ game / renderer / sim thread                       audio thread (dedicated)
   one-pole smoothing removes zipper noise.
 - **Footstep events**: 64-slot SPSC ring; events are consumed at the start of each render
   block and drive an 8-voice fixed pool.
-- **Acoustic snapshots**: double-buffered `PropSnapshot` written by the game thread
-  (`updateAcousticScene`) and consumed by the audio thread. Snapshot changes are
-  **crossfaded over 250 ms** (per-sample gain weights on all taps/surf emitters) so 4 Hz
-  scene updates never click; tap delays use fractional linear interpolation.
+- The game thread publishes an acoustic snapshot into a three-slot buffer.
+  The audio thread finishes an 85 ms crossfade before accepting the newest scene.
+  Tap delays use fractional linear interpolation.
 - **Control rate**: filter coefficients, envelopes, Poisson events and amplitudes update
   every 32 samples (0.67 ms); voices run per sample. Block-size independent and deterministic.
 - **Windows backend**: COM MTA + default render endpoint, WASAPI shared event-driven 20 ms
@@ -81,13 +80,17 @@ game / renderer / sim thread                       audio thread (dedicated)
   continuous bed.
 
 ### 2.2 Spatial shoreline surf emitters
-When `AcousticScene` supplies shoreline emitters (up to 6), each emitter slot has its own
-RNG, 4-band crossover network and delay ring — **decorrelated per-source noise**, not the
-same mono surf buffer shared by all emitters. Each source is shaped into 4 propagation
-bands (250/700/2k/6k Hz centres) and delayed per ear with per-band gains from the
-propagation snapshot. Listener motion relative to each emitter applies a Doppler delay
-drift (`dopplerFrequencyRatio`). When no scene is active the layered ambient bed is used;
-cross-fade between ambient bed and spatial emitters is smoothed (~180 ms).
+Each of the six shoreline emitters has a random stream and a delay ring. Separate
+noise samples drive a 250 Hz low-pass and band-pass filters at 700 Hz, 2 kHz and
+6 kHz. This avoids cancellation between adjacent bands. The wider, higher bands
+receive less drive. The wave envelope excites the low bands first, then the delayed
+wash and foam brighten the highs. The propagation snapshot determines the delay
+and level in each ear. Without a scene the layered ambient bed takes over.
+
+Both ears share one gain above a peak of 0.58, preserving their level difference.
+The soft knee approaches 0.80. This leaves room for peaks between samples when
+the output device converts sample rates. The mix levels are artistic choices.
+They do not represent calibrated sound pressure.
 
 ### 2.3 Wind
 - Relative wind vector combines `windSpeed/windDirRel` with camera velocity
@@ -226,7 +229,7 @@ offline synthesis.
 ### 3.7 Doppler / listener motion
 `dopplerFrequencyRatio` applies `f_obs/f = 1/(1 - v_closing/c)` (clamped 0.85..1.18) to
 spatial surf emitter delay reads when the listener moves relative to an emitter, with the
-delay drift reset on each 4 Hz snapshot update and hidden by the 250 ms crossfade.
+old and new delays continuing independently throughout the 85 ms crossfade.
 
 ---
 
@@ -301,7 +304,7 @@ contact patch, d50, grain density, moisture, water depth, compaction, pan, rocki
     allocation-free in `renderDSP`.
 - Each propagation snapshot traces 96 rays with up to two bounces and six emitter
   visibility tests per bounce. BVH traversal skips entire subtrees on a bounding box
-  miss. The audio engine crossfades snapshots over 250 ms.
+  miss.
 - Each direct path uses a fixed profile of up to 89 points, including endpoints.
   Each mesh gets up to four silhouette searches with at most 16 expansion and
   nine refinement probes apiece. Including direct and split segments, each path
@@ -342,6 +345,13 @@ verify:
   and missing or invalid tile fallback.
 - live engine spatial surf scene smoke: 3 emitters, reflection taps, per-band RT60,
   finite output, peak/RMS bounds.
+
+`python3 tests/run_features.py surf_spectrum` moves a listener past six nearby
+sources and checks that irregular callback blocks reproduce the same samples.
+A 32-tap windowed sinc estimates the waveform at four times the sample rate.
+In this fixture the estimated peaks changed from 1.127 to 0.586 for ordinary
+surf and from 1.735 to 0.775 for storm surf. This test covers these two signals and
+this interpolation filter.
 
 `--live` reports WASAPI status and exits 0 either way (device or silent fallback).
 

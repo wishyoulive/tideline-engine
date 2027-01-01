@@ -515,16 +515,14 @@ struct StepVoice {
     }
 };
 
-inline float softLimit(float x) {
-    // C1 soft knee: linear up to 0.72, asymptote 0.95, hard safety at 0.95.
-    const float th = 0.72f;
-    const float span = 0.23f;
-    float ax = std::fabs(x);
-    if (ax <= th) return x;
-    float e = (ax - th) / span;
-    float y = th + span * (e / (1.0f + e));
-    if (y > 0.95f) y = 0.95f;
-    return x < 0.0f ? -y : y;
+inline float stereoGain(float left,float right) {
+    // Shared gain keeps the interaural level difference of a loud contact.
+    // Leave headroom for peaks between samples during hardware resampling.
+    constexpr float knee=0.58f, span=0.22f;
+    const float peak=std::max(std::abs(left),std::abs(right));
+    if (peak<=knee) return 1;
+    const float excess=peak-knee;
+    return (knee+span*(excess/(excess+span)))/peak;
 }
 
 enum StatusCode : int {
@@ -672,7 +670,7 @@ struct AudioEngine::Impl {
     Rng contactSeeds;
 
     // ---- spatial surf emitters (decorrelated per-source synthesis + band delay rings)
-    Svf srcSplit[kMaxSurfSrc][3];
+    Svf sourceBand[kMaxSurfSrc][kBands];
     OnePole srcTransient[kMaxSurfSrc];
     float surfRing[kMaxSurfSrc][kBands][kSurfRingLen];
     int surfRingPos = 0;
@@ -810,10 +808,9 @@ void AudioEngine::Impl::initDsp(uint32_t sampleRate, uint32_t seed) {
     rainSvfR.set(2600.0f, 0.55f, (float)sr);
 
     for (int i = 0; i < kMaxSurfSrc; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            srcSplit[i][j].reset();
-            float fc = (j == 0) ? 450.0f : (j == 1 ? 1300.0f : 3800.0f);
-            srcSplit[i][j].set(fc, 0.707f, (float)sr);
+        for (int j = 0; j < kBands; ++j) {
+            sourceBand[i][j].reset();
+            sourceBand[i][j].set(acoustics::kBandCenterHz[j], j==0 ? 0.707f : 0.85f, (float)sr);
         }
         srcMod[i] = srcModTarget[i] = 1.0f;
         srcModTimer[i] = (float)sr * (0.3f + 0.7f * (float)(i + 1) / (float)kMaxSurfSrc);
@@ -1206,11 +1203,12 @@ void AudioEngine::Impl::controlUpdate() {
     ampMid    = surfBase * surfMod * 0.85f;
     ampHiss   = surfBase * washMod * 0.16f + foam * 0.045f;
 
-    // spatial per-source band amplitudes (matched to the ambient bed loudness)
-    srcAmps[0] = 4.00f * surfBase * surfMod;
-    srcAmps[1] = 4.00f * surfBase * surfMod;
-    srcAmps[2] = 2.50f * surfBase * washMod + foam * 0.36f;
-    srcAmps[3] = 1.20f * surfBase * washMod + foam * 0.47f;
+    // At fixed Q the bandwidth rises with centre frequency, so a wider
+    // band needs less white-noise drive. Airborne foam brightens the wash.
+    srcAmps[0] = 2.05f * surfBase * surfMod;
+    srcAmps[1] = 0.98f * surfBase * surfMod;
+    srcAmps[2] = 0.42f * surfBase * washMod + foam * 0.06f;
+    srcAmps[3] = 0.14f * surfBase * washMod + foam * 0.08f;
 
     // physically parameterised wind noise amplitude: U_rel^1.5, gusts + turbulence
     float wn = std::min(windTone / 20.0f, 2.0f);
@@ -1480,18 +1478,18 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
         bool doSpatial = (spatialMix > 0.0004f) || (acFading && maxSurf > 0);
         if (doSpatial && maxSurf > 0) {
             for (int ss = 0; ss < maxSurf; ++ss) {
-                float n = srcRng[ss].nextBipolar();
-                float lp1, bp1, hp1, lp2, bp2, hp2, lp3, bp3, hp3;
-                srcSplit[ss][0].tick(n, lp1, bp1, hp1);
-                srcSplit[ss][1].tick(hp1, lp2, bp2, hp2);
-                srcSplit[ss][2].tick(hp2, lp3, bp3, hp3);
-                float mod = srcMod[ss];
-                surfRing[ss][0][surfRingPos] = lp1 * srcAmps[0] * mod;
+                // Independent excitations remove coherent crossover notches.
+                // The low band includes the swell rumble. Bound the top band
+                // instead of feeding unfiltered energy up to Nyquist.
+                for(int b=0;b<kBands;++b) {
+                    float lo,mid,hi;
+                    sourceBand[ss][b].tick(srcRng[ss].nextBipolar(),lo,mid,hi);
+                    surfRing[ss][b][surfRingPos]=(b==0 ? lo : mid)*srcAmps[b]*srcMod[ss];
+                }
                 float body = srcTransient[ss].lp(localEvents[ss],aH);
                 if (std::abs(body)<1e-20f) srcTransient[ss].reset();
-                surfRing[ss][1][surfRingPos] = lp2*srcAmps[1]*mod + body;
-                surfRing[ss][2][surfRingPos] = lp3*srcAmps[2]*mod;
-                surfRing[ss][3][surfRingPos] = hp3*srcAmps[3]*mod + (localEvents[ss]-body);
+                surfRing[ss][1][surfRingPos]+=body;
+                surfRing[ss][3][surfRingPos]+=localEvents[ss]-body;
             }
 
             for (int ss = maxSurf; ss < kMaxSurfSrc; ++ss)
@@ -1733,13 +1731,14 @@ void AudioEngine::Impl::renderDSP(float* out, uint32_t frames) {
         float yR = mixR - dcXR + dcR * dcYR;
         dcXR = mixR; dcYR = yR;
 
-        // ---- master volume + soft limiter (ceiling 0.95) + finite guard
-        float oL = softLimit(yL * masterRef);
-        float oR = softLimit(yR * masterRef);
+        // ---- master volume + linked soft limiter
+        float oL = yL * masterRef;
+        float oR = yR * masterRef;
         if (!std::isfinite(oL)) oL = 0.0f;
         if (!std::isfinite(oR)) oR = 0.0f;
-        out[2 * i] = oL;
-        out[2 * i + 1] = oR;
+        float gain=stereoGain(oL,oR);
+        out[2 * i] = oL*gain;
+        out[2 * i + 1] = oR*gain;
     }
 }
 
