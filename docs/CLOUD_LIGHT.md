@@ -65,3 +65,23 @@ after one sweep. The reference crossed 0.05% after 33 sweeps. Mean absolute
 display RGB error fell from 0.13454 to 0.00778 on a 0–1 scale on the RX 640.
 Manual weather, zero volume and zero sunlight each produced identical
 images with the solver enabled and disabled.
+
+## Cost of the CPU solve
+
+Only cells with extinction store scattering coefficients and moments.
+Clear cells still transmit light and receive diffuse illumination. During
+each sweep, a single horizontal plane stores the outgoing intensity needed
+by the next layer. Axial rays update only the nonzero components.
+
+| Cells with extinction | Sweeps | Original | Sparse storage | Temporary allocation |
+| --- | ---: | ---: | ---: | ---: |
+| 512 | 16 | 2.032 ms | 1.619 ms | 205,312 B |
+| 175 | 16 | 2.022 ms | 0.860 ms | 83,992 B |
+| 47 | 16 | 2.028 ms | 0.558 ms | 37,912 B |
+| 47, default tolerance | 4 | 0.528 ms | 0.145 ms | 37,912 B |
+
+These are medians of 15 alternating blocks of four solves on one i7-7700
+core, GCC 14.2 at `-O2`. The original solve in `e321e60` allocated 208,896
+bytes in every case. The 175-cell case is the seeded fixture in
+`tests/cloud_light.cpp`. The measured work runs on weather updates or
+changes to the sun or the selected lighting model. It excludes GPU time.
