@@ -72,6 +72,8 @@ CASES = {
     "forest_stand": ["tests/forest_stand.cpp", "src/world/forest_stand.cpp", "src/world/surface_plants.cpp", *WORLD, *PLANTS],
     "forest_view": ["tests/forest_view.cpp", "src/render/forest_view.cpp", "src/physics/engine/succession.cpp", *PLANTS],
     "forest_mesh": ["tests/forest_mesh.cpp", "src/render/forest_mesh.cpp"],
+    "tree_form": ["tests/tree_form.cpp", "src/render/forest_mesh.cpp",
+                  "src/physics/engine/woody_contact.cpp", *PLANTS],
     "ground_mesh": ["tests/ground_mesh.cpp", "src/render/ground_mesh.cpp"],
     "ground_cover": ["tests/ground_cover.cpp", "src/world/ground_cover.cpp", *WORLD],
     "litter": ["tests/litter.cpp", "src/render/litter.cpp"],

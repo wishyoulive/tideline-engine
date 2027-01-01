@@ -74,7 +74,7 @@ int main() {
             {LeafShape::GrassBlade,0.40f+0.82f*random(),0.020f+0.014f*random(),0.62f},
             {LeafShape::BroadLeaf,leaf,leaf*(0.62f+0.28f*random()),0.68f},
             {LeafShape::PalmFrond,palm,palm*(0.27f+0.08f*random()),0.52f},
-            {LeafShape::PineCluster,pine,pine*0.72f,0.68f},
+            {LeafShape::PineCluster,pine,pine*(i%2?.72f:.50f),.68f},
             {LeafShape::FlowerCluster,0.075f+0.055f*random(),0.07f+0.05f*random(),0},
             {LeafShape::SeedHead,0.42f+0.26f*random(),0.03f,0},
             {LeafShape::CoconutCluster,0.38f+0.17f*random(),0.30f,0},

@@ -1,6 +1,7 @@
 #pragma once
 #include "core/math.h"
 #include "physics/engine/foliage.h"
+#include "physics/engine/tree_form.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -257,29 +258,35 @@ struct OrganMesh {
         // the crown, an older one curves back under the weight of its pinnae.
         constexpr int segments=12;
         std::array<Knot,segments+1> rows;
-        float rise=0.072f+0.26f*age+0.13f*random();
-        float arc=0.82f+1.34f*age+0.62f*(random()-0.5f);
-        float twist=(random()-0.5f)*0.88f;
+        float rise=float(phys::fol::tree::frondRise(age))+.09f*(random()-.5f);
+        float arc=float(phys::fol::tree::frondArc(age))+.38f*(random()-.5f);
+        float twist=(random()-0.5f)*1.06f;
+        float sweepTip=(random()-0.5f)*0.39f;
         V3 p{};
         for(int k=0; k<=segments; ++k) {
             float t=float(k)/segments;
             float tMid=std::max(0.0f,t-0.5f/segments);
-            float angle=rise-arc*tMid*(0.64f+0.36f*tMid);
-            V3 dir{0,std::cos(angle),std::sin(angle)};
+            float angle=rise-arc*float(phys::fol::tree::frondBend(tMid));
+            float yaw=sweepTip*tMid;
+            V3 dir{std::sin(yaw)*std::cos(angle),std::cos(yaw)*std::cos(angle),std::sin(angle)};
             if(k) p+=dir*(lengthM/segments);
             float torsion=twist*t;
-            V3 across{std::cos(torsion),-dir.z*std::sin(torsion),dir.y*std::sin(torsion)};
-            rows[k]={p,across*(lengthM*(0.016f-0.015f*t)),t};
+            V3 right{std::cos(yaw),-std::sin(yaw),0};
+            V3 across=right*std::cos(torsion)+cross(right,dir)*std::sin(torsion);
+            // The base embraces the swollen bole before it narrows to
+            // a pliable petiole. Keep the sheath on the same moving rib.
+            float sheath=.026f*(1-smoothstep(0,.13f,t));
+            rows[k]={p,across*(lengthM*(0.016f-0.015f*t+sheath)),t};
         }
         strip(rows,3.25f+0.125f*age,1.1f,0.29f,0.95f);
 
         // Distinct insertions on either side of each knot follow its actual
         // straight segment. All pinnae therefore stay attached during motion.
-        int count=std::clamp(int(lengthM*11.5f),26,48);
+        int count=std::clamp(int(lengthM*10.1f),26,42);
         float twistPhase=random()*TAU;
         for(int side : {-1,1}) for(int k=0; k<count; ++k) {
             float u=(k+0.52f+0.20f*side+0.48f*(random()-0.5f))/count;
-            float t=0.095f+0.89f*u;
+            float t=0.069f+0.92f*u;
             int a=int(segments*t);
             float s=segments*t-a;
             V3 root=mix(rows[a].centre,rows[a+1].centre,s);
@@ -287,7 +294,7 @@ struct OrganMesh {
             V3 lateral=normalize(mix(rows[a].edge,rows[a+1].edge,s));
             V3 up=normalize(cross(lateral,axis));
             float profile=std::sqrt(std::max(0.0f,std::sin(PI*(0.035f+0.96f*u))));
-            float len=widthM*(0.56f+random()*0.18f)*profile;
+            float len=widthM*(0.56f+random()*0.18f)*profile*(1.13f-.26f*u);
             // Neighbours form smaller, wind-combed groups with occasional
             // gaps where a brittle leaflet has broken below the tip.
             float comb=std::sin(twistPhase+k*0.93f+side*1.27f);
@@ -295,9 +302,9 @@ struct OrganMesh {
             float sweep=0.26f+u*u*0.76f+0.25f*comb+0.26f*random();
             V3 fwd=normalize(lateral*float(side)+axis*sweep);
             float opening=0.54f-0.36f*age+0.19f*comb+0.30f*(random()-0.5f);
-            float fall=0.90f+age*0.43f+0.58f*random();
+            float fall=0.77f+age*0.47f+0.53f*random();
             float roll=0.60f*comb+0.65f*(random()-0.5f);
-            float width=(0.302f+0.15f*random())*lengthM/count*(0.54f+0.46f*profile);
+            float width=(0.292f+0.15f*random())*lengthM/count*(0.54f+0.46f*profile);
             V3 edge=normalize(cross(fwd,up));
             std::array<Knot,4> blade;
             V3 centre=root;
@@ -317,38 +324,51 @@ struct OrganMesh {
     }
 
     void pine() {
-        // A spiral of tapering needle bundles surrounds a woody short shoot.
-        V3 axis{0.0f,0.78f,-0.12f};
-        V3 twig=axis*lengthM;
-        V3 edge{0.011f*lengthM,0,0};
-        strip(std::array<Knot,2>{{{{},edge,0},{twig,edge*0.45f,1}}},4.25f,0.65f,0.4f,0.83f);
-        float phase=random()*TAU;
-        constexpr int bundles=15;
-        for(int k=0;k<bundles;++k) {
-            float t=(k+0.33f)/bundles;
-            float phi=phase+2.39996323f*k;
-            V3 lateral{std::cos(phi),0,std::sin(phi)};
-            V3 v=normalize(lateral*(1-t*0.68f)+axis*(0.45f+t));
-            V3 right=normalize(cross(v,lateral-0.4f*axis));
-            float len=lengthM*(0.47f+random()*0.25f)*(1-t*t*0.5f);
-            V3 base=twig*t;
-            // Paired fascicles share one sheath. A triangular bundle has
-            // one-sided area halfWidth * length. Distribute the modeled
-            // needle area between them without adding a second layer.
-            float half=widthM*lengthM*0.68f/(2*bundles*len);
-            V3 normal=normalize(cross(right,v));
-            V3 spread=right*half;
-            float density=0.42f+0.22f*t;
-            uint32_t a=vertex(base-spread,normalize(normal+right*0.55f),0,0,4,density);
-            uint32_t b=vertex(base+spread,normalize(normal-right*0.55f),1,0,4,density);
-            float fork=1.2f+1.95f*random();
-            // Splay the pair out of plane. Coplanar tips on opposite sides
-            // of this axis would still overlap near their shared base.
-            float splay=0.09f+0.15f*random();
-            V3 dir1=normalize(v+normal*splay),dir2=normalize(v-normal*splay);
-            uint32_t c=vertex(base+dir1*(0.93f*len)-spread*fork,cross(right,dir1),0.5f,1,4,0.92f);
-            uint32_t d=vertex(base+dir2*(1.07f*len)+spread*fork,cross(right,dir2),0.5f,1,4,0.99f);
-            solid({a,b,c,a,b,d});
+        // The leading shoot bears four three-needle sheaths. Each
+        // lateral has two pairs and a triplet, for 26 tips overall.
+        constexpr int tips=26;
+        V3 up{0,0,1};
+        V3 twig=V3{.11f*(random()-.5f),.71f,.17f*(random()-.55f)}*lengthM;
+        auto shoot=[&](V3 root,V3 stem,int count,float radius){
+            V3 axis=normalize(stem),side=normalize(cross(axis,up)),upper=cross(side,axis);
+            V3 edge=side*(lengthM*radius);
+            strip(std::array<Knot,2>{{{root,edge,0},{root+stem,edge*.4f,1}}},4.25f,.65f,.4f,.83f);
+            float phase=random()*TAU;
+            for(int k=0;k<count;++k){
+                float t=(k+.43f)/count;
+                float phi=phase+2.39996323f*k;
+                V3 lateral=side*std::cos(phi)+upper*std::sin(phi);
+                V3 v=normalize(lateral*(1-t*.59f)+axis*(.48f+t));
+                V3 right=normalize(cross(v,lateral-axis*.4f));
+                float len=lengthM*(.43f+random()*.22f)*(1-t*t*.33f);
+                V3 base=root+stem*t;
+                // Half width times length is the one-sided area of a
+                // triangular bundle. Reserve the remaining area for wood.
+                float half=widthM*lengthM*.655f/(tips*len);
+                V3 normal=normalize(cross(right,v));
+                V3 spread=right*half;
+                float density=0.42f+0.22f*t;
+                uint32_t a=vertex(base-spread,normalize(normal+right*0.55f),0,0,4,density);
+                uint32_t b=vertex(base+spread,normalize(normal-right*0.55f),1,0,4,density);
+                float fork=1.78f+1.71f*random();
+                // Splay the tips out of plane around the shared sheath.
+                float splay=.25f+.21f*random();
+                V3 dir1=normalize(v+normal*splay),dir2=normalize(v-normal*splay);
+                uint32_t c=vertex(base+dir1*(0.93f*len)-spread*fork,cross(right,dir1),0.5f,1,4,0.92f);
+                uint32_t d=vertex(base+dir2*(1.07f*len)+spread*fork,cross(right,dir2),0.5f,1,4,0.99f);
+                solid({a,b,c,a,b,d});
+                if(count==4 || k==2){
+                    auto e=vertex(base+v*len,normal,.5f,1,4,.96f);
+                    solid({a,b,e});
+                }
+            }
+        };
+        shoot({},twig,4,.009f);
+        float side=random()>.5f?1.f:-1.f;
+        for(int k=0;k<2;++k){
+            V3 lateral{side*(.24f+.11f*random()),.28f+.06f*random(),.22f*(random()-.28f)};
+            shoot(twig*(.18f+.25f*k),lateral*lengthM,3,.006f);
+            side=-side;
         }
     }
 
@@ -555,7 +575,7 @@ struct OrganMesh {
         switch(shape) {
             case GrassBlade: grass(); break;
             case BroadLeaf: broadLeaf(); break;
-            case PalmFrond: palm(smoothstep(1,14,float(leafIndex))); break;
+            case PalmFrond: palm(float(phys::fol::tree::frondAge(leafIndex))); break;
             case PineCluster: pine(); break;
             case FlowerCluster: blossom(); break;
             case SeedHead: grains(); break;

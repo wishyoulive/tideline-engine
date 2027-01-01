@@ -1,4 +1,5 @@
 #include "world/forest_stand.h"
+#include "physics/engine/tree_form.h"
 #include "world/surface_plant_sites.h"
 #include <cmath>
 
@@ -38,11 +39,10 @@ std::vector<ForestTree> forestStand(
         // Fit to the mature internodes and outer leaf tips of initPlant.
         // Age affects early growth. Transient cloud reduces evaporative
         // demand without moving roots or selecting another species.
-        double age=std::min(1.,p.ageDays/600);
         double water=std::clamp(site.moisture+0.08*(std::clamp(cloud,0.,1.)-0.16),0.,1.);
-        double vigor=(0.90+0.10*age)*(0.92+0.10*site.moisture);
-        double h=(palm?8.0:6.13)*vigor*(0.89+0.22*phys::hashToUnit(phys::splitmix64(p.seed)));
-        double r=(palm?4.5:2.16)*vigor*(0.83+0.34*phys::hashToUnit(phys::splitmix64(p.seed+1u)));
+        auto scale=phys::fol::tree::scale(p.seed,p.ageDays,site.moisture);
+        double h=(palm?8.0:6.13)*scale.height;
+        double r=(palm?4.5:2.16)*scale.radius;
         result.push_back({p,float(h),float(r),float(water)});
     }
     std::sort(result.begin(),result.end(),[](const ForestTree& a,const ForestTree& b){

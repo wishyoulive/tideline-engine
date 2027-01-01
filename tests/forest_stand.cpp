@@ -1,4 +1,5 @@
 #include "world/forest_stand.h"
+#include "physics/engine/tree_form.h"
 #include "world/surface_relief.h"
 #include "world/surface_river.h"
 #include "world/world.h"
@@ -180,6 +181,11 @@ void rejection(const PlanetTerrain& planet) {
 } // namespace
 
 int main(){
+    for(uint32_t key:{0u,1u,1337u,0x1927db51u,0xffffffffu}){
+        auto size=tree::scale(key,600,0);
+        CHECK(size.height==.92*(.89+.22*hashToUnit(splitmix64(key))));
+        CHECK(size.radius==.92*(.83+.34*hashToUnit(splitmix64(key+1u))));
+    }
     PlanetTerrain planet(PlanetParams{.seed=splitmix64(seed),.detailSeed=splitmix64(seed+1)});
     woodland(planet,region({45,-30}),Species::CoastalPine);
     woodland(planet,region({0,-15}),Species::CoconutPalm);

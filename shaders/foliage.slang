@@ -137,8 +137,22 @@ VSOut foliage_vs_main(VSIn i) {
     return o;
 }
 
+// Each tapered bundle represents finer, paired needles. Cut alternating
+// slots at its margins only while the comb projects to several pixels.
+// Keep its central axis solid in both the colour and the shadow passes.
+void needleCoverage(VSOut i) {
+    if (i.extra.z!=4.0) return;
+    float across=abs(2.0*i.uv.x-1.0);
+    float edge=across/max(0.08,1.0-i.uv.y);
+    float comb=7.5*i.uv.y-1.23*across+0.71*i.uv.x;
+    float resolved=1.0-smoothstep(.26,.85,fwidth(comb));
+    float split=.86*resolved*smoothstep(.15,.92,edge);
+    if (abs(frac(comb)-.5)*2.0<split) discard;
+}
+
 [shader("fragment")]
 void foliage_depth_fs_main(VSOut i) {
+    needleCoverage(i);
 }
 
 #include "foliage_optics.slang"
@@ -249,6 +263,7 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
     float2 footprint = abs(du)+abs(dvUV);
     float3 dp = ddx(wp)*dvUV.y - ddy(wp)*du.y;
     float orientation = sign(du.x*dvUV.y-du.y*dvUV.x);
+    needleCoverage(i);
     float wet = 0.0;
     float3 emitted = 0.0;
     Tissue m;

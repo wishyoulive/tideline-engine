@@ -1,6 +1,7 @@
 // Engine-owned procedural foliage: cellular tissue growth, physiology, biomechanics and weather response.
 #include "physics/engine/foliage.h"
 #include "physics/engine/range_workers.h"
+#include "physics/engine/tree_form.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -252,7 +253,76 @@ struct GrowthState {
     int stemCursor = 0;
     int baseStem = -1;
     std::vector<int> branchTips;
+    tree::Scale scale{};
+    tree::Habit habit{};
 };
+
+// The meristem can stop at different internode counts. Fit the completed
+// axis once, before computing mass, strength or the first contact pose.
+// Keep the generated internode ratios, node IDs and fruit indices.
+void finishTree(Plant& p,const GrowthState& gs){
+    const bool palm=p.species==Species::CoconutPalm;
+    double length=0;
+    for(size_t i=2;i<p.nodes.size();++i)
+        if(p.nodes[i].kind==NodeKind::Stem) length+=p.nodes[i].length;
+    if(!(length>0)) return;
+    const auto& habit=gs.habit;
+    const V3d out{std::cos(habit.heading),0,std::sin(habit.heading)};
+    const auto axis=[&](double t){
+        return V3d{0,(palm?tree::palmStem:tree::pineStem)*gs.scale.height*t,0}+
+            (out*(habit.lean*t*(.62+.38*t))+cross(out,{0,1,0})*(habit.bow*4*t*(1-t)))*gs.scale.radius;
+    };
+    const auto radius=[&](double t){
+        double r=palm?.20-.084*t+.056*smooth(.84,1,t):.17-.136*t;
+        return r*(.5+.5*gs.scale.radius);
+    };
+    Q previous;
+    double t=0,ratio=1;
+    unsigned leaders=0;
+    int branch=-1;
+    for(size_t id=2;id<p.nodes.size();++id){
+        auto& n=p.nodes[id];
+        if(n.kind==NodeKind::Stem){
+            double end=t+n.length/length;
+            V3d segment=axis(end)-axis(t);
+            Q pose=qFromYTo(segment);
+            double volume=n.length*std::pow(n.radiusBase+n.radiusTip,2);
+            ratio=len(segment)/n.length;
+            n.length*=ratio;
+            n.radiusBase=radius(t);
+            n.radiusTip=radius(end);
+            n.attach[1]=n.parent<0?0:p.nodes[n.parent].length;
+            qToNode(qmul(qconj(previous),pose),n.restQuat);
+            // Same mean-radius cylinder used by addStemTissueCells.
+            double change=n.length*std::pow(n.radiusBase+n.radiusTip,2)/volume;
+            for(uint32_t i=0;i<n.cellCount;++i) p.cells[n.firstCell+i].volume*=change;
+            previous=pose;
+            t=end;
+        } else if(n.parent>=0 && p.nodes[n.parent].kind==NodeKind::Stem){
+            // The builder emits each whorl before the following internode.
+            n.attach[1]*=ratio;
+            qToNode(qmul(qconj(previous),qFromNode(n.restQuat)),n.restQuat);
+        } else if(!palm && n.kind==NodeKind::Leaf && n.parent>=0 && n.parent!=branch &&
+                  p.nodes[n.parent].parent==gs.stemCursor && p.leaves[n.leafIndex].shape==LeafShape::PineCluster){
+            // Lateral needles usually fill the entire cluster budget. Give
+            // the first spray of each upper bough to the terminal shoot.
+            branch=n.parent;
+            n.parent=gs.stemCursor;
+            auto& leaf=p.leaves[n.leafIndex];
+            leaf.restPitch=leaders?.76:.06;
+            leaf.restYaw=habit.phase+tree::goldenAngle*leaders;
+            leaf.length=n.length=gs.scale.height*(leaders?.45:.53);
+            leaf.width=leaf.length*.72;
+            leaf.area=leaf.length*leaf.width*.68;
+            n.dragArea=n.effectiveDrag=leaf.area*.34;
+            n.attach[1]=p.nodes[n.parent].length*(leaders?.85:1.);
+            const double s=std::sin(leaf.restPitch);
+            qToNode(qFromYTo({s*std::cos(leaf.restYaw),std::cos(leaf.restPitch),
+                              s*std::sin(leaf.restYaw)}),n.restQuat);
+            ++leaders;
+        }
+    }
+}
 
 void buildPalmStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int frondTarget){
     if((int)p.nodes.size() == 0 || gs.stage == 0){
@@ -290,12 +360,14 @@ void buildPalmStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int fro
         for(size_t i = 0; i < p.leaves.size(); ++i) fronds++;
         if(fronds < frondTarget){
             // phyllotaxis spiral around crown
-            double yaw = fronds * 2.39996323 + rng.range(-0.18, 0.18);
-            double pitch = (fronds < 4) ? rng.range(0.35, 0.80) : rng.range(0.95, 1.48); // older lower fronds droop
-            if(fronds < 2) pitch = rng.range(0.30, 0.68);
-            double len = rng.range(2.9, 4.4) * (1.0 - 0.10 * (fronds / (double)std::max(1, frondTarget)));
-            double wid = len * rng.range(0.27, 0.35);
-            addLeaf(p, parent, LeafShape::PalmFrond, len, wid, 0.0022, pitch, yaw, 0.92, rng);
+            double age=tree::frondAge(fronds);
+            double yaw=gs.habit.phase+fronds*tree::goldenAngle+rng.range(-.14,.14);
+            double pitch=tree::frondPitch(age)+rng.range(-.09,.09);
+            if(fronds<2) pitch+=rng.range(-.045,.045);
+            double spread=fronds<3?gs.scale.height:gs.scale.radius;
+            double len=(fronds==0?rng.range(3.47,3.66):rng.range(3.72,4.36))*(1.-.075*age)*spread;
+            double wid=len*rng.range(.30,.37);
+            addLeaf(p,parent,LeafShape::PalmFrond,len,wid,.0022,pitch,yaw,.99-.54*age,rng);
             // crown bole cells around attachment (short petiole tissue)
             int pn = (int)p.nodes.size() - 1;
             p.nodes[pn].woodFrac = 0.15;
@@ -339,25 +411,42 @@ void buildPineStep(Plant& p, GrowthState& gs, Rng& rng, int trunkTarget, int bra
             gs.stemCursor = n;
             // lateral branches on upper trunk nodes
             if(stems >= 2 && stems < trunkTarget){
+                const int whorl=stems-2;
+                const double high=sat(whorl/6.);
+                const double reach=tree::reach(high);
                 int nb = 3 + (int)(rng.unit() * 2.0);
                 for(int b = 0; b < nb; ++b){
-                    double yaw = (6.2831853 * b / nb) + rng.range(-0.35, 0.35);
-                    double tilt = rng.range(0.95, 1.25) * (1.0 - 0.15 * t);
+                    double yaw=gs.habit.phase+whorl*tree::goldenAngle+2*PI*b/nb+rng.range(-.22,.22);
+                    double tilt=1.56-.52*high*high+rng.range(-.19,.19);
                     V3d dir{std::sin(tilt) * std::cos(yaw), std::cos(tilt), std::sin(tilt) * std::sin(yaw)};
-                    double bl = rng.range(1.0, 2.0) * (1.15 - 0.55 * t);
-                    double br = 0.035 * (1.0 - 0.35 * t);
-                    int bn = addNode(p, n, NodeKind::Branch, bl, br, br * 0.45, V3d{0, p.nodes[n].length * rng.range(0.25, 0.9), 0},
-                                     qFromYTo(dir), 0.04);
+                    double bl=(reach-.57*std::sqrt(reach*.51))*rng.range(.86,1.09)*gs.scale.radius;
+                    double br=.041*(1.-.46*high)*(.5+.5*gs.scale.radius);
+                    const Q frame=qFromYTo(dir);
+                    int bn=addNode(p,n,NodeKind::Branch,bl,br,br*.45,
+                                   {0,p.nodes[n].length*rng.range(.22,.96),0},frame,.04);
                     addStemTissueCells(p, (uint32_t)bn, bl, br, br * 0.45, 0.80);
                     gs.branchTips.push_back(bn);
-                    // needle clusters along outer half
+                    // Stagger short shoots along both sides and point the
+                    // terminal one outwards. Upper shoots turn towards sky.
                     int clusters = 3 + (int)(rng.unit() * 3.0);
                     for(int c = 0; c < clusters; ++c){
-                        double yaw2 = rng.range(0, 6.2831853);
-                        double pitch = rng.range(0.45, 1.25);
-                        double cl = rng.range(0.38, 0.68);
-                        addLeaf(p, bn, LeafShape::PineCluster, cl, cl * 0.72, 0.0014, pitch, yaw2,
-                                rng.range(0.3, 0.98), rng);
+                        bool terminal=c+1==clusters;
+                        double side=terminal?0.:((c+b)%2?1.:-1.);
+                        double az=yaw+side*(1.16-.28*c/clusters)+rng.range(-.17,.17);
+                        double lift=(terminal?.44:(c+b)%2?-.15:.47)+.28*high+rng.range(-.24,.27);
+                        V3d shoot=norm({std::cos(az),lift,std::sin(az)});
+                        V3d local=qrot(qconj(frame),shoot);
+                        double cl=rng.range(.72,.94)*(1.-.27*high*high)*gs.scale.radius;
+                        double attach=(c+rng.range(.58,.96))/clusters;
+                        // A long shoot has more gaps between its sprays
+                        // than the compact leader. Account for those in
+                        // one-sided needle area, drag and light extinction.
+                        int leaf=addLeaf(p,bn,LeafShape::PineCluster,cl,cl*.50,.0014,
+                                         std::acos(clampd(local.y,-1,1)),std::atan2(local.z,local.x),attach,rng);
+                        // Roll the lateral fan about its shoot, keeping the
+                        // upper face on the sky side of the tilted bough.
+                        qToNode(qmul(qconj(frame),qFromZY(V3d{0,1,0}-shoot*shoot.y,shoot)),
+                                p.nodes[p.leaves[leaf].node].restQuat);
                     }
                 }
             }
@@ -588,6 +677,24 @@ constexpr double structuralC=0.45;
 constexpr double cotyledonLength=.033;
 constexpr double latentHeat=2.45e6; // J/kg evaporated
 
+double organHeight(const Plant& p,const SkeletonNode& n){
+    const double base=n.worldPos[1]-p.y;
+    if(n.kind!=NodeKind::Leaf || p.leaves[n.leafIndex].shape!=LeafShape::PalmFrond)
+        return base+n.length;
+    // The long, low fronds are not vertical rods. Integrate two half
+    // lengths of the same curved midrib used for the visual crown.
+    const auto& q=n.worldQuat;
+    const double y=1-2*(q[0]*q[0]+q[2]*q[2]), z=2*(q[1]*q[2]-q[0]*q[3]);
+    const double age=tree::frondAge(n.leafIndex);
+    double height=base,top=base;
+    for(double t:{.25,.75}){
+        const double angle=tree::frondRise(age)-tree::frondArc(age)*tree::frondBend(t);
+        height+=.5*n.length*(y*std::cos(angle)+z*std::sin(angle));
+        top=std::max(top,height);
+    }
+    return top;
+}
+
 // Rebuild storage and conductance only for new organs. Leaf water, stem
 // capacitance and root hair area depend on the actual local cell volumes.
 void buildTissue(Plant& p,size_t i,double tempC){
@@ -667,7 +774,7 @@ void buildTissue(Plant& p,size_t i,double tempC){
     p.waterKg+=t.waterKg;
     n.massKg=t.biomassKg+t.waterKg;
     if(n.kind!=NodeKind::Root)
-        p.height=std::max(p.height,n.worldPos[1]-p.y+n.length);
+        p.height=std::max(p.height,organHeight(p,n));
 }
 
 void updateCrown(Plant& p){
@@ -860,6 +967,11 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
     ensureInitialCells(p, env);
     GrowthState gs;
     Species sp = p.species;
+    const bool treePlant=sp==Species::CoconutPalm || sp==Species::CoastalPine;
+    if(treePlant){
+        gs.scale=tree::scale(place.seed,place.ageDays,envIn.soilMoisture);
+        gs.habit=tree::habit(sp==Species::CoconutPalm,place.seed>>16);
+    }
     // Generate an age-specific initial condition. The initial tissue and
     // soluble reserves are accounted for separately from all live fluxes.
     int days = (place.ageDays > 0.0) ? (int)clampd(place.ageDays,1.0,1e7) :
@@ -925,6 +1037,11 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
         }
         for(size_t j=existing;j<p.cells.size();++j)
             p.cells[j].age=(steps-day)*86400.;
+    }
+    if(treePlant && gs.stage>=2){
+        // The two embryonic nodes remain in the list until tissue transfer.
+        // Exclude their lengths and volumes from the permanent axis.
+        finishTree(p,gs);
     }
     // Apply bounded maturation once per cell. Advancing the target every
     // day made xylem and stored fruit expand exponentially even after maturity.
@@ -1696,7 +1813,7 @@ bool release(Plant& p,uint32_t root,std::vector<ShedBranch>* branches,uint32_t p
     p.height=p.leafArea=0;
     double health=0,pressure=0;
     for(const auto& n:p.nodes) if(!n.separated() && n.kind!=NodeKind::Root && n.massKg>0){
-        p.height=std::max(p.height,n.worldPos[1]-p.y+n.length);
+        p.height=std::max(p.height,organHeight(p,n));
         if(n.kind!=NodeKind::Leaf) continue;
         const auto& leaf=p.leaves[n.leafIndex];
         p.leafArea+=leaf.area;

@@ -1,12 +1,14 @@
 #include "render/forest_mesh.h"
 #include "core/math.h"
+#include "physics/engine/tree_form.h"
 #include <array>
 #include <utility>
 
 namespace tl {
 namespace {
 constexpr V3 up{0,1,0};
-constexpr float goldenAngle=2.39996323f;
+namespace tree=phys::fol::tree;
+constexpr float goldenAngle=float(tree::goldenAngle);
 
 V3 radial(float angle) { return {std::cos(angle),0,std::sin(angle)}; }
 V3 pos(const ForestVertex& v) { return {v.x,v.y,v.z}; }
@@ -82,8 +84,8 @@ struct Stem {
 };
 
 void trunk(Mesh& mesh,const Stem& stem,unsigned lod) {
-    const int sides=std::array{10,6,3,3}[lod];
-    const int bands=std::array{11,5,2,1}[lod];
+    const int sides=std::array{9,5,3,3}[lod];
+    const int bands=std::array{10,5,2,1}[lod];
     mesh.kind=0;
     float distance=0;
     for(int i=0;i<=bands;++i){
@@ -119,7 +121,7 @@ struct Bough {
 void branch(Mesh& mesh,const Bough& b) {
     mesh.kind=0;
     float radius=0.026f+0.006f*b.reach;
-    constexpr int sides=4,bands=3;
+    constexpr int sides=3,bands=3;
     for(int k=0;k<=bands;++k) {
         float t=0.31f*k;
         V3 dir=b.tangent(t), n=normalize(cross(b.side,dir));
@@ -154,7 +156,7 @@ void spray(Mesh& mesh,V3 start,V3 axis,V3 side,float span,float baseFlex,float t
 void needles(Mesh& mesh,const Bough& b,unsigned lod,int j,RNG& rng) {
     mesh.kind=1;
     const float shade=rng.range(0.85f,1);
-    const float spread=b.span*(lod==0 ? 0.47f : lod==1 ? 0.84f : 1.23f);
+    const float spread=b.span*(lod==0 ? 0.42f : lod==1 ? 0.79f : 1.13f);
     const float roll=rng.range(-0.38f,0.38f);
     V3 side=b.side*std::cos(roll)+up*std::sin(roll);
     V3 start=lod ? b.root : mix(b.root,b.axis(0.31f),0.12f/0.31f);
@@ -170,7 +172,7 @@ void needles(Mesh& mesh,const Bough& b,unsigned lod,int j,RNG& rng) {
         float t=rows==1?0.60f:std::array{0.35f,0.62f,0.84f}[k];
         float width=spread*(rows==1?1.f:std::array{0.68f,1.f,0.68f}[k]);
         V3 n=normalize(cross(side,b.tangent(t)));
-        V3 centre=b.axis(t)+up*((lod==2 ? 0.92f:0.53f)*width);
+        V3 centre=b.axis(t)+up*((lod==2 ? 0.92f:lod==1?.41f:.53f)*width);
         row=mesh.fold(row,centre,side*width,n,(lod==2 ? 1.08f:0.8f)*width,t,shade*(0.55f+0.4f*t),
                       Bough::flex(t),k==0);
     }
@@ -178,36 +180,48 @@ void needles(Mesh& mesh,const Bough& b,unsigned lod,int j,RNG& rng) {
     if(lod==2) return;
     // Connect every short shoot to an interpolated point on its actual
     // supporting segment, including the same interpolation of wind weight.
-    const int shoots=lod ? 6 : 20;
+    constexpr int shoots=20;
     for(int k=0;k<shoots;++k) {
         float t=0.09f+0.84f*(k+rng.range(0.18f,0.82f))/shoots;
         float sign=k%2 ? 1.f:-1.f;
         V3 forward=b.tangent(t);
-        float spreadAngle=rng.range(-0.18f,1.45f);
-        V3 out=side*(sign*std::cos(spreadAngle))+up*(std::sin(spreadAngle)+(lod ? 0.085f:0.f));
+        // Combed lateral fans, with the younger shoots at the tip
+        // turning up. Leave windows between the whorls in side view.
+        float spreadAngle=rng.range(-.24f,1.24f)+.15f*t;
+        V3 out=side*(sign*std::cos(spreadAngle))+up*std::sin(spreadAngle);
         float along=b.reach*std::min(1.08f-t,rng.range(0.09f,0.31f));
-        V3 axis=forward*along+out*(b.span*rng.range(0.80f,1.45f));
-        V3 across=normalize(cross(axis,up)+up*rng.range(-0.38f,0.38f));
-        float width=b.span*rng.range(0.21f,0.39f);
+        V3 axis=forward*along+out*(b.span*rng.range(0.83f,1.34f)*(1.09f-.26f*t*t));
+        V3 across=normalize(cross(axis,up)+up*rng.range(-0.28f,0.28f));
+        float width=b.span*rng.range(.215f,.397f);
         if(lod) {
-            V3 mid=b.axis(0.60f)+up*(0.53f*spread);
+            // Reuse six of the twenty tips in the lower resolution
+            // silhouette, keeping the same azimuth, roll and sweep.
+            if(k%3!=1 || k>16) continue;
+            V3 mid=b.axis(0.60f)+up*(.41f*spread);
             V3 a=t<0.60f ? mix(start,mid,t/0.60f) : mix(mid,end,(t-0.60f)/0.4f);
             float flex=t<0.6f ? Bough::flex(0.6f)*(t/0.6f):
                                 mixf(Bough::flex(0.6f),0.49f,(t-0.6f)/0.4f);
-            mesh.diamond(a,a+axis*0.56f,across*(1.79f*width),a+axis,
+            mesh.diamond(a,a+axis*0.56f,across*(2.09f*width),a+axis,
                          normalize(cross(across,axis)),shade,0.41f+0.34f*t,flex);
         } else {
             float lo=std::min(2.f,std::floor(t/0.31f))*0.31f,hi=lo+0.31f;
             float u=(t-lo)/0.31f;
             V3 a=mix(b.axis(lo),b.axis(hi),u);
             float flex=mixf(Bough::flex(lo),Bough::flex(hi),u);
-            spray(mesh,a,axis,across,width,flex,0.31f+0.30f*t,shade,true);
+            // The smallest peripheral sprays are only a few pixels
+            // wide at the first transition. Keep their tip and shoulders
+            // but use a single sloping plane between the folded fans.
+            if(k%3==0){
+                V3 n=normalize(cross(across,axis));
+                mesh.diamond(a,a+axis*.51f+n*(.25f*width),normalize(cross(axis,n))*width,
+                             a+axis,n,shade,.31f+.30f*t,flex);
+            } else spray(mesh,a,axis,across,width,flex,.31f+.30f*t,shade,true);
         }
     }
 }
 
 void pine(Mesh& mesh,const Stem& stem,unsigned lod,unsigned variant,RNG& rng) {
-    const float phase=rng.f()*TAU;
+    const float phase=float(tree::habit(false,variant).phase);
     constexpr float height=6.13f;
     if(lod==3) {
         // The coarsest crowns still have volume and a broken silhouette
@@ -220,9 +234,9 @@ void pine(Mesh& mesh,const Stem& stem,unsigned lod,unsigned variant,RNG& rng) {
                               stem.axis(0.61f+0.23f*layer);
             float step=TAU/nside, offset=phase+layer*goldenAngle;
             auto edge=[&](int i){
-                float h=0.252f+0.199f*layer+0.069f*std::sin(i*3.2f+offset);
+                float h=0.218f+0.224f*layer+0.063f*std::sin(i*3.2f+offset);
                 return stem.axis(h)+radial(offset+i*step)*
-                    ((1.98f-0.45f*layer)*(1+0.11f*std::sin(i*5.1f+offset)));
+                    ((1.98f-0.5f*layer)*(1+0.11f*std::sin(i*5.1f+offset)));
             };
             auto apex=mesh.vertex(tip,up,0.5f,1,0.81f+0.085f*layer,0.1f);
             for(int i=0;i<=nside;++i) {
@@ -241,12 +255,12 @@ void pine(Mesh& mesh,const Stem& stem,unsigned lod,unsigned variant,RNG& rng) {
         float t=whorl/6.f;
         for(int j=0;j<count;++j) {
             float yaw=phase+goldenAngle*whorl+TAU*j/count+rng.range(-0.28f,0.28f);
-            float h=0.244f+0.67f*t+rng.range(-0.047f,0.047f);
-            float reach=(1.96f-1.37f*t*(0.7f+0.3f*t))*rng.range(0.86f,1.10f);
-            float lift=rng.range(-0.08f,0.34f)+0.29f*t;
+            float h=0.216f+0.693f*t+rng.range(-0.036f,0.036f);
+            float reach=float(tree::reach(t))*rng.range(0.88f,1.09f);
+            float lift=rng.range(-0.124f,0.23f)+0.26f*t;
             Bough b{stem.axis(h),radial(yaw),radial(yaw+PI/2),reach,
-                    reach*rng.range(-0.16f,0.16f),lift,rng.range(0.07f,0.24f)*(1-0.64f*t),
-                    0.194f+0.26f*reach};
+                    reach*rng.range(-0.16f,0.16f),lift,rng.range(0.05f,0.19f)*(1-0.64f*t),
+                    0.169f+0.234f*reach};
             mesh.seed=rng.f();
             RNG detail(rng.u32());
             if(!lod) branch(mesh,b);
@@ -285,18 +299,18 @@ struct Frond {
     std::array<Knot,steps+1> knots;
     float seed,age,span,shade;
 
-    Frond(V3 root,float yaw,int index,int count,RNG& rng) {
+    Frond(V3 root,float yaw,int index,RNG& rng) {
         seed=rng.f();
-        age=float(index)/(count-1);
+        age=float(tree::frondAge(index));
         shade=rng.range(0.93f,1.f)-0.17f*age;
-        const float rise=index<4 ? 1.21f-0.095f*index:0.87f-0.74f*age+rng.range(-0.12f,0.12f);
-        const float arc=0.77f+1.27f*age+rng.range(-0.13f,0.13f);
-        const float len=index==0 ? 3.56f : rng.range(3.51f,4.39f)*(1-0.07f*age);
-        span=len*rng.range(0.136f,0.185f);
+        const float rise=PI/2+float(tree::frondRise(age)-tree::frondPitch(age))+rng.range(-.085f,.085f);
+        const float arc=float(tree::frondArc(age))+rng.range(-.14f,.14f);
+        const float len=index==0 ? 3.56f : rng.range(3.72f,4.36f)*(1-.075f*age);
+        span=len*rng.range(.143f,.183f);
         const float bend=rng.range(-0.24f,0.24f);
         const float twist=rng.range(-0.47f,0.47f);
         auto dir=[&](float t) {
-            float a=rise-arc*t*(0.64f+0.36f*t);
+            float a=rise-arc*float(tree::frondBend(t));
             return radial(yaw+bend*t)*std::cos(a)+up*std::sin(a);
         };
         V3 p=root;
@@ -310,7 +324,9 @@ struct Frond {
         }
     }
     V3 edge(int i,int sign) const {
-        return knots[i].p+knots[i].side*(sign*mixf(0.052f,0.006f,float(i)/steps));
+        float t=float(i)/steps;
+        float sheath=.091f*(1-smoothstep(0,.13f,t));
+        return knots[i].p+knots[i].side*(sign*(mixf(.056f,.006f,t)+sheath));
     }
     float width(float t) const {
         return span*std::sqrt(std::max(0.f,std::sin(PI*t)))*(1.11f-0.31f*t);
@@ -354,6 +370,18 @@ void pinnae(Mesh& mesh,const Frond& f,RNG& rng) {
             return mesh.vertex(p,optical,u,v,f.shade*(0.55f+0.24f*t+0.20f*x),flex);
         };
         const uint32_t base=rib+2*i+(sign+1)/2;
+        // Narrow pinnae at the root and tip keep one curved shoulder
+        // and their pointed end. Reserve the extra fold for the broad
+        // middle section where it changes profile in the near view.
+        if(i<=2 || i>10){
+            auto k=blade(.63f,-.46f);
+            blade(.63f,.46f);
+            blade(1,0);
+            mesh.tri(base,base+2,k);
+            mesh.tri(base+2,k,k+1);
+            mesh.tri(k,k+1,k+2);
+            continue;
+        }
         auto k=blade(0.50f,-0.50f);
         blade(0.50f,0.50f);
         blade(0.85f,-0.36f);
@@ -368,12 +396,12 @@ void pinnae(Mesh& mesh,const Frond& f,RNG& rng) {
 
 void palm(Mesh& mesh,const Stem& stem,unsigned lod,unsigned variant,RNG& rng) {
     mesh.kind=2;
-    float phase=rng.f()*TAU;
+    float phase=float(tree::habit(true,variant).phase);
     const int count=16+variant;
     for(int i=0;i<count;++i) {
         float yaw=phase+goldenAngle*i+rng.range(-0.16f,0.16f);
-        V3 root=stem.axis(1-0.038f*i/(count-1));
-        Frond f(root,yaw,i,count,rng);
+        V3 root=stem.axis(1-.064f*i/(count-1));
+        Frond f(root,yaw,i,rng);
         mesh.seed=f.seed;
         RNG detail(rng.u32());
         if(!lod) {
@@ -414,10 +442,10 @@ ForestMesh buildForestTree(bool isPalm,unsigned variant,unsigned lod) {
     lod=std::min(lod,3u);
     variant%=4;
     RNG rng(hash32(49217u+variant+(isPalm?101:0)));
-    V3 heading=radial(TAU*rng.f());
-    Stem stem{heading*(isPalm?rng.range(0.43f,1.06f):rng.range(0.15f,0.32f)),
-              cross(heading,up)*rng.range(-0.13f,0.13f),
-              isPalm?5.35f:5.72f,isPalm?0.20f:0.17f,isPalm};
+    auto habit=tree::habit(isPalm,variant);
+    V3 heading=radial(float(habit.heading));
+    Stem stem{heading*float(habit.lean),cross(heading,up)*float(habit.bow),
+              float(isPalm?tree::palmStem:tree::pineStem),isPalm?0.20f:0.17f,isPalm};
     Mesh mesh;
     mesh.seed=rng.f();
     mesh.out.vertices.reserve(std::array{3500u,800u,140u,50u}[lod]);

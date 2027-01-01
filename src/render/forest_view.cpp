@@ -49,6 +49,12 @@ void ForestView::reset(std::vector<ForestTree>&& stand,const FoliageWeather& wea
         float width=1.55f*t.radius+0.23f*t.height;
         s.center=s.instance.root+V3{0,t.height*0.55f,0};
         s.extent={width,0.78f*t.height,width};
+        // The live heel and roots continue below the surveyed collar,
+        // 3 cm above terrain. Embed the simpler instance's flared base
+        // on slopes without moving the crown tip or the biological root.
+        const float heel=(palm?.21f:.18f)*s.instance.radiusScale;
+        s.instance.root.y-=heel;
+        s.instance.heightScale+=heel/(palm?8.f:6.13f);
     }
     uint32_t first=0;
     for(uint32_t end:ends){
@@ -101,6 +107,7 @@ unsigned ForestView::promote(PlantSystem& plants,V3 eye,float radius,uint32_t ma
             auto& s=sites[i];
             if(s.living) continue;
             auto d=s.instance.root-eye;
+            d.y=float(trees[s.source].y)-eye.y;
             if(dot(d,d)<=radius*radius) nearby.emplace_back(dot(d,d),i);
         }
     }

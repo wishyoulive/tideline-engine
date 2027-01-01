@@ -36,6 +36,11 @@ int main(){
     };
     assert(select()==4);
     for(unsigned n:out.counts) assert(n==1);
+    // The low detail heel extends into the soil without lowering the tip.
+    for(auto& group:out.groups) for(const auto& instance:group){
+        assert(instance.root.y<-.14f);
+        assert(std::abs(instance.root.y+instance.heightScale*6.13f-6.13f)<1e-5f);
+    }
     pass.cull=false;
     assert(select()==6);
     camera.eye.y=3000;
@@ -60,6 +65,7 @@ int main(){
     assert(forest.promote(plants,camera.eye,14,2)==0);
     assert(select()==4 && out.counts[0]==0);
     assert(plants.plants.size()==1 && plants.plants[0].seed==101);
+    assert(plants.plants[0].y==0);
     assert(!plants.plants[0].cells.empty() && !plants.plants[0].leaves.empty());
     plants.updateSnapshot();
     auto saved=encodePlants(plants);
