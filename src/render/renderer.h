@@ -30,6 +30,7 @@
 #include "render/ground_draw.h"
 #include "physics/engine/root_water.h"
 #include <array>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -93,7 +94,7 @@ public:
     Precipitation precipitationNow() const;
     void setFoliageWeather(const phys::fol::FoliageWeather& w){ foliageWeather = w; foliageWeatherExternal = true; }
     void initFoliage();
-    void restoreTerrain(const Checkpoint& session);
+    bool restoreTerrain(const Checkpoint& session,bool newChart=false);
     void rebuildFoliageMesh();
     void uploadFoliageBuffers();
     uint32_t prepareHeldOrgan(uint32_t gpuNode);
@@ -183,6 +184,8 @@ public:
     UiImage* uiImage = nullptr;       // W x H RGBA8; uploaded when dirty (ignored if size != W,H)
 
 private:
+    // Original height only at edited survey points in the current window.
+    std::map<uint32_t,float> pristineHeights;
     void seedCanopy();
     bool enterRegion(CameraState&,Checkpoint*,const SurfaceTransfer&,bool relocate);
     // images & buffers

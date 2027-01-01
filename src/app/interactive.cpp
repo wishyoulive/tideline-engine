@@ -329,7 +329,11 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     consoleAppend(console, "Tideline Engine ready.  F1 settings   ~ console   F12 screenshot   F walk   Esc release/quit",
                   consoleCols(ui));
 
-    if(opt.loaded) renderer.restoreTerrain(session);
+    if(opt.loaded && !renderer.restoreTerrain(session)){
+        fprintf(stderr,"Could not restore terrain edits.\n");
+        renderer.shutdown(); gpu.shutdown(); windowDestroy(win);
+        return 4;
+    }
     const double startTime = opt.loaded ? session.time : world.presets[(size_t)presetIdx - 1].time - 3.0;
     renderer.initSwash(opt.simInit, P.getf("ocean.tide", 0.0), startTime);
     {

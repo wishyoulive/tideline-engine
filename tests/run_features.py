@@ -78,6 +78,8 @@ CASES = {
     "woody_contact": ["tests/woody_contact.cpp", "src/physics/engine/woody_contact.cpp", *PLANTS],
     "drainage": ["tests/drainage.cpp", "src/world/drainage.cpp", "src/physics/engine/planet.cpp"],
     "surface_route": ["tests/surface_route.cpp", "src/world/surface_route.cpp", "src/physics/engine/planet.cpp"],
+    "earthworks": ["tests/earthworks.cpp", "src/world/earthworks.cpp", "src/world/surface_route.cpp",
+                   "src/physics/engine/planet.cpp"],
     "surface_relief": ["tests/surface_relief.cpp", "src/world/surface_relief.cpp",
                        "src/world/surface_route.cpp", "src/physics/engine/planet.cpp"],
     "river_chart": ["tests/river_chart.cpp", *WORLD],

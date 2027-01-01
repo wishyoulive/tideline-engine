@@ -6,6 +6,31 @@ its local simulation. Returning restores the saved water, atmosphere,
 plant tissues, animals, rock motion and player edits. Inventory and held
 objects travel with the player.
 
+## Excavation across a chart boundary
+
+On a `--surface` route, **Q** and **B** change the same ground when you walk
+across a chart boundary. Each stroke stores its signed volume in the original
+one-metre survey square. The volume is the actual height change after rounding
+times the square's area. Opposite strokes in one square cancel. This sparse
+table stays in memory, including entries for charts whose other state is on
+disk. Older absolute edits remain local to their original chart.
+
+The destination looks up overlapping rows of the six geocentric cube faces.
+It transports each square's centre and orientation along the WGS84 geodesic,
+then clips the rotated square to the destination cells. Each cell receives
+its overlap fraction of the volume divided by cell area. A boundary cut outside
+the window only contributes its visible fraction. Treating each small square
+as rigid in the tangent plane neglects the change in curvature across one metre.
+
+`Earthworks::project` supports eleven nested cell widths from 1 to 1024 metres
+over a 1024 m square. The active height map uses the 1 m grid. Each coarser
+view samples the original strokes directly. Repeated travel cannot blur the
+source records. Terrain, collision, material classification, gravel and both
+water backends use the projected heights. A returning CPU coast adds the new
+base-height difference to its eroded bed. GPU saves already store relative bed
+displacement. Both retain their water and sediment. Overlapping charts still
+have independent waves, groundwater and ecosystems.
+
 The following example visits several regions, then returns to the first
 location in a separate process. Run it from the repository root after
 building the Linux headless executable.
@@ -47,7 +72,7 @@ so the input file can be moved after a successful load.
 
 ## Format
 
-The reader accepts versions 1 through 20. Sessions without chemistry or supplies retain
+The reader accepts versions 1 through 21. Sessions without chemistry, supplies or shared edits retain
 the version 17 layout for at most three inactive regions and version 18 for
 longer routes. Version 18 uses an unsigned 64-bit inactive count followed by
 strictly increasing signed 64-bit region IDs. Version 19 uses the same count
@@ -57,6 +82,12 @@ and a flag ahead of each region. A set flag introduces the signed totals for
 solvent, salt, dissolved inorganic carbon, alkalinity, calcium and oxygen moved
 by hand. Each file uses the latest layout needed by any of its records, including
 those on disk. The active ID cannot appear in the list.
+
+Version 21 adds the shared terrain table after the player and settings, before
+the active region. An unsigned 64-bit count precedes sorted chart IDs with
+nonempty lists of ordered cell indices and double-precision signed volumes.
+These IDs can include the active region. Regional records use the version 20
+layout. Files without shared edits keep their prior format.
 Changing residency alone leaves the serialized bytes unchanged.
 
 The available [chart addresses](../src/world/surface_region.h), free disk
@@ -67,12 +98,17 @@ to every region. Engines built before oxygen transport cannot read version 19.
 ## Verification
 
 ```sh
-python3 tests/run_features.py --jobs 1 checkpoint region_cache dissolved_oxygen provision_exchange
+python3 tests/run_features.py --jobs 1 checkpoint region_cache earthworks dissolved_oxygen provision_exchange
 ```
 
 The CPU test visits 601 regions, reverses the route and compares the entire
 save. It also checks independent copied sessions, repeated page reuse,
 older records, corruption and failed writes.
+
+The terrain suite checks 6,000 visits, polar and date line cuts, all eight
+cube corners and equality between parent volumes and the summed child
+volumes. After a Linux build, `python3 tests/run_water_contact.py` also tests
+the shovel, save and return trip on each coast backend.
 
 The optional larger test constructs packed 1024×640 coast planes. Use a
 disposable working directory and keep at least 6 GiB free on the temporary

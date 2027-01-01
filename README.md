@@ -195,6 +195,8 @@ version.
   colour of nearby rocks, plants and ground. F1 Graphics controls its quality.
 - [Rivers](docs/SURFACE_RIVERS.md) share stage, current, immersion and shorelines with
   the player. [Regional saves](docs/REGION_CACHE.md) page inactive areas to disk.
+  [Excavation and backfill](docs/REGION_CACHE.md#excavation-across-a-chart-boundary)
+  follow the same ground across overlapping surface charts.
   [Wet sediment](docs/OXYGEN.md) exchanges oxygen with air and couples respiration
   to heat, acidity and mineral reactions.
 - [Acoustic propagation](docs/AUDIO.md) tests moving foliage, detached parts and

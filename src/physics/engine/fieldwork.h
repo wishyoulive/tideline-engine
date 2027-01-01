@@ -106,8 +106,10 @@ struct Fieldwork {
     }
     // A single shovel stroke works on a square metre of the heightfield.
     // Limit cut depth by carrying capacity. Count the actual rounded change.
+    // A geodetic caller can take the new sample directly to publish its
+    // signed volume instead of recording a second, chart-local edit.
     bool earthwork(uint32_t index, float height, double density, double wet,
-                   bool deposit, bool creator,bool surfaceChart=false,double otherKg=0) {
+                   bool deposit, bool creator,bool surfaceChart=false,double otherKg=0,float* sample=nullptr) {
         if (!(density>0) || !std::isfinite(height)) return false;
         double capacity = creator ? 0.15 : std::max(0.0,packLimit-load()-otherKg)/density;
         double change;
@@ -131,7 +133,8 @@ struct Fieldwork {
             sand=std::max(0.0,sand+(height-next)*density);
             edge=std::max(0.0,edge-0.012);
         }
-        elevation[index]=next;
+        if(sample) *sample=next;
+        else elevation[index]=next;
         return true;
     }
 

@@ -107,8 +107,8 @@ bool Renderer::restoreCoast(const State& s){
     std::vector<uint8_t> dust,raw;
     if(!unpackParticles(s.particles,dust)) return false;
     if((coastBackend==1 || s.backend==1 || !displayCells.mapped) && !ensureCoastStage()) return false;
-    bool emptyWater=coastBackend==1 && s.backend==1 && world->surfaceMode() &&
-                    s.mode==int(SwashInitMode::Beach) && s.initialVolume==0;
+    const bool chart=world->surfaceMode() && s.mode==int(SwashInitMode::Beach);
+    bool emptyWater=coastBackend==1 && s.backend==1 && chart && s.initialVolume==0;
     auto restoreFields=[&](){
         std::array<float*,5> dst;
         for(int i=0;i<5;++i) dst[i]=static_cast<float*>(coastStage[i].mapped);
@@ -127,6 +127,22 @@ bool Renderer::restoreCoast(const State& s){
                 Params::I().getf("ocean.tide",0),Params::I().get("shore.capillary",0.2))) return false;
             auto& sim=coastBackend==1 ? temporary.sim : coast->sim;
             if(!decodeCpuCoast(sim,s.cpu)) return false;
+            if(chart){
+                // CPU archives contain absolute bed heights. A shovel may
+                // have changed this chart while its waves were inactive.
+                // Rebase the eroded bed before any backend conversion,
+                // retaining the conserved water, sediment and momentum.
+                for(int j=0;j<sim.ny;++j) for(int i=0;i<sim.nx;++i){
+                    const double x=sim.x0+(i+.5)*sim.cell,z=sim.z0+(j+.5)*sim.cell;
+                    const double h=std::max(world->heightAt(x,z),world->rockTopAt(x,z));
+                    const int k=j*sim.nx+i;
+                    if(h!=sim.baseElev[k]){
+                        sim.grid->bed[k]+=h-sim.baseElev[k];
+                        sim.baseElev[k]=h;
+                    }
+                    sim.material[k]=CoastWorldSim::materialAt(*world,x,z);
+                }
+            }
             if(coastBackend==1 && !raiseCoast(sim,dst,terrain.data())) return false;
         } else {
             std::array<const float*,5> src;
@@ -175,7 +191,7 @@ bool Renderer::restoreCoast(const State& s){
     swashInitMode=SwashInitMode(s.mode);
     simFrame=s.frame;
     simInitVolume=s.initialVolume;
-    simMinBed=s.minBed;
+    simMinBed=chart ? std::min(simMinBed,s.minBed) : s.minBed;
     swAudio=s.sound;
     swTileAccum=s.tileTime;
     swTilePending=-1;

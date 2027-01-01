@@ -580,7 +580,12 @@ int main(int argc, char** argv){
     P.onSet([&](const std::string& path, double){
         if(path.rfind("sun.",0)==0 || path.rfind("sky.",0)==0) renderer.skyDirty = true;
     });
-    if(!loadPath.empty()) renderer.restoreTerrain(session);
+    if(!loadPath.empty() && !renderer.restoreTerrain(session)){
+        fprintf(stderr,"Could not restore terrain edits.\n");
+        renderer.shutdown();
+        gpu.shutdown();
+        return 4;
+    }
     // swash initial condition (after --exec so params like ocean.tide influence it)
     const double startTime = loadPath.empty() ? pre.time - 3.0 : session.time;
     renderer.initSwash(simInit, P.getf("ocean.tide", 0.0), startTime);

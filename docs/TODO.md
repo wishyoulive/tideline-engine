@@ -151,9 +151,10 @@ The older milestone notes below are historical. The universe section is a resear
 - **Coupled water/chemistry.** Coastal heat/brine/carbon/carbonate, shallow aquifer/springs, root
   uptake and rock-pore gas/heat are coupled and persisted. Still open: full reactive multi-species
   chemistry, quantitative conservation audits across every transition, and oceanic-scale coupling.
-- **Planetary terrain.** Surface charts, poles/seams, off-coast relief/boulders, routed rivers and
-  connected-basin runoff/erosion are in. Still open: arbitrary-length nested-resolution routes and
-  continuous evolving water/vegetation/atmosphere state across many chart transitions.
+- **Planetary terrain.** [Excavation and backfill](REGION_CACHE.md#excavation-across-a-chart-boundary)
+  persist across overlapping surface charts. Tests cover 6,000 visits and 11 survey
+  resolutions. Water, vegetation and atmosphere still need continuous evolution
+  across long routes and transitions between simulation resolutions.
 - **Rendering.** 32K paged shadows, clipmaps, grain detail, moving clouds and scene-resolution
   colour/lighting and optional ray-query contact shadows are in. Deeper GPU profiling on native
   Windows, larger forest workloads and sustained 4K60 remain open.

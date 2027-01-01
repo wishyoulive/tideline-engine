@@ -167,6 +167,64 @@ void corruption(){
     compare("upgraded.sav","many.sav");
 }
 
+void terrain(){
+    // Alternate between archived and resident charts with v17 absolute
+    // heights and v20 camp records. The signed volume table is global.
+    auto s=start();
+    s.player.vessel.level=1;
+    for(int i=0;i<26;i++){
+        visit(s,i);
+        s.work.elevation[51]=1200+i;
+        if(i==7) s.hydroBudget.carriedKg=.75;
+    }
+    assert(s.save("stock.sav") && read("stock.sav")[4]==20);
+    const auto a=id(73),b=id(74);
+    s.earthworks.volume[a]={{71,-.18775},{72,.03125}};
+    s.earthworks.volume[b]={{515,.01325}};
+    assert(s.save("volume.sav"));
+    const auto bytes=read("volume.sav");
+    assert(bytes[4]==21 && bytes.size()==read("stock.sav").size()+68);
+    Checkpoint copy;
+    assert(copy.load("volume.sav") && copy.earthworks.volume==s.earthworks.volume);
+    for(int i=0;i<26;i++){
+        visit(copy,i);
+        assert(copy.work.elevation.at(51)==1200+i && copy.earthworks.volume==s.earthworks.volume);
+        if(i==7) assert(copy.hydroBudget.carriedKg==.75);
+    }
+    assert(copy.save("round.sav"));
+    compare("volume.sav","round.sav");
+
+    size_t pos=8;
+    while(pos+8<=bytes.size() && std::memcmp(bytes.data()+pos,&a,8)) ++pos;
+    assert(pos+60<bytes.size());
+    auto corrupt=[&](size_t offset,auto value){
+        auto bad=bytes;
+        set(bad,offset,value);
+        write("bad.sav",std::move(bad)); // fix the checksum to exercise validation
+        assert(!copy.load("bad.sav") && copy.earthworks.volume==s.earthworks.volume);
+    };
+    corrupt(pos-8,UINT64_MAX);
+    corrupt(pos,int64_t(0));
+    corrupt(pos+8,uint32_t(0));
+    corrupt(pos+12,uint32_t(1024*1024));
+    corrupt(pos+16,0.);
+    corrupt(pos+16,32001.);
+    corrupt(pos+16,std::numeric_limits<double>::quiet_NaN());
+    corrupt(pos+24,uint32_t(70));
+    corrupt(pos+24,uint32_t(71));
+    corrupt(pos+36,a);
+    copy.earthworks.volume.clear();
+    assert(copy.save("round.sav"));
+    compare("stock.sav","round.sav");
+    copy.earthworks.volume[a]={};
+    assert(!copy.save("stock.sav"));
+    copy={};
+    copy.earthworks=s.earthworks;
+    assert(!copy.save("stock.sav")); // coastal strips have no geodetic chart
+    compare("stock.sav","round.sav");
+    for(const auto name:{"stock.sav","volume.sav","round.sav"}) std::remove(name);
+}
+
 void recycling(){
     using namespace region_storage;
     auto store=std::make_shared<Store>();
@@ -267,9 +325,10 @@ int main(int argc,char** argv){
     }
     route();
     corruption();
+    terrain();
     recycling();
     scratchFailure();
     for(auto name:{"empty.sav","many.sav","resumed.sav","cycled.sav","bad.sav","legacy.sav","upgraded.sav"})
         std::remove(name);
-    std::printf("PASS %d regions, reverse travel, copied sessions, bounded paging, v17 and v18, failed saves and corrupt input\n",stops);
+    std::printf("PASS %d regions, reverse travel, copied sessions, bounded paging, v17, v18, v20 and v21, failed saves and corrupt input\n",stops);
 }

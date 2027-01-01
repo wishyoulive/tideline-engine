@@ -99,6 +99,7 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
     const bool newRegion=session && !session->sectors.contains(destination);
     auto& g=*gpu;
     if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS || !world->loadSector(destination)) return false;
+    pristineHeights.clear();
     settlement.reset(*world);
     gravel={};
     contacts.clear();
@@ -139,8 +140,9 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
     pendingProbes.clear();
     footprintStamps=0;
     initFoliage();
-    if(session && !session->work.elevation.empty()) restoreTerrain(*session);
-    else uploadHeightmap();
+    if(session){
+        if(!restoreTerrain(*session,true)) return false;
+    } else uploadHeightmap();
     // A waypoint can land inside previously excavated or backfilled soil.
     // Compute clearance against that restored height before moving passengers.
     const double dy=position();

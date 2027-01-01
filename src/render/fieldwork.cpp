@@ -352,7 +352,9 @@ void Renderer::refreshBed(float cx,float cz,float radius) {
         std::vector<float> data((x1-x0)*(z1-z0));
         for(int b=z0;b<z1;++b) for(int a=x0;a<x1;++a){
             float xx,zz; swashCellCenter(a,b,xx,zz);
-            data[(b-z0)*(x1-x0)+a-x0]=coast ? displayElevation(a,b) : height(xx,zz);
+            const float h=coast ? displayElevation(a,b) : height(xx,zz);
+            data[(b-z0)*(x1-x0)+a-x0]=h;
+            simMinBed=std::min(simMinBed,double(h));
         }
         auto& g=*gpu;
         const size_t bytes=data.size()*sizeof(float);
@@ -461,15 +463,27 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         const uint32_t index=j*World::HM+i;
         const double density=std::max(500.0f,world->materialRec(covered?MAT_SAND:surface.material).p[0].x);
         const double force=creator?500:180*work.edge;
-        if(!work.earthwork(index,world->heights[index],density,surface.wetness,action=='B',creator,world->surfaceMode(),otherKg))
+        const float before=world->heights[index];
+        const double sand=work.sand,edge=work.edge;
+        float next;
+        if(!work.earthwork(index,before,density,surface.wetness,action=='B',creator,world->surfaceMode(),otherKg,&next))
             return action=='B' ? "No sand to deposit" : "Unload sand or repair the tool";
-        const double travel=std::abs(work.elevation[index]-world->heights[index]);
+        const double dz=double(next)-before;
+        if(world->surfaceMode()){
+            if(!s.earthworks.change(world->planetSector,index,dz)){
+                work.sand=sand;
+                work.edge=edge;
+                return "Terrain height limit reached";
+            }
+        } else work.elevation[index]=next;
+        pristineHeights.try_emplace(index,before);
+        const double travel=std::abs(dz);
         // Each stroke edits one square metre. A deposit falls from shovel
         // height, whereas the blade works through the actual cut depth.
         const double effort=action=='B' ? density*travel*sceneQuery().gravity*0.35 : force*travel;
         contacts.emit({{x,float(surface.bed),z},ContactMaterial::Sand,float(effort),1.f,float(surface.wetness)});
         gpu->waitIdle();
-        world->heights[index]=work.elevation[index];
+        world->heights[index]=next;
         uploadHeightmap(int(index));
         float cx=i+0.5f+World::HM_MIN,cz=j+0.5f+World::HM_MIN;
         settlement.wake(*world,cx,cz,1.);

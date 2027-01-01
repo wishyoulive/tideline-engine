@@ -219,6 +219,7 @@ bool Renderer::targetsReady() const {
 
 // ---------------------------------------------------------------- init / shutdown
 bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& shot, bool headlessMode, bool benchmark){
+    pristineHeights.clear();
     fprintf(stderr,"[dbg] renderer.init start\n"); fflush(stderr);
     gpu=&g; world=&w; W=width; H=height; shotPath=shot; headless=headlessMode;
     settlement.reset(w);
@@ -843,17 +844,38 @@ void Renderer::uploadWorldData(){
     g.destroyBuffer(matStg);
 }
 
-void Renderer::restoreTerrain(const Checkpoint& session){
+bool Renderer::restoreTerrain(const Checkpoint& session,bool newChart){
     // Generate base plants before applying slope edits. Otherwise rejection
     // sampling can shift plant indices and attach harvest records to new trees.
-    if(session.work.elevation.empty()) return;
-    for(auto [index,h]:session.work.elevation) world->heights.at(index)=h;
+    static_assert(World::HM==Earthworks::side && World::HM_SPAN==World::HM &&
+                  World::HM_MIN==-World::HM/2);
+    Earthworks::Window projected;
+    if(!session.earthworks.volume.empty() &&
+       (!world->surfaceMode() || !session.earthworks.project(world->planetSector,0,projected))) return false;
+    auto target=session.work.elevation; // original absolute edits, including pre-v21 saves
+    for(auto [index,dz]:projected.depth){
+        auto base=pristineHeights.find(index);
+        auto [it,inserted]=target.try_emplace(index,
+            base==pristineHeights.end() ? world->heights.at(index) : base->second);
+        it->second=float(it->second+dz);
+        if(!(std::abs(it->second)<=16000)) return false;
+    }
+    if(pristineHeights.empty() && target.empty()){
+        if(newChart) uploadHeightmap();
+        return true;
+    }
+    // Always begin with the original samples. Restoring twice must never
+    // apply the same signed volume a second time, even after a live cut.
+    for(auto [index,h]:pristineHeights) world->heights.at(index)=h;
+    for(auto& [index,h]:target) std::swap(world->heights.at(index),h);
+    pristineHeights=std::move(target);
     uploadHeightmap();
     // Rebuild the material map before seeding the current solver. The
     // base plant placement and gravel seeds were frozen before this edit.
     buildMaterialTexture(*world,world->matTex);
     uploadWorldData();
     refreshGround(0,0,true);
+    return true;
 }
 
 void Renderer::uploadHeightmap(int changed){

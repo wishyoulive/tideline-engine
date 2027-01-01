@@ -6,6 +6,7 @@
 #include "core/math.h"
 #include "physics/engine/ecology.h"
 #include "world/rock_dynamics.h"
+#include "world/earthworks.h"
 #include <array>
 #include <memory>
 #include <string>
@@ -56,6 +57,9 @@ struct Checkpoint : Region {
     bool applySettings() const;
     bool walking=false, wildlife=true;
     phys::Player player;
+    // Sparse source volumes follow the whole route, including edits in
+    // overlapping windows whose other state has been paged to disk.
+    Earthworks earthworks;
     // Keep only recent, inactive regions decoded. A visit stages any disk
     // I/O before the renderer changes the world or removes carried items.
     static constexpr size_t residentLimit=3;

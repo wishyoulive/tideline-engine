@@ -22,6 +22,7 @@ namespace {
 constexpr uint64_t legacyLimit=2ull<<30;
 constexpr uint32_t regionVersion=19;
 constexpr uint32_t suppliesVersion=20;
+constexpr uint32_t earthworksVersion=21;
 bool carried(const Region& s){
     const auto& b=s.carbonate.budget.carried;
     return s.hydroBudget.carriedKg || s.hydroBudget.carriedSaltG ||
@@ -87,7 +88,7 @@ struct Archive {
         if constexpr(reading) v.resize(count);
         for(auto& item:v){ record(item); if(!good) break; }
     }
-    template<class M,class F> void sparse(M& m,uint32_t limit,uint32_t bound,F record){
+    template<class M,class F> void sparse(M& m,uint32_t limit,uint32_t bound,F record,bool ordered=false){
         uint32_t count=uint32_t(m.size());
         value(count);
         if(!good || count>limit || count>remaining/4 || m.size()>limit){ good=false; return; }
@@ -95,7 +96,10 @@ struct Archive {
             for(uint32_t i=0;i<count;++i){
                 uint32_t k=0;
                 value(k);
-                if(!good || k>=bound || m.count(k)){ good=false; return; }
+                if(!good || k>=bound || (ordered ? !m.empty() && m.rbegin()->first>=k : m.count(k)!=0)){
+                    good=false;
+                    return;
+                }
                 record(m[k]);
             }
         } else for(auto& [k,v]:m){
@@ -105,6 +109,34 @@ struct Archive {
         }
     }
 };
+
+template<bool reading,class E>
+bool terrainEdits(Archive<reading>& a,E& table){
+    uint64_t count=table.size();
+    a(count);
+    // A chart key, a cell count and at least one index and signed volume.
+    if(!a.good || count==0 || count>6*surfaceFaceSize || count>a.remaining/24) return false;
+    auto cells=[&](auto& m){
+        constexpr uint32_t n=Earthworks::side*Earthworks::side;
+        a.sparse(m,n,n,[&](auto& volume){
+            a(volume);
+            a.good &= volume!=0 && std::abs(volume)<=Earthworks::maxVolume;
+        },true);
+        return a.good && !m.empty();
+    };
+    if constexpr(reading){
+        for(uint64_t i=0;i<count;++i){
+            int64_t id=0;
+            a(id);
+            if(!a.good || !surfaceRegionValid(id) || (!table.empty() && id<=table.rbegin()->first)) return false;
+            if(!cells(table[id])) return false;
+        }
+    } else for(const auto& [id,m]:table){
+        a(id);
+        if(!surfaceRegionValid(id) || !cells(m)) return false;
+    }
+    return true;
+}
 
 template<bool reading,class S>
 void coastState(Archive<reading>& a,S& s){
@@ -374,9 +406,10 @@ bool CheckpointArchive::encode(Archive<reading>& a, C& s) {
            std::any_of(s.sectors.begin(),s.sectors.end(),[](auto& p){return carried(p.second);}) ||
            std::any_of(s.cold.begin(),s.cold.end(),[](auto& p){return p.second->carried;}))
             version=suppliesVersion;
+        if(!s.earthworks.volume.empty()) version=earthworksVersion;
     }
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>suppliesVersion) return false;
+    if(tag!=0x45444954 || version<1 || version>earthworksVersion) return false;
     if constexpr(reading) if(version<18 && a.remaining>legacyLimit-12) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
@@ -412,6 +445,7 @@ bool CheckpointArchive::encode(Archive<reading>& a, C& s) {
             last=p.path;
         });
     }
+    if(version>=earthworksVersion && (!surface || !terrainEdits(a,s.earthworks.volume))) return false;
     region(a,s,version,surface);
     if(!a.good) return false;
     uint64_t count=s.inactiveCount();
