@@ -195,7 +195,8 @@ private:
     Img skyMain, skyMirror;
     VkFramebuffer fbSkyMain=VK_NULL_HANDLE,fbSkyMirror=VK_NULL_HANDLE;
     VkPipeline pipeSkyLayer=VK_NULL_HANDLE, pipeSkyResolve=VK_NULL_HANDLE;
-    bool hasClouds=false;
+    VkPipeline pipeSkyProcedural=VK_NULL_HANDLE, pipeLayerProcedural=VK_NULL_HANDLE;
+    bool hasClouds=false, proceduralSky=false;
     bool renderSkyLayer(VkCommandBuffer cmd, bool mirror);
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
     Img foamTex[2], foamAuxTex[2]; // ping-pong RGBA32F foam population (Ft,Fr,Gb,Nb) + aux (dx,dz,Ns,age)

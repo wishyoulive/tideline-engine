@@ -59,25 +59,26 @@ float4 highIceClouds(float3 dir, float3 sd, float3 sunRad, float cover, float su
 // samples near the illuminated edge of the cloud. Each integration bin
 // is clipped to the slab before evaluating its midpoint.
 float cloudLightDepth(float3 q, float3 lightStep, float threshold, float density,
-                      float sigma, float reach, int shadowSteps, float3 uvw, float3 climateStep) {
+                      float sigma, float reach, int shadowSteps, float3 uvw, float3 climateStep,
+                      float volume) {
     float exitDist = (1.0 - q.y) / max(lightStep.y, 1e-7);
     float end = min(exitDist, reach);
     // At the default medium and high settings the first cubic bin
     // spans at most 76 m. Reuse the detailed local extinction.
-    bool reuse = u.weather.x >= 1.0 && shadowSteps > 2;
+    bool reuse = volume >= 1.0 && shadowSteps > 2;
     float invSteps = 1.0 / float(shadowSteps);
     float start = reuse ? end*invSteps*invSteps*invSteps : 0.0;
     float thickness = density*start;
     for (int j = reuse ? 1 : 0; j < shadowSteps; ++j) {
         float f = float(j + 1) / float(shadowSteps);
         float next = f*f*end;
-        next *= lerp(1.0, f, u.weather.x);
+        next *= lerp(1.0, f, volume);
         float3 lp = q + lightStep * (0.5 * (start + next));
         float bulk;
-        if (u.weather.x > 0.0) {
+        if (volume > 0.0) {
             float3 probe = uvw + climateStep * (0.5 * (start + next));
             bulk = climateExtinction(lp, probe, threshold, 0.0, false).x;
-            if (j == 0 && shadowSteps > 2) bulk = lerp(bulk, density, u.weather.x);
+            if (j == 0 && shadowSteps > 2) bulk = lerp(bulk, density, volume);
         } else bulk = cloudBulkDensity(lp, threshold);
         // The resolved edge contributes to the near light path before
         // the lower frequency extinction estimate takes over.
@@ -98,7 +99,7 @@ float cloudGridCoord(float t) {
 // Returns premultiplied radiance and apparent opacity after aerial
 // perspective. Solar visibility uses the unblurred optical depth.
 float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float cloudTrans,
-                             float surfaceDistance) {
+                             float surfaceDistance, bool proceduralOnly = false) {
     cloudTrans = 1.0;
     float depth = u.p15.y - u.p15.x;
     if (depth <= 10.0 || u.p3.w < 0.002) return 0;
@@ -123,7 +124,8 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
     float3 dq = cloudDelta(dir, invPeriod, 1.0 / depth);
     float3 dl = cloudDelta(sd, invPeriod, 1.0 / depth);
     float threshold = cloudThreshold(saturate(u.p3.w));
-    bool live = u.weather.x > 0.0;
+    float volume = proceduralOnly ? 0.0 : u.weather.x;
+    bool live = volume > 0.0;
     float sigma = live ? 1.0 : max(u.p16.x, 0.0005);
     float3 climateOrigin = climateCoord(cam + t0*dir);
     float3 climateDir = climateDelta(dir);
@@ -183,7 +185,7 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
         if (density > (live ? 1e-6 : 0.001)) {
             float tau = 0.0;
             if (sd.y > 0.0)
-                tau = cloudLightDepth(q, dl, threshold, density, sigma, reach, shadowSteps, uvw, climateSun);
+                tau = cloudLightDepth(q, dl, threshold, density, sigma, reach, shadowSteps, uvw, climateSun, volume);
             float direct = exp(-tau);
             float t2 = sqrt(direct), t3 = sqrt(t2);
             float powder = 1.0 - exp(-density * sigma * 180.0);
