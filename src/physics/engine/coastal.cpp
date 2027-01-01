@@ -4,6 +4,7 @@
 // sediment transport + conservative Exner bed exchange, canonical wetness/compaction/armouring,
 // bubble-population foam (FluidGrid2D) and stranding/re-entrainment.
 #include "physics/engine/coastal.h"
+#include "physics/engine/foam_admission.h"
 #include "physics/engine/incident_waves.h"
 #include "physics/engine/range_workers.h"
 
@@ -981,8 +982,9 @@ void CoastalSim::updateFoamAndStranding(double dt) {
     const size_t n = static_cast<size_t>(nx) * static_cast<size_t>(ny);
     if (params.foamPopulation) {
         // sync new-engine foam population parameters
-        // CPU stepFoam source has no foamGen prefactor; apply the same effective scaling as GPU FoamUB.
-        g.foamCBrk = 0.2 * std::max(0.0, params.foamCBrk);
+        // Apply the generation control once, as in evolveFoam.
+        g.foamCBrk = params.foamGen * std::max(0.0, params.foamCBrk);
+        g.foamCTke = params.foamGen * std::max(0.0, params.foamCTke);
         g.foamKThick = std::max(0.0, params.foamKThick0);
         g.foamKRaft = std::max(0.0, params.foamKRaft);
         g.foamRaftYield = clampd(params.foamRaftYield, 0.0, 1.0);
@@ -996,7 +998,7 @@ void CoastalSim::updateFoamAndStranding(double dt) {
         g.foamGBMax = std::max(0.0, params.foamGBMax);
         g.foamNSMax = std::max(1e6, params.foamNsMax);
         g.foamSources = params.foamGen > 0.0;
-        g.stepFoam(dt,foamDx,foamDz,std::max(1.0,params.foamAgeMax));
+        g.stepFoam(dt,foamDx,foamDz,std::max(1.0,params.foamAgeMax),tke);
 
         const double strandCap = 0.08 * params.foamMax;
         const double S_STRAND = std::max(params.foamStrandScale, 1e-4);
@@ -1036,48 +1038,43 @@ void CoastalSim::updateFoamAndStranding(double dt) {
                 }
             } else {
                 const double frac = 1.0 - std::exp(-std::max(params.foamStrand, 0.0) * 1.6 * dt);
-                const double de = frac * std::max(strandNew, 0.0);
-                strandNew -= de;
-                const double dF_in = de * S_STRAND;
-                Ft += 0.30 * dF_in;
-                Fr += 0.70 * dF_in;
-                const double aS = clampd(foamRadiusFrom(Ft + Fr, Ns), 1e-4, 4e-3);
-                const double aR = std::max(0.5 * aS, 1e-5);
-                Ns += dF_in / (FOUR_PI_3 * aR * aR * aR);
+                // Only pay for gas the surface actually takes back. A full
+                // raft or thick layer leaves its share on the strand.
+                const double want = frac * std::max(strandNew, 0.0) * S_STRAND;
+                if (want > 0.0) {
+                    const double before = Ft+Fr;
+                    const double aS = Ns > 1e-9 ? foamRadiusFrom(before, Ns) : g.foamAInjSurf;
+                    const double aR = 0.5*clampd(aS, 1e-4, 4e-3);
+                    const double thick = admitFoam(Ft, Ns, 0.30*want, aR, g.foamFTMax, g.foamNSMax);
+                    const double raft = admitFoam(Fr, Ns, 0.70*want, aR, g.foamFRMax, g.foamNSMax);
+                    if (thick+raft > 0.0) {
+                        strandNew -= (thick+raft)/S_STRAND;
+                        const double keep = before/(Ft+Fr);
+                        foamDx[k] *= keep; foamDz[k] *= keep;
+                        g.foamAge[k] = keep*g.foamAge[k] + (1.0-keep)*dt;
+                    }
+                }
             }
             strandNew *= std::exp(-std::max(k_strand, 0.0) * dt);
             strandNew = clampd(strandNew, 0.0, strandCap);
 
+            double offered = 0.0;
             if (windRate > 0.0 && breakInt_[k] > 0.07 && hc > 0.02) {
                 const double active = sstep(0.07,0.24,breakInt_[k]) * sstep(0.02,0.06,hc)
                                     * saturate(std::sqrt(u*u+v*v)/0.65);
-                const double S_wind = windRate*active;
-                const double dFt = (1.0 - g.foamSubFrac) * S_wind * dt;
-                const double dGb = g.foamSubFrac * S_wind * dt;
-                if (dFt > 0.0) {
-                    const double keep = (Ft+Fr)/(Ft+Fr+dFt);
-                    foamDx[k] *= keep; foamDz[k] *= keep;
-                    g.foamAge[k] = keep*g.foamAge[k] + (1.0-keep)*dt;
-                }
-                Ft += dFt; Gb += dGb;
-                Ns += dFt / (FOUR_PI_3 * std::pow(g.foamAInjSurf, 3.0));
-                Nb += dGb / (FOUR_PI_3 * std::pow(g.foamAInjSub, 3.0));
+                offered += windRate*active*dt;
             }
-            if (!wakeGas_.empty() && wakeGas_[k] > 0.0 && hc > std::max(params.foamMinDepth, 0.02)) {
-                // Clip the incoming number and gas together, without displacing
-                // any previous bubbles or resetting their material coordinates.
-                const double vs = FOUR_PI_3 * std::pow(g.foamAInjSurf, 3.0);
-                const double vb = FOUR_PI_3 * std::pow(g.foamAInjSub, 3.0);
-                const double dFt = std::max(0.0, std::min({(1.0-g.foamSubFrac)*wakeGas_[k],
-                    g.foamFTMax-Ft, (g.foamNSMax-Ns)*vs}));
-                const double dGb = std::max(0.0, std::min({g.foamSubFrac*wakeGas_[k],
-                    g.foamGBMax-Gb, (g.foamNSMax-Nb)*vb}));
+            if (!wakeGas_.empty() && hc > std::max(params.foamMinDepth, 0.02))
+                offered += wakeGas_[k];
+            if (offered > 0.0) {
+                const double before = Ft+Fr;
+                const double dFt = admitFoam(Ft, Ns, (1.0-g.foamSubFrac)*offered, g.foamAInjSurf, g.foamFTMax, g.foamNSMax);
+                admitFoam(Gb, Nb, g.foamSubFrac*offered, g.foamAInjSub, g.foamGBMax, g.foamNSMax);
                 if (dFt > 0.0) {
-                    const double keep = (Ft+Fr)/(Ft+Fr+dFt);
+                    const double keep = before/(Ft+Fr);
                     foamDx[k] *= keep; foamDz[k] *= keep;
                     g.foamAge[k] = keep*g.foamAge[k] + (1.0-keep)*dt;
                 }
-                Ft += dFt; Gb += dGb; Ns += dFt/vs; Nb += dGb/vb;
             }
             Ft = clampd(safeVal(Ft), 0.0, g.foamFTMax);
             Fr = clampd(safeVal(Fr), 0.0, g.foamFRMax);
@@ -1110,7 +1107,9 @@ void CoastalSim::step(double frameDt, double time) {
             const int k = j*nx+i;
             if(grid->h[k]<=params.minDepth) return;
             if(gas>0 && params.foamPopulation){
-                const double retained=std::clamp((params.foamGBMax-grid->Gb[k])/gas,0.,1.);
+                double retained=std::min(1.,(params.foamGBMax-grid->Gb[k])/gas);
+                if (bubbles>0) retained=std::min(retained,(params.foamNsMax-grid->Nb[k])/bubbles);
+                retained=std::max(0.,retained);
                 grid->Gb[k]+=gas*retained;
                 grid->Nb[k]+=bubbles*retained;
             }

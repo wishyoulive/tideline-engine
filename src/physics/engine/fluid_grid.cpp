@@ -1,4 +1,5 @@
 #include "physics/engine/fluid_grid.h"
+#include "physics/engine/foam_admission.h"
 #include <algorithm>
 #include <cmath>
 
@@ -58,13 +59,10 @@ void FluidGrid2D::injectFoam(int i, int j, double airThicknessM, double subFract
     if(i < 0 || j < 0 || i >= nx || j >= ny || airThicknessM <= 0.0) return;
     size_t k = (size_t)j * nx + i;
     double sf = subFraction >= 0.0 ? std::clamp(subFraction, 0.0, 1.0) : foamSubFrac;
-    double dFt = (1.0 - sf) * airThicknessM, dGb = sf * airThicknessM;
-    Ft[k] = std::min(foamFTMax, Ft[k] + dFt);
-    Gb[k] = std::min(foamGBMax, Gb[k] + dGb);
-    const double fourPi3 = 4.18879020478639;
-    Ns[k] += dFt / (fourPi3 * std::pow(foamAInjSurf, 3.0));
-    Nb[k] += dGb / (fourPi3 * std::pow(foamAInjSub, 3.0));
-    Ns[k] = std::min(foamNSMax, Ns[k]); Nb[k] = std::min(foamNSMax, Nb[k]);
+    const double old = Ft[k] + Fr[k];
+    const double fresh = admitFoam(Ft[k], Ns[k], (1.0-sf)*airThicknessM, foamAInjSurf, foamFTMax, foamNSMax);
+    admitFoam(Gb[k], Nb[k], sf*airThicknessM, foamAInjSub, foamGBMax, foamNSMax);
+    if (fresh > 0.0) foamAge[k] *= old/(old+fresh);
 }
 double FluidGrid2D::foamSurfaceVolumeM3() const {
     double v = 0.0; for(size_t k = 0; k < Ft.size(); k++) v += (std::max(0.0, Ft[k]) + std::max(0.0, Fr[k])) * area(); return v;
@@ -164,36 +162,57 @@ void FluidGrid2D::advectFoam(double dt, std::span<double> dx, std::span<double> 
     }
 }
 
-void FluidGrid2D::stepFoam(double dt, std::span<double> dx, std::span<double> dz, double maxAge) {
+void FluidGrid2D::stepFoam(double dt, std::span<double> dx, std::span<double> dz, double maxAge,
+                          std::span<const double> tke) {
     if (Ft.empty() || !(dt > 0.0) || !std::isfinite(dt) || !(cell > 0.0)) return;
     const size_t n = size_t(nx) * ny;
     advectFoam(dt,dx,dz);
-    const double fourPi3 = 4.18879020478639;
     const double PI = 3.14159265358979;
     for(size_t k = 0; k < n; k++) {
+        // Convergence or a lowered cap can overload an advected cell.
+        // When excess gas vents, it takes its share of the count with it.
+        if (Ft[k] > foamFTMax || Fr[k] > foamFRMax) {
+            const double before = Ft[k]+Fr[k];
+            Ft[k] = std::min(Ft[k], foamFTMax);
+            Fr[k] = std::min(Fr[k], foamFRMax);
+            Ns[k] *= (Ft[k]+Fr[k])/before;
+        }
+        if (Gb[k] > foamGBMax) {
+            Nb[k] *= foamGBMax/Gb[k];
+            Gb[k] = foamGBMax;
+        }
+        if (Ns[k] > foamNSMax) {
+            const double keep = foamNSMax/Ns[k];
+            Ft[k] *= keep; Fr[k] *= keep; Ns[k] = foamNSMax;
+        }
+        if (Nb[k] > foamNSMax) {
+            Gb[k] *= foamNSMax/Nb[k];
+            Nb[k] = foamNSMax;
+        }
         const double previous = Ft[k]+Fr[k];
         const double hh = std::max(0.0,h[k]);
         // The same Froude threshold in squared momentum units. Clear
         // water needs no square roots or bubble-radius calculation.
         const double q2 = qx[k]*qx[k] + qy[k]*qy[k];
-        if (foamSources && hh>0.03 && q2>0.55*0.55*gravity*hh*hh*hh) {
+        if (foamSources && hh>0.02 && q2>0.55*0.55*gravity*hh*hh*hh) {
             const double speed = std::sqrt(q2)/hh;
-            const double brk = smooth01(0.55,1.10,speed/std::sqrt(gravity*hh));
-            double vgen = std::min(speed, 3.0);
-            double S_air = foamCBrk * brk * vgen * (0.5 + 0.5 * smooth01(0.01, 0.2, hh));
-            double dFt = (1.0 - foamSubFrac) * S_air * dt;
-            double dGb = foamSubFrac * S_air * dt;
-            Ft[k] += dFt; Gb[k] += dGb;
-            Ns[k] += dFt / (fourPi3 * std::pow(foamAInjSurf, 3.0));
-            Nb[k] += dGb / (fourPi3 * std::pow(foamAInjSub, 3.0));
+            const double brk = smooth01(0.55,1.10,speed/std::sqrt(gravity*hh))*smooth01(0.02,0.06,hh);
+            const double turbulent = tke.size()==n ? std::sqrt(std::max(tke[k]-0.05,0.0)) : 0.0;
+            const double S_air = foamCBrk*brk*smooth01(0.07,0.24,brk)*std::min(speed/1.2,1.0)
+                               + foamCTke*std::min(4.0*brk,1.0)*turbulent;
+            admitFoam(Ft[k], Ns[k], (1.0-foamSubFrac)*S_air*dt, foamAInjSurf, foamFTMax, foamNSMax);
+            admitFoam(Gb[k], Nb[k], foamSubFrac*S_air*dt, foamAInjSub, foamGBMax, foamNSMax);
         }
         if(Gb[k] > 1e-14 && Nb[k] > 1e-9) {
             double aB = std::clamp(std::cbrt(3.0 * Gb[k] / (4.0 * PI * Nb[k])), 5e-6, foamAMax);
             double ur = std::min(2.18e6 * aB * aB, 0.35 * std::sqrt(aB / 0.002));
-            double rise = std::min(Gb[k], Gb[k] * ur / std::max(hh, 0.05) * dt);
-            double frac = rise / std::max(Gb[k], 1e-15);
-            Gb[k] -= rise; Nb[k] = std::max(0.0, Nb[k] * (1.0 - frac));
-            Ft[k] += rise; Ns[k] += rise / (fourPi3 * std::pow(aB, 3.0));
+            // The radius clamp affects rise speed only. Move the same fraction
+            // of both measured moments and leave blocked bubbles submerged.
+            const double frac = std::max(0.0, std::min({1.0, ur*dt/std::max(hh, 0.05),
+                (foamFTMax-Ft[k])/Gb[k], (foamNSMax-Ns[k])/Nb[k]}));
+            const double gas = frac*Gb[k], count = frac*Nb[k];
+            Gb[k] -= gas; Nb[k] -= count;
+            Ft[k] += gas; Ns[k] += count;
         }
         // Breaking and buoyant rise add young gas at the current position.
         if (Ft[k]+Fr[k] > previous) {
@@ -211,9 +230,11 @@ void FluidGrid2D::stepFoam(double dt, std::span<double> dx, std::span<double> dz
             double aS = std::clamp(Ns[k] > 1e-6 ? std::cbrt(3.0 * std::max(0.0, Ft[k] + Fr[k]) / (4.0 * PI * Ns[k])) : foamAInjSurf, 1e-4, foamAMax);
             double kt = foamKThick * std::pow(aS / 1.0e-3, 0.3);
             double dF = Ft[k] * (1.0 - std::exp(-kt * dt));
-            Ft[k] -= dF; Fr[k] += foamRaftYield * dF;
-            double surf = std::max(Ft[k] + Fr[k], 1e-15);
-            Ns[k] = std::max(0.0, Ns[k] * (1.0 - 0.85 * dF / surf));
+            // Burst removes its share of the pre-burst population. Only
+            // retained gas creates the smaller daughter bubbles.
+            Ns[k] *= 1.0 - dF/(Ft[k]+Fr[k]);
+            Ft[k] -= dF;
+            admitFoam(Fr[k], Ns[k], foamRaftYield*dF, 0.5*aS, foamFRMax, foamNSMax);
         }
         if(Fr[k] > 1e-14) {
             double dF = Fr[k] * (1.0 - std::exp(-foamKRaft * dt));

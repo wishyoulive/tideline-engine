@@ -1,9 +1,91 @@
-#include "physics/engine/physics_engine.h"
+#include "physics/engine/coastal.h"
 #include <cstdio>
 #include <cmath>
 using namespace tl::phys;
 static int fails=0;
 static void ck(bool ok,const char* name,const char* d){ printf("[%s] %s | %s\n", ok?"PASS":"FAIL", name, d); if(!ok) fails++; }
+
+// Sources and rise must evolve gas and count together, even when only
+// part of a parcel fits. Disable the genuine sinks to audit the budget.
+static void capacity(const PhysicsConfig& cfg) {
+    PhysicsEngine e(cfg);
+    int id=e.addFluidGrid(1,1,0,0,0.5,9.81);
+    auto& g=*e.fluidGrid(id);
+    g.h[0]=0.1;
+    g.foamKThick=g.foamKRaft=g.foamKEp=0;
+    g.foamSources=false;
+    g.foamFTMax=0.003;
+    g.foamGBMax=0.0002;
+    const double vs=4.18879020478639*std::pow(g.foamAInjSurf,3);
+    const double vb=4.18879020478639*std::pow(g.foamAInjSub,3);
+    double dx[]={0.6},dz[]={-0.8};
+    auto close=[](double x,double y){ return std::abs(x-y)<1e-11*std::max(1e-5,std::abs(y)); };
+    g.injectFoam(0,0,0.002,0);
+    g.foamAge[0]=3;
+    for (int i=0;i<50;++i) g.injectFoam(0,0,0.006,0.5);
+    ck(close(g.Ft[0],g.foamFTMax) && close(g.Gb[0],g.foamGBMax)
+       && close(g.Ns[0]*vs,g.Ft[0]) && close(g.Nb[0]*vb,g.Gb[0])
+       && close(g.foamAge[0],2),"repeated_injection","only the accepted parcel changes count and age");
+    const double total=g.foamAirVolumeM3(), count=g.Ns[0]+g.Nb[0];
+    for(int i=0;i<100;++i) g.stepFoam(.01,dx,dz);
+    ck(close(g.foamAirVolumeM3(),total) && close(g.Ns[0]+g.Nb[0],count)
+       && close(g.Gb[0],g.foamGBMax) && close(g.foamAge[0],3)
+       && close(dx[0],.6) && close(dz[0],-.8),"blocked_rise","submerged gas stays below a full layer");
+    g.foamFTMax+=1e-8;
+    g.stepFoam(.01,dx,dz);
+    ck(close(g.Ft[0],g.foamFTMax) && close(g.foamAirVolumeM3(),total)
+       && close(g.Ns[0]+g.Nb[0],count) && close(g.Nb[0]*vb,g.Gb[0])
+       && close(dx[0],.6*.003/g.Ft[0]),"partial_rise","both moments and labels follow the admitted fraction");
+    g.Ft[0]=g.Gb[0]=g.Ns[0]=g.Nb[0]=0;
+    g.foamNSMax=1e6;
+    g.injectFoam(0,0,.002,.5);
+    ck(close(g.Ft[0],vs*g.foamNSMax) && close(g.Gb[0],vb*g.foamNSMax)
+       && close(g.Ns[0],g.foamNSMax) && close(g.Nb[0],g.foamNSMax),
+       "count_capacity","number headroom also limits gas");
+    g.foamSources=true;
+    g.foamCBrk=1.1;
+    g.qx[0]=.25;
+    dx[0]=.6; dz[0]=-.8;
+    for(int i=0;i<30;++i) g.stepFoam(.01,dx,dz);
+    ck(close(g.Ft[0],vs*g.foamNSMax) && close(g.Gb[0],vb*g.foamNSMax)
+       && close(dx[0],.6) && close(dz[0],-.8) && close(g.foamAge[0],.3),
+       "repeated_breaking","rejected new gas leaves material labels intact");
+    g.foamSources=false;
+    g.qx[0]=0;
+    g.foamFTMax=0;
+    g.foamGBMax=0;
+    g.stepFoam(.01);
+    ck(g.Gb[0]==0 && g.Nb[0]==0 && g.Ft[0]==0 && g.Ns[0]==0,
+       "zero_capacity","lowering caps vents contents and count in proportion");
+}
+
+static void rewet() {
+    CoastalSim c;
+    auto& p=c.params;
+    p.windSpeed=p.friction=p.foamGen=p.infiltration=p.evaporation=p.drainage=0;
+    p.foamKThick0=p.foamKRaft=p.foamKEp=0;
+    p.foamStrand=1;
+    p.foamInitFt=p.foamFTMax;
+    p.foamInitFr=p.foamFRMax;
+    p.foamInitAge=2;
+    c.init(8,8,0,0,.5,9.81,std::vector<double>(64,-.25),std::vector<CoastalMaterial>(64),0);
+    c.setInitialState(0,0,.2);
+    std::fill(c.stranded.begin(),c.stranded.end(),.06);
+    auto& g=*c.grid;
+    const int k=g.idx(4,4);
+    const double start=g.Ns[k];
+    c.step(.02,.02);
+    ck(c.stranded[k]==.06 && g.Ns[k]==start && std::abs(g.foamAge[k]-2.02)<1e-10,
+       "blocked_rewetting","full surface leaves bed inventory unchanged");
+    const double total=g.Ft[k]+g.Fr[k]+p.foamStrandScale*c.stranded[k];
+    p.foamFRMax+=1e-6;
+    c.step(.02,.04);
+    const double spent=(.06-c.stranded[k])*p.foamStrandScale;
+    ck(std::abs(spent-1e-6)<1e-12 && g.Ns[k]>start
+       && std::abs(total-g.Ft[k]-g.Fr[k]-p.foamStrandScale*c.stranded[k])<1e-12,
+       "partial_rewetting","only gas accepted by the raft leaves the bed");
+}
+
 int main(){
     PhysicsConfig cfg; cfg.enableExternalGravity=false; cfg.enableMutualGravity=false; cfg.enableShortRange=false; cfg.enableDrag=false; cfg.enableBuoyancy=false; cfg.windVelocity[0]=0;
     PhysicsEngine e(cfg);
@@ -54,6 +136,8 @@ int main(){
     double fv1=g3->foamAirVolumeM3();
     printf("[foam] advection conservation: %.6e -> %.6e drift=%.3e\n",fv0,fv1,(fv1-fv0)/fv0);
     ck(std::fabs(fv1-fv0)/fv0 < 1e-9,"foam_advection_conservative","closed domain volume conserved");
+    capacity(cfg);
+    rewet();
     printf("[foam] SUMMARY %d FAIL\n",fails);
     return fails?1:0;
 }

@@ -30,7 +30,8 @@ struct FluidGrid2D {
     //   Gb submerged bubble-column air thickness [m], Nb submerged bubble number [1/m^2],
     //   Ns surface bubble number [1/m^2], age [s].
     std::vector<double> Ft, Fr, Gb, Nb, Ns, foamAge;
-    double foamCBrk = 0.00035;    // air entrainment length scale from breaking (m)
+    double foamCBrk = 0.00035;    // full-breaker gas column rate [m/s]
+    double foamCTke = 0.0;        // contribution of resolved turbulent speed
     double foamKThick = 0.65;     // 1/s fresh thick-whitecap burst decay
     double foamKRaft = 0.08;      // 1/s raft decay
     double foamRaftYield = 0.02;  // fraction of burst thick foam -> persistent raft
@@ -53,7 +54,7 @@ struct FluidGrid2D {
     double foamMeanRadiusSubmerged() const;
     // Pass both displacement spans to carry the surface material labels.
     void stepFoam(double dt, std::span<double> dx = {}, std::span<double> dz = {},
-                  double maxAge = 600.0);
+                  double maxAge = 600.0, std::span<const double> tke = {});
     double simTime = 0.0;
 
     double area() const { return cell * cell; }

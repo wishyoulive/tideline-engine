@@ -2,6 +2,7 @@
 // Swash / shallow-water simulation shared definitions (CPU side).
 // Mirrors shaders/common.slang (grid constants) and shaders/coast_gpu_sim.slang (SwashUB layout).
 // See docs/SWASH_SIM.md for the solver equations and parameter meanings.
+#include "physics/engine/foam_admission.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -70,8 +71,8 @@ struct SwashParams {
     float foamKRaft = 0.12f;
     float foamRaftYield = 0.012f;
     float foamSubFrac = 0.35f;
-    float foamCBrk = 0.0009f;
-    float foamCTke = 0.00015f;
+    float foamCBrk = float(phys::coastalBreakerRate);
+    float foamCTke = 0.010f;
     float foamAInjSub = 1.5e-4f;
     float foamAInjSurf = 5.0e-4f;
     float foamKEp = 2.0e-12f;

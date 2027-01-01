@@ -5,6 +5,7 @@
 // State lives in th::phys::FluidGrid2D owned by PhysicsEngine (h, qx, qy, bed, foam population)
 // plus this module's conservative shore/sediment fields. Consumers read snapshots; they never
 // write simulation state.
+#include "physics/engine/foam_admission.h"
 #include "physics/engine/physics_engine.h"
 #include "physics/engine/water_impulse.h"
 #include "physics/engine/river_inlet.h"
@@ -88,7 +89,7 @@ struct CoastalParams {
     double foamKRaft = 0.30;
     double foamRaftYield = 0.012;
     double foamSubFrac = 0.35;
-    double foamCBrk = 1.1;
+    double foamCBrk = coastalBreakerRate;
     double foamCTke = 0.010;
     double foamAInjSub = 1.5e-4;
     double foamAInjSurf = 5.0e-4;

@@ -524,6 +524,16 @@ float rockWakeGas(int2 p, float4 rise, float h, float2 velocity, float speed,
     return efficiency * wake * loss / cost;
 }
 
+// Same gas [m] and count [1/m²] admission rule as foam_admission.h.
+float admitFoam(inout float gas, inout float count, float offered, float radius,
+                float gasMax, float countMax) {
+    float v = 4.18879020478639 * radius * radius * radius;
+    float add = max(0.0, min(offered, min(gasMax-gas, (countMax-count)*v)));
+    gas += add;
+    count += add / v;
+    return add;
+}
+
 void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float windBreaking, float kNew,
                 float dt, float foamGen, float windSpeed, float foamStrand, float foamMinDepth,
                 float foamMax, float wakeGas, inout float strandNew, out float legacyF) {
@@ -538,18 +548,31 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float w
     float FtMax = max(f5.x, 0.0), FrMax = max(f5.y, 0.0), GbMax = max(f5.z, 0.0), NsMax = max(f5.w, 1e6);
     float C_wind = max(f6.x, 0.0);
 
-    const float fourPi3 = 4.18879020478639;
     float Ft = max(fc.q.x, 0.0), Fr = max(fc.q.y, 0.0);
     float Gb = max(fc.q.z, 0.0), Nb = max(fc.q.w, 0.0);
     float dx = fc.aux.x, dz = fc.aux.y;
     float Ns = max(fc.aux.z, 0.0), age = clamp(fc.aux.w, 0.0, ageMax);
+    // Compressed cells vent both moments in proportion.
+    if (Ft > FtMax || Fr > FrMax) {
+        float before = Ft + Fr;
+        Ft = min(Ft, FtMax);
+        Fr = min(Fr, FrMax);
+        Ns *= (Ft+Fr)/before;
+    }
+    if (Gb > GbMax) {
+        Nb *= GbMax/Gb;
+        Gb = GbMax;
+    }
+    if (Ns > NsMax) {
+        float keep = NsMax/Ns;
+        Ft *= keep; Fr *= keep; Ns = NsMax;
+    }
+    if (Nb > NsMax) {
+        Gb *= NsMax/Nb;
+        Nb = NsMax;
+    }
     float surfOld = Ft + Fr;
-    float aS = foamRadiusFrom(surfOld, Ns);
-    if (aS <= 0.0) aS = aInjSurf;
-    aS = clamp(aS, 1e-4, 4e-3);
-    float aB = foamRadiusFrom(Gb, Nb);
-    if (aB <= 0.0) aB = aInjSub;
-    aB = clamp(aB, 1e-5, 2e-3);
+    float aB;
     float Hmix = clamp(h, 0.05, HmixMax);
 
     // ---- 1. air entrainment from breaking / TKE (+ optional wind aeration) ----
@@ -573,23 +596,19 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float w
             float fraction = area / max(W,0.03);
             S_air += (fgen/0.25) * C_wind * fraction * (0.003/0.5) * active;
         }
-        float dFt_gen = (1.0 - subFrac) * S_air * dt;
-        float dGb_gen = subFrac * S_air * dt;
-        Ft += dFt_gen;
-        Gb += dGb_gen;
-        Ns += dFt_gen / (fourPi3 * aInjSurf * aInjSurf * aInjSurf);
-        Nb += dGb_gen / (fourPi3 * aInjSub * aInjSub * aInjSub);
+        admitFoam(Ft, Ns, (1.0-subFrac)*S_air*dt, aInjSurf, FtMax, NsMax);
+        admitFoam(Gb, Nb, subFrac*S_air*dt, aInjSub, GbMax, NsMax);
     }
     // ---- 2. buoyant rise of submerged bubbles to surface ----
     if (Gb > 1e-14 && Nb > 1e-9) {
         aB = clamp(foamRadiusFrom(Gb, Nb), 1e-5, 2e-3);
         float ur = min(2.18e6 * aB * aB, 0.35 * sqrt(aB / 0.002));
-        float dGb = min(Gb, (Gb * ur / Hmix) * dt);
-        float frac = dGb / max(Gb, 1e-15);
-        Gb -= dGb;
-        Nb = max(0.0, Nb * (1.0 - frac));
-        Ft += dGb;
-        Ns += dGb / (fourPi3 * max(aB * aB * aB, 1e-18));
+        // Move the same fraction of both measured moments. Blocked
+        // bubbles remain submerged. Clamped radius sets velocity only.
+        float frac = saturate(min(ur*dt/Hmix, min((FtMax-Ft)/Gb, (NsMax-Ns)/Nb)));
+        float gas = frac*Gb, count = frac*Nb;
+        Gb -= gas; Nb -= count;
+        Ft += gas; Ns += count;
     }
     if (Gb <= 1e-14) { Gb = 0.0; Nb = 0.0; }
 
@@ -643,22 +662,17 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float w
 
     // ---- 6. surface bursting / multi-timescale raft decay ----
     if (Ft > 1e-14 && kThick0 > 0.0) {
+        float aS = clamp(Ns > 1e-9 ? foamRadiusFrom(Ft+Fr, Ns) : aInjSurf, 1e-4, 4e-3);
         float k_t = kThick0 * pow(max(aS, 1e-5) / aRef, 0.3);
         float dFt = Ft * (1.0 - exp(-k_t * dt));
+        Ns *= 1.0 - dFt/(Ft+Fr);
         Ft -= dFt;
-        float raftAdd = raftYield * dFt;
-        Fr += raftAdd;
-        float surfNow = Ft + Fr;
-        float dNsBurst = (surfNow > 1e-15) ? Ns * dFt / surfNow : 0.0;
-        float aRaft = max(0.5 * aS, 1e-5);
-        float dNsRaft = raftAdd / (fourPi3 * aRaft * aRaft * aRaft);
-        Ns = max(0.0, Ns - dNsBurst + dNsRaft);
+        admitFoam(Fr, Ns, raftYield*dFt, 0.5*aS, FrMax, NsMax);
     }
     if (Fr > 1e-14 && kRaft > 0.0) {
         float dFr = Fr * (1.0 - exp(-kRaft * dt));
+        Ns *= 1.0 - dFr/(Ft+Fr);
         Fr -= dFr;
-        float surfNow = Ft + Fr;
-        Ns = max(0.0, Ns - Ns * dFr / max(surfNow, 1e-15));
     }
 
     // ---- 7. age, material coordinates, stranding / re-entrainment ----
@@ -684,13 +698,19 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float w
         }
     } else {
         float frac = 1.0 - exp(-max(foamStrand, 0.0) * 1.6 * dt);
-        float de = frac * max(strandNew, 0.0);
-        strandNew -= de;
-        float dF_in = de * S_STRAND;
-        Ft += 0.30 * dF_in;
-        Fr += 0.70 * dF_in;
-        float aR = max(0.5 * aS, 1e-5);
-        Ns += dF_in / (fourPi3 * aR * aR * aR);
+        float want = frac * max(strandNew, 0.0) * S_STRAND;
+        if (want > 0.0) {
+            float before = Ft + Fr;
+            float aR = 0.5*clamp(Ns > 1e-9 ? foamRadiusFrom(before, Ns) : aInjSurf, 1e-4, 4e-3);
+            float thick = admitFoam(Ft, Ns, 0.30*want, aR, FtMax, NsMax);
+            float raft = admitFoam(Fr, Ns, 0.70*want, aR, FrMax, NsMax);
+            if (thick+raft > 0.0) {
+                strandNew -= (thick+raft)/S_STRAND;
+                float keep = before/(Ft+Fr);
+                dx *= keep; dz *= keep;
+                age = keep*age + (1.0-keep)*dt;
+            }
+        }
     }
     float k_strand = kStrandMul * kRaft;
     strandNew *= exp(-max(k_strand, 0.0) * dt);
@@ -699,16 +719,14 @@ void evolveFoam(inout FoamCell fc, float h, float speed, float breakInt, float w
     // Add fresh wake bubbles after transport. Limit gas and number together,
     // and retain the old surface population's share of its age/displacement.
     if (wakeGas > 0.0 && h > max(foamMinDepth, 0.02)) {
-        float vs = fourPi3 * aInjSurf * aInjSurf * aInjSurf;
-        float vb = fourPi3 * aInjSub * aInjSub * aInjSub;
-        float dFt = max(0.0, min((1.0-subFrac)*wakeGas, min(FtMax-Ft, (NsMax-Ns)*vs)));
-        float dGb = max(0.0, min(subFrac*wakeGas, min(GbMax-Gb, (NsMax-Nb)*vb)));
+        float before = Ft + Fr;
+        float dFt = admitFoam(Ft, Ns, (1.0-subFrac)*wakeGas, aInjSurf, FtMax, NsMax);
+        admitFoam(Gb, Nb, subFrac*wakeGas, aInjSub, GbMax, NsMax);
         if (dFt > 0.0) {
-            float keep = (Ft+Fr)/(Ft+Fr+dFt);
+            float keep = before/(Ft+Fr);
             dx *= keep; dz *= keep;
             age = keep*age + (1.0-keep)*dt;
         }
-        Ft += dFt; Gb += dGb; Ns += dFt/vs; Nb += dGb/vb;
     }
 
     // ---- 8. clamps / sanitise ----
@@ -1235,8 +1253,10 @@ void advanceSwash(uint3 id, out float4 st, out float4 bd) {
                 uint offset=start+128+2*((id.y & 7)*8+(id.x & 7));
                 float gas=bodyImpulses[offset];
                 if (gas>0) {
+                    float bubbles=bodyImpulses[offset+1];
                     float retained=saturate((fub.f[5].z-fState.q.z)/gas);
-                    fState.q.zw+=float2(gas,bodyImpulses[offset+1])*retained;
+                    if (bubbles>0) retained=min(retained,saturate((fub.f[5].w-fState.q.w)/bubbles));
+                    fState.q.zw+=float2(gas,bubbles)*retained;
                 }
             }
         }
