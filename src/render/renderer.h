@@ -68,7 +68,7 @@ public:
     int W = 1280, H = 720;
     int RW = 0, RH = 0;      // reflection target size
     int VW = 0, VH = 0;      // 3D scene size. UI and final quantisation stay at W,H.
-    bool stagedPost = false;
+    bool stagedPost = false, belowCloudBase = false;
     bool stagedBounce = false;
     int BW = 0, BH = 0;      // bloom target size
     int requestedShadow = 0;  // remember failed requests so a fallback is stable
@@ -495,6 +495,7 @@ private:
     std::vector<VkFramebuffer> swapFbs;
     VkRenderPass swapRP = VK_NULL_HANDLE;
     VkPipeline pipeSwapPost = VK_NULL_HANDLE;
+    VkPipeline pipeBelowPost = VK_NULL_HANDLE, pipeBelowScene = VK_NULL_HANDLE, pipeBelowSwap = VK_NULL_HANDLE;
     VkRenderPass postSceneRP = VK_NULL_HANDLE;
     VkFramebuffer fbPostScene = VK_NULL_HANDLE;
     VkFramebuffer fbBounce = VK_NULL_HANDLE;

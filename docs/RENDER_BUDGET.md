@@ -90,6 +90,19 @@ build/tideline --live --seed 1337 --preset 1 --width 3840 --height 2160 --warmup
 build/tideline --live --seed 1337 --preset 1 --width 3840 --height 2160 --warmup 8 --bench 24 --exec "set perf.breakdown 1; set weather.regional 1"
 ```
 
+## Cameras below the clouds
+
+The post pass can omit integration between the camera and the visible
+surface when the eye is at or below the active cloud base. A separate
+sky pass still draws the cloud layer. An elevated camera and a device
+without the optional pipeline use the general path.
+
+On the RX 640, interleaving eight samples per shader at 4K with a 1920 ×
+1080 scene brought the scene post pass from 2.79 to 2.23 ms. At quarter
+scale with full-resolution post (`render.upscale 0`), the corresponding
+pass fell from 9.16 to 7.33 ms. All eleven reference captures matched
+exactly, including the cloud-base crossing and submerged tests.
+
 ## Policy
 
 - The planner reserves 25% of available local memory for other uses. With

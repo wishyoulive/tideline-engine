@@ -37,6 +37,12 @@ static inline void setRows(UboData& d, int base, const float rows[4][4]){
 }
 static inline void setVec4(UboData& d, int idx, float x, float y, float z){ d.f[idx][0]=x; d.f[idx][1]=y; d.f[idx][2]=z; d.f[idx][3]=0; }
 
+// Optional post variants omit the foreground volume march below cloud base.
+// Keep the general pipelines for elevated cameras and as driver fallbacks.
+static constexpr uint32_t belowBase = 1;
+static constexpr VkSpecializationMapEntry postKey{0,0,sizeof(belowBase)};
+static constexpr VkSpecializationInfo belowBaseSpec{1,&postKey,sizeof(belowBase),&belowBase};
+
 static const int SKY_W = 1024, SKY_H = 512;
 static constexpr float cameraNear=0.15f, cameraFar=30000.f;
 // No floating ambient dust: type 0 = fine wind-lifted sand grains, type 1 = saltating sand,
@@ -518,7 +524,7 @@ void Renderer::shutdown(){
     gpu->destroyBuffer(riverIB);
     for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeSkyProcedural,pipeLayerProcedural,
                 pipeSkyLocal,pipeLayerLocal,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,
-                pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeBounce,
+                pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeBelowPost,pipeBelowScene,pipeBounce,
                 pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,
                 pipeFusedCoast,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
@@ -1743,14 +1749,17 @@ void Renderer::createPipelines(){
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, true, true, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, 1, true);
     pipeParticles = g.makeGraphics(mainRP, scenePipeLayout, sPartVS, "particles_vs_main", sPartFS, "particles_fs_main", b0, a0,
                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 1, true, false, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, 1, true);
-    auto fullScreen=[&](VkRenderPass pass, VkShaderModule fs, const char* name){
+    auto fullScreen=[&](VkRenderPass pass, VkShaderModule fs, const char* name,
+                        const VkSpecializationInfo* spec=nullptr){
         return g.makeGraphics(pass, postPipeLayout, sPostVS, "post_vs_main", fs, name, b0, a0,
-                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
+                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false, true, spec);
     };
     pipePost = fullScreen(ldrRP, sPostFS, "post_fs_main");
     pipePostScene = fullScreen(postSceneRP, sPostScene, "post_scene_main");
     pipeBounce = fullScreen(postSceneRP, sBounce, "post_bounce_main");
     pipeResolve = fullScreen(ldrRP, sResolve, "post_resolve_main");
+    pipeBelowPost = fullScreen(ldrRP, sPostFS, "post_fs_main", &belowBaseSpec);
+    pipeBelowScene = fullScreen(postSceneRP, sPostScene, "post_scene_main", &belowBaseSpec);
     {
         std::vector<VkVertexInputBindingDescription> bFol = {
             {0, 48, VK_VERTEX_INPUT_RATE_VERTEX}, {1, 20, VK_VERTEX_INPUT_RATE_INSTANCE}};
@@ -2322,6 +2331,8 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     if (frame.f[U_P6][2]>.5f || frame.f[U_P6][3]>.5f || frame.f[U_P17][2]>.5f) bounce=0;
     frame.f[U_SPECTRUM+6][3]=float(bounce);
     hasClouds=frame.f[U_P3][3]>=0.002f;
+    // Use the same published altitude and live cloud base as develop().
+    belowCloudBase=frame.f[U_CAMPOS][1]<=frame.f[U_P15][0];
     proceduralSky=frame.f[U_WEATHER][0]==0.f;
     localSky=!proceduralSky && frame.f[U_SPECTRUM+9][3]==0.f;
     setRows(frame, U_CLIP0, clipMain);
@@ -2579,18 +2590,21 @@ void Renderer::drawPost(VkCommandBuffer cmd, VkRenderPass pass, VkFramebuffer fb
 
 void Renderer::cmdPostScene(VkCommandBuffer cmd){
     if(!stagedPost) return;
-    drawPost(cmd,postSceneRP,fbPostScene,{uint32_t(VW),uint32_t(VH)},pipePostScene,dsetPost);
+    auto pipe = belowCloudBase && pipeBelowScene ? pipeBelowScene : pipePostScene;
+    drawPost(cmd,postSceneRP,fbPostScene,{uint32_t(VW),uint32_t(VH)},pipe,dsetPost);
     postScene.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 }
 
 void Renderer::cmdPostLdr(VkCommandBuffer cmd){
-    drawPost(cmd,ldrRP,fbLdr,{uint32_t(W),uint32_t(H)},stagedPost ? pipeResolve : pipePost,
+    auto pipe = belowCloudBase && pipeBelowPost ? pipeBelowPost : pipePost;
+    drawPost(cmd,ldrRP,fbLdr,{uint32_t(W),uint32_t(H)},stagedPost ? pipeResolve : pipe,
              stagedPost ? dsetResolve : dsetPost);
     ldrImg.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 }
 
 void Renderer::cmdPostSwap(VkCommandBuffer cmd, uint32_t imageIndex){
-    drawPost(cmd,swapRP,swapFbs[imageIndex],swapExtent,stagedPost ? pipeSwapResolve : pipeSwapPost,
+    auto pipe = belowCloudBase && pipeBelowSwap ? pipeBelowSwap : pipeSwapPost;
+    drawPost(cmd,swapRP,swapFbs[imageIndex],swapExtent,stagedPost ? pipeSwapResolve : pipe,
              stagedPost ? dsetResolve : dsetPost,swapFormatSrgb);
 }
 
@@ -4200,6 +4214,9 @@ bool Renderer::createSwapRenderResources(){
     std::vector<VkVertexInputAttributeDescription> a0;
     pipeSwapPost = g.makeGraphics(swapRP, postPipeLayout, sVS, "post_vs_main", sFS, "post_fs_main", b0, a0,
                                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
+    pipeBelowSwap = g.makeGraphics(swapRP, postPipeLayout, sVS, "post_vs_main", sFS, "post_fs_main", b0, a0,
+                                  VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS,
+                                  VK_CULL_MODE_NONE, 1, false, true, &belowBaseSpec);
     pipeSwapResolve = g.makeGraphics(swapRP, postPipeLayout, sVS, "post_vs_main", sResolve, "post_resolve_main", b0, a0,
                                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, 1, false);
     vkDestroyShaderModule(g.device, sResolve, nullptr);
@@ -4306,6 +4323,7 @@ bool Renderer::resizeSwapchain(int width, int height){
     g.waitIdle();
     destroySwapObjects();
     if(pipeSwapResolve){ vkDestroyPipeline(g.device,pipeSwapResolve,nullptr); pipeSwapResolve=VK_NULL_HANDLE; }
+    if(pipeBelowSwap){ vkDestroyPipeline(g.device,pipeBelowSwap,nullptr); pipeBelowSwap=VK_NULL_HANDLE; }
     if(pipeSwapPost){ vkDestroyPipeline(g.device, pipeSwapPost, nullptr); pipeSwapPost = VK_NULL_HANDLE; }
     if(swapRP){ vkDestroyRenderPass(g.device, swapRP, nullptr); swapRP = VK_NULL_HANDLE; }
     if(!createSwapExchange(width, height)){ swapchainReady = false; return false; }
@@ -4324,6 +4342,7 @@ void Renderer::shutdownSwapchain(){
     if(presentCmd){ vkFreeCommandBuffers(g.device,g.cmdPool,1,&presentCmd); presentCmd=VK_NULL_HANDLE; }
     destroySwapObjects();
     if(pipeSwapResolve){ vkDestroyPipeline(g.device,pipeSwapResolve,nullptr); pipeSwapResolve=VK_NULL_HANDLE; }
+    if(pipeBelowSwap){ vkDestroyPipeline(g.device,pipeBelowSwap,nullptr); pipeBelowSwap=VK_NULL_HANDLE; }
     if(pipeSwapPost){ vkDestroyPipeline(g.device, pipeSwapPost, nullptr); pipeSwapPost = VK_NULL_HANDLE; }
     if(swapRP){ vkDestroyRenderPass(g.device, swapRP, nullptr); swapRP = VK_NULL_HANDLE; }
     if(semAcquire){ vkDestroySemaphore(g.device, semAcquire, nullptr); semAcquire = VK_NULL_HANDLE; }

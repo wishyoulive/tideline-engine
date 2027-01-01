@@ -133,6 +133,10 @@ struct Presentation {
 
 #include "local_light.slang"
 
+// Below cloud base the foreground volume march in develop() is inactive.
+// Sky pixels are still integrated in the sky pass.
+[[vk::constant_id(0)]] const uint BELOW_CLOUD_BASE = 0;
+
 [shader("fragment")]
 float4 post_bounce_main(PostVSOut i) : SV_Target {
     int2 p=int2(i.uv*u.p9.xy);
@@ -180,7 +184,8 @@ float4 develop(PostVSOut i) {
     // At altitude an entire cloud bank can be behind a nearby rock or
     // stream. End the ray at the visible surface. Only the upward sky
     // background was integrated already. Use scene pixels before upscale.
-    if (u.p3.w >= 0.002 && u.camPosTime.y > u.p15.x && u.p6.w < 0.5 && u.p6.z < 0.5) {
+    if (BELOW_CLOUD_BASE == 0 && u.p3.w >= 0.002 && u.camPosTime.y > u.p15.x &&
+        u.p6.w < 0.5 && u.p6.z < 0.5) {
         float3 dir = skyRayFromUV(uv);
         int2 ip = min(int2(uv*u.p9.xy),int2(u.p9.xy)-1);
         float depth = sceneDepth.Load(int3(ip,0));
