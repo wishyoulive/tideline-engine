@@ -33,9 +33,11 @@ PostVSOut post_vs_main(uint vid : SV_VertexID) {
     return o;
 }
 
+// present() saturates before conversion, and only the linear branch is
+// used near black.
 float3 linearToSrgb(float3 c) {
     float3 lo = c * 12.92;
-    float3 hi = 1.055 * pow(max(c, float3(1e-6, 1e-6, 1e-6)), float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
+    float3 hi = 1.055 * pow(c, float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
     return select(c <= 0.0031308, lo, hi);
 }
 
@@ -268,10 +270,14 @@ float4 develop(PostVSOut i) {
 
 float4 present(float4 developed, PostVSOut i) {
     // Anchor grain and dither to physical pixels across render scales.
+    // Use the nonnegative physical pixel directly for the UI fetch and
+    // share the coordinate portion of hash21 between grain and dither.
+    uint2 px = uint2(i.pos.xy);
+    uint key = px.x * 0x9E3779B1u ^ px.y * 0x85EBCA77u;
     float3 col = developed.rgb;
     if (u.p4.z > 0.0) {
         uint gseed = uint(floor(u.p1.x * 24.0));
-        float grain = hash21(i.pos.xy, gseed + 5u) - 0.5;
+        float grain = hashUf(key ^ ((gseed + 5u) * 0xC2B2AE3Du)) - 0.5;
         col += grain * u.p4.z * (1.0 - 0.70 * saturate(developed.a));
     }
     // The screenshot and swapchain can have different transfer functions.
@@ -279,12 +285,12 @@ float4 present(float4 developed, PostVSOut i) {
     // 8-bit quantisation, at one UI texel per physical output pixel.
     col = linearToSrgb(saturate(col));
     if (presentation.hasUI != 0u) {
-        float4 ui = uiTex.Load(int3(int2(i.pos.xy), 0));
+        float4 ui = uiTex.Load(int3(px, 0));
         col = lerp(col, ui.rgb, saturate(ui.a));
     }
 
     // Dither before 8-bit quantisation.
-    float d = (hash21(i.pos.xy, 99u) - 0.5) / 255.0;
+    float d = (hashUf(key ^ (99u * 0xC2B2AE3Du)) - 0.5) / 255.0;
     col = saturate(col + float3(d, d, d));
     if (presentation.srgbAttachment != 0u) {
         col = select(col <= 0.04045, col * (1.0 / 12.92), pow((col + 0.055) * (1.0 / 1.055), 2.4));
@@ -311,18 +317,36 @@ float4 reconstruct(float2 uv) {
     float2 base = floor(pixel) + 0.5;
     float2 f = frac(pixel);
 
-    // The negative lobes are -outer*(1-f) and -outer*f. The two
-    // central weights sum to 1 + outer on each axis.
-    float2 outer = 0.5 * f * (1.0 - f);
-    float2 mid = 1.0 + outer;
+    // At exact 2x and 4x sizes each output pixel belongs to one of
+    // two or four cubic phases per axis. Use the same analytic weights
+    // evaluated at those phases. The CPU selects the phase count from
+    // the actual dimensions, including rounded adaptive target sizes.
+    float2 offset, weight;
+    if (u.p9.z == 2.0) {
+        // The negative lobes are -outer*(1-f) and -outer*f. Fold the
+        // central weights and renormalise the five-tap cross once.
+        float2 outer = 0.5 * f * (1.0 - f);
+        float2 mid = 1.0 + outer;
+        float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+        offset = w2 / mid;
+        weight = outer * mid.yx / (1.0 - outer.x * outer.y);
+    } else if (u.p9.z == 3.0) {
+        // f = 1/4 or 3/4 on both axes, so the outer weight is 3/32.
+        offset = 0.5 + (f - 0.5) * (41.0/35.0);
+        weight = 3.0/29.0;
+    } else {
+        // For f = {1,3,5,7}/8 the outer weights are 7/128 or 15/128.
+        // For outer weight o the central offset from 1/2 is
+        // (f-1/2)*(1+3o)/(1+o). Evaluate the same cross weights as above
+        // for each of the four horizontal/vertical pairings.
+        bool2 edge = abs(f - 0.5) > 0.25;
+        offset = 0.5 + (f - 0.5) * select(edge, 149.0/135.0, 173.0/143.0);
+        weight = select(edge, select(edge.yx, 7.0/121.0, 1001.0/16279.0),
+                              select(edge.yx, 2025.0/16279.0, 15.0/113.0));
+    }
     float2 invDim = rcp(dim);
-    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    float2 c = (base + w2 / mid) * invDim;
+    float2 c = (base + offset) * invDim;
     float2 l = (base - 1.0) * invDim, h = (base + 2.0) * invDim;
-
-    // The missing corners sum to outer.x*outer.y. Renormalise once
-    // for the full cross and accumulate detail relative to its centre.
-    float2 weight = outer * mid.yx / (1.0 - outer.x * outer.y);
     float2 wr = weight * f, wl = weight - wr;
     float4 centre = hdrTex.SampleLevel(sampClamp, c, 0);
     float4 detail = centre * (weight.x + weight.y)

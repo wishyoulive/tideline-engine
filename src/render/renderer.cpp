@@ -2389,6 +2389,13 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     }
     int filter = int(std::lround(Params::I().get("render.upscale",3)));
     if(filter==3) filter = d.f[U_P13][0] < 0.5f ? 1 : 2;
+    // Select the cubic phases from the actual extents once per frame.
+    // The post uniform uses 2 for general cubic, 3 for 2x and 4 for 4x.
+    if(filter>1){
+        if(VW*2==W && VH*2==H) filter=3;
+        else if(VW*4==W && VH*4==H) filter=4;
+        else filter=2;
+    }
     set4(d, U_P9, float(VW), float(VH), float(filter), cameraFar);
     stagedBounce=bounce==1 && BW>=8 && BH>=8;
     d.f[U_SPECTRUM+7][3]=stagedBounce ? float(BW) : 0.0f;

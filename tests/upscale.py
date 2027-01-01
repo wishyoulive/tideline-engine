@@ -74,6 +74,16 @@ def check(exe, folder):
     for name, err in [("linear", delta(linear, full)), ("cubic", delta(cubic, full)), ("water", water)]:
         print(f"{name} mean channel error {err:.6f}")
         assert 0 < err < .02
+    # Rounded odd scene sizes above exercise general cubic. Check the two
+    # exact phase counts as well, including a comparison with linear.
+    width, height = 640, 360
+    for factor in (2, 4):
+        linear = render(f"linear_{factor}x", mode=1, scale=1 / factor)
+        cubic = render(f"cubic_{factor}x", mode=2, scale=1 / factor)
+        strength = edges(cubic) / max(edges(linear), 1)
+        err = delta(cubic, linear)
+        print(f"{factor}x cubic/linear edge strength {strength:.3f}, mean difference {err:.6f}")
+        assert 1 < strength < 3 and 0.0001 < err < .02
     print("PASS native equality, odd extents, filter selection, edges, temporal stability, film grain and underwater resolve")
 
 

@@ -311,6 +311,30 @@ including CPU time went from 17.39 to 17.14 ms at 4K and 23.66 to
 settling frames. Both used 1080 × 608 internally at 4K and 960 × 540
 at 8K. These short headless runs exclude swapchain presentation.
 
+### Exact twofold and fourfold upscaling
+
+For fixed 2× and 4× output, each axis has two or four possible cubic
+sample phases. The renderer checks the real dimensions on both axes
+after rounding. At an exact match it can substitute the cubic weights
+for those phases and keep all five filtered reads. Other ratios retain
+the general calculation. Grain and dither reuse the pixel coordinate hash.
+
+On the same RX 640, these short release runs used Golden Shore at quality
+1, seed 1337, eight warmup ticks and six settling frames. The baseline
+was `dd411d9`. The medians below isolate the final output pass, excluding
+the separate speedup for scene post under the cloud base.
+
+| Scene → output | Previous ms | Revised ms |
+| --- | ---: | ---: |
+| 960 × 540 → 3840 × 2160 | 1.972 | 1.857 |
+| 1920 × 1080 → 3840 × 2160 | 2.047 | 1.748 |
+| 1920 × 1080 → 7680 × 4320 | 8.317 | 7.739 |
+
+Across eight paired screenshots, 2,157 of 94,024,755 RGB channels
+changed by one eight-bit step. None changed by more. At adaptive 8K
+with a 960 × 540 scene, median total GPU time stayed at 20.82 ms.
+That case runs the general filter and still exceeds the 60 Hz budget.
+
 ## Dry inland charts
 
 With `lod.enabled 1` and `lod.dryCoast 1`, an empty GPU ocean grid on a planetary
