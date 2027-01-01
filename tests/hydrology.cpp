@@ -56,6 +56,29 @@ static void sheetHeat(double sourceSalt,double targetSalt,bool reverse) {
 }
 
 int main() {
+    {
+        // A long frame consumes each dose exactly once. Marine cells
+        // receive no film salt, and a missing dose uses the base forcing.
+        H a,b;
+        a.reset();
+        a.terrain.assign(H::count,3.);
+        a.terrain[0]=-2;
+        b=a;
+        H::Forcing air;
+        air.coupled=true;
+        air.salinity=0;
+        air.thermodynamic=true;
+        std::array<H::Fallout,3> sequence{{{0,0,.08},{.005,0,.02},{0,.004,.045}}};
+        assert(a.advance(.4,air,sequence));
+        for(auto& dose:sequence) assert(b.advance(.1,air,{&dose,1}));
+        assert(b.advance(.1,air));
+        assert(a.budget.marineSalt==b.budget.marineSalt);
+        assert(a.budget.precipitation==b.budget.precipitation);
+        assert(std::abs(a.budget.marineSalt-.0145*H::dx*H::dx*(H::count-1))<1e-9);
+        assert(a.cells[0].salt==0 && a.cells[1].salt==b.cells[1].salt);
+        assert(a.columns[1].surfaceC==b.columns[1].surfaceC);
+        balance(a);
+    }
     sheetHeat(350,0,false);   // warm brine carrying dissolved salt
     sheetHeat(4000,0,true);   // crust stays behind, opposite flow direction
     sheetHeat(0,2000,false);  // fresh runoff dissolves a receiver's crust

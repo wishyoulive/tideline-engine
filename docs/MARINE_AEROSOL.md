@@ -36,6 +36,20 @@ path of length `d`, the haze transmittance is
 
 ### Surface coupling
 
+In the viewer and headless `--live` mode, the local submerged fraction
+sets the emitting area, up to the weather grid's nominal 5/8 ocean
+fraction. A wholly inland chart starts with no marine source. The
+lowest layer adds to visible haze. Direct sunlight is attenuated by
+the column optical depth along a slant path, with a finite near-horizon
+distance. The render approximation treats sea salt as grey scatterers.
+
+The receiving terrain converts kg to g once, sends deposited salt to the
+same brine and carbonate code as coastal splash, and includes it in
+`Hydrology::Budget::marineSalt`. The atmosphere transfers the dry mass
+of dissolved salt. The surface computes its heat of dissolution locally.
+Submerged cells return fallout to the sea. The ocean boundary remains an
+external reservoir.
+
 * Dry deposition occurs independently of rain. Wet deposition cannot
   exceed 0.035 kg salt per kg of actual host-model fallout. It uses the
   **same delivery fraction** as the bounded liquid and snow queue. The
@@ -109,4 +123,9 @@ salt stores and identical weather fields. The
 wind and mixing, dry fallout, activation, rain and snow scavenging,
 evaporation, accelerated delivery, conservation, invalid snapshots and
 deterministic replay. Run both weather suites with
-`python3 tests/run_features.py atmosphere aerosol`.
+`python3 tests/run_features.py atmosphere aerosol`. The integration
+case in [spray_deposition.cpp](../tests/spray_deposition.cpp) isolates a
+high beach from splash and checks deposited mass against the weather
+ledger, including long frames, dry overrides and a fresh water reset.
+The headless `[aerosol]` line reports the salt loading, optical depth,
+domain deposition and mass residual.

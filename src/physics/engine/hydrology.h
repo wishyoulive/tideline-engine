@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <span>
 #include <vector>
 
 namespace tl::phys {
@@ -24,6 +25,10 @@ struct Hydrology {
     struct Snapshot {
         float snow, liquid, crust, runoff; // SWE, surface film, solid salt, transfer depth [m]
     };
+    struct Fallout {
+        double rain, snow; // kg water / m² / s
+        double salt; // g marine salt / m² / s, dry and wet combined
+    };
     struct Forcing {
         double rain=0, snow=0, tempC=20, tide=0, salinity=35;
         double evaporation=0.00004, infiltration=0.0015, drainage=0.0005;
@@ -31,6 +36,8 @@ struct Hydrology {
         // radiation boundary. Live worlds supply the boundary every tick.
         bool thermodynamic=false, reuse=true;
         ColumnForcing boundary{};
+        double aerosol=0;
+        bool coupled=false;
     };
     struct Budget {
         double precipitation=0, evaporation=0, drainage=0, marineSalt=0;
@@ -110,17 +117,26 @@ struct Hydrology {
 
     // True when a new snapshot needs uploading. A runoff pulse is applied
     // once, on the last coastal substep of the frame that produced it.
-    bool advance(double dt, const Forcing& f) {
+    bool advance(double dt, Forcing f, std::span<const Fallout> fallout={}) {
         pulse=false;
         bool changed=dirty;
         dirty=false;
         if(!(dt>0) || !std::isfinite(dt) || cells.size()!=count) return changed;
-        if(f.rain>0 || f.snow>0 || f.thermodynamic || aquifer.enabled() || carbonate.enabled()) active=true;
+        if(f.rain>0 || f.snow>0 || f.aerosol>0 || !fallout.empty() || f.coupled ||
+           f.thermodynamic || aquifer.enabled() || carbonate.enabled()) active=true;
         if(!active) return changed;
         elapsed+=std::min(1.0,dt);
         if(elapsed<interval-1e-9) return changed;
         for(auto& p:image) p.runoff=0;
+        const Forcing fallback=f;
         while(elapsed>=interval-1e-9) {
+            if(!fallout.empty()){
+                const auto& dose=fallout.front();
+                f.rain=dose.rain;
+                f.snow=dose.snow;
+                f.aerosol=dose.salt;
+                fallout=fallout.subspan(1);
+            } else f=fallback;
             if(reactiveStep && carbonate.enabled()) reactiveStep(*this,f);
             else tick<false>(f);
             elapsed=std::max(0.0,elapsed-interval);
@@ -176,9 +192,11 @@ private:
             auto& c=cells[i];
             auto& s=columns[i];
             const bool marine=terrain[i]<f.tide;
-            // Salt arriving as dry aerosol dissolves with a finite heat cost.
-            double spray=marine ? 0 : dt*0.00005*std::max(0.0,f.salinity)
-                         *std::max(0.0,1.0-(terrain[i]-f.tide)/0.85);
+            // Short-range spume and fine atmospheric salt are distinct
+            // sources. Both exchange sensible and dissolution heat with
+            // land cells. Marine fallout returns directly to the ocean.
+            double spray=marine ? 0 : dt*(std::max(0.0,f.aerosol)+0.00005*std::max(0.0,f.salinity)
+                         *std::max(0.0,1.0-(terrain[i]-f.tide)/0.85));
             if constexpr(Chemistry) carbonate.deposit(i,spray);
             if(spray>0){
                 const double dissolved=columnDissolvedGm2(c.water,c.salt);

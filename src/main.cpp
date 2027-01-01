@@ -634,6 +634,10 @@ int main(int argc, char** argv){
         fprintf(stderr,"[atmosphere] t=%.3f cover=%.6g base_m=%.2f top_m=%.2f tau=%.6g radius_um=%.5g solar_wm2=%.5g air_c=%.5g humidity=%.5g rain_mm=%.9g snow_mm=%.9g evap_kg=%.8g sensible_j=%.8g\n",
                 a.elapsed(),c.cloudFraction,c.cloudBaseM,c.cloudTopM,c.opticalDepth,c.liquidRadiusM*1e6,
                 a.now.solar,a.now.airC,a.now.humidity,a.sum.liquidKgM2,a.sum.snowKgM2,a.sum.localVapourKg,a.sum.localSensibleJ);
+        const auto salt=a.aerosolBudget();
+        fprintf(stderr,"[aerosol] salt_ug_m3=%.8g extinction_m1=%.8g tau=%.8g emitted_kg=%.8g dry_kg=%.8g wet_kg=%.8g error_kg=%.6g\n",
+                a.now.saltUgM3,a.now.aerosolExtinction,a.now.aerosolOpticalDepth,
+                salt.emittedKg,salt.dryKg,salt.wetKg,salt.residualKg());
     }
     const auto& minerals=renderer.hydrologyState().carbonate;
     if(minerals.enabled()){

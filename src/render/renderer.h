@@ -202,6 +202,10 @@ private:
     Atmosphere air;
     bool climateDirty=true;
     double airClock=0,airWater=0,airHeat=0;
+    // The local weather and catchment share a 100 ms tick. Keep all
+    // discharges when a single long frame advances more than one tick.
+    std::array<phys::Hydrology::Fallout,10> fallout{};
+    size_t falloutCount=0;
     Img climateTex;
     Buf climateStaging;
     Atmosphere::Forcing airForcing() const;

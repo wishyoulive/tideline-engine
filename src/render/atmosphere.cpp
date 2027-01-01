@@ -31,12 +31,21 @@ Atmosphere::Forcing Renderer::airForcing() const {
     f.solar=1361.*p.get("sun.intensity",6)/6.;
     f.cosine=std::max(0.,std::sin(p.get("sun.elevation",12)*3.141592653589793/180));
     f.seaC=p.get("ocean.temperatureC",18);
+    f.seaSalinity=p.get("ocean.salinity",35);
     f.rate=p.get("weather.timeScale",1);
     f.relaxation=p.get("weather.frontPeriod",60);
     const double tide=p.get("ocean.tide",0);
     using H=phys::Hydrology;
     for(double h:catchment.terrain)
         if(h>=tide) f.resolvedM2+=H::dx*H::dx;
+    if(!catchment.terrain.empty()){
+        // The reference weather volume assigns five of eight rows to
+        // ocean. Reduce that sea-spray source where local land displaces
+        // it, down to zero in a fully inland chart.
+        constexpr double marine=double(Atmosphere::mid+1)/Atmosphere::side;
+        double land=f.resolvedM2/(H::dx*H::dx*catchment.terrain.size());
+        f.marineFraction=std::clamp((1.-land)/marine,0.,1.);
+    }
     return f;
 }
 
@@ -71,11 +80,17 @@ void Renderer::resetAtmosphere(){
 }
 
 void Renderer::advanceAtmosphere(double dt){
+    falloutCount=0;
     if(!useGrid(headless)) return;
     if(!air.ready()) resetAtmosphere();
     if(!air.ready()) return;
     auto& p=Params::I();
     const bool coupled=weatherCoupled();
+    if(coupled && dt>0){
+        // Align the clocks on coupling, including when loading a formerly
+        // dry chart whose passive soil clock had stopped.
+        airClock=catchment.elapsed;
+    }
     const double vapour=catchment.budget.evaporation+catchment.aquifer.state.transpiredKg;
     const double heat=catchment.budget.airSensibleJ;
     constexpr double interval=phys::Hydrology::interval;
@@ -94,6 +109,16 @@ void Renderer::advanceAtmosphere(double dt){
             break;
         }
         if(coupled){
+            const bool automatic=p.get("weather.precipitation",-1)<0;
+            const auto precip=precipitationNow();
+            const double rate=Precipitation::maxFlux;
+            // Manual rain is a freshwater override. It still receives
+            // independently settling dry salt. Each delivered rate already
+            // includes the accelerated atmospheric time scale.
+            if(falloutCount<fallout.size()) fallout[falloutCount++]={
+                automatic ? air.now.liquid : precip.liquid()*rate,
+                automatic ? air.now.snow : precip.snowFraction*precip.intensity*rate,
+                1000.*(air.now.drySalt+(automatic ? air.now.wetSalt : 0.))};
             p.set("wind.speed",air.now.wind);
             p.set("wind.angle",air.now.heading);
         }

@@ -60,7 +60,7 @@ struct FrameUB {
     float4 p19;          // wind response, near texel (m), depth range (m), tan(solar radius)
     float4 shadowTile[3]; // offset xy, relative scale, texel pitch (m)
     float4 weather;       // grid blend, model time, mean extinction, fractional model time
-    float4 skyWeight[10]; // Planck radiance integrated against 5 nm colour matching functions
+    float4 skyWeight[10]; // xyz Planck bands, [0].w local salt extinction in 1/m
     float4 waterBeam;     // beam loss per metre, red index
     float4 waterDiffuse;  // diffuse loss per metre, green index
     float4 waterReturn;   // asymptotic reflectance per sr, blue index
@@ -189,7 +189,7 @@ float hazeFadeFactor(float dist) {
     // Keep the beach layer intact. Above it, average the exponentially
     // thinning marine aerosol over the slant path from sea to camera.
     float height = u.camPosTime.y - u.p1.z - 25.0;
-    float beta = 0.00055;
+    float beta = 0.00055 + u.skyWeight[0].w;
     if (height > 0.0) {
         float z = max(height / 240.0, 0.001);
         float freeAir = 0.000012 + 0.000021 * u.p3.z;

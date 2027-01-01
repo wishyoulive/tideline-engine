@@ -2096,6 +2096,13 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
     if(weatherCoupled()){
         const auto& out=air.now;
         const auto& c=out.optics;
+        // Marine extinction is almost grey across the visible bands.
+        // Limit slant length near the horizon for a spherical planet.
+        const double cosine=std::max(0.f,d.f[U_SUNDIR][1]);
+        const double mass=1./std::sqrt(cosine*cosine+2.*Atmosphere::dz/6371000.);
+        const float throughSalt=float(std::exp(-out.aerosolOpticalDepth*mass));
+        for(int channel=1;channel<4;++channel) d.f[U_P8][channel]*=throughSalt;
+        d.f[U_SPECTRUM][3]=float(out.aerosolExtinction);
         d.f[U_P3][3]=float(c.cloudFraction);
         if(c.cloudTopM>c.cloudBaseM){
             set4(d,U_P15,c.cloudBaseM,c.cloudTopM,out.cloudX,out.cloudZ);
@@ -3505,11 +3512,13 @@ void Renderer::advanceCatchment(double dt) {
     if(weatherCoupled()){
         // The atmosphere already accounted for direct and diffuse shortwave
         // scattering. Applying a second cloud-cover multiplier loses energy.
+        f.coupled=true;
         b.solarWm2=std::max(0.,air.now.solar);
         if(air.now.longwave>0)
             b.skyC=std::pow(air.now.longwave/5.670374419e-8,0.25)-273.15;
     }
-    catchmentDirty |= catchment.advance(dt,f);
+    catchmentDirty |= catchment.advance(dt,f,std::span(fallout).first(falloutCount));
+    falloutCount=0;
     advancePores(dt,f);
 }
 
