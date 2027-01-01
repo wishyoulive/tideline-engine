@@ -94,6 +94,9 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
     if(session){
         if(!captureSession(*session,cam,session->time) || !session->prepareRegion(destination)) return false;
     }else if(std::any_of(foliage.detached.begin(),foliage.detached.end(),passenger)) return false;
+    // prepareRegion has already decoded any cold record into sectors.
+    // A new habitat and a pre-canopy save both lack a plant archive.
+    const bool newRegion=session && !session->sectors.contains(destination);
     auto& g=*gpu;
     if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS || !world->loadSector(destination)) return false;
     settlement.reset(*world);
@@ -155,7 +158,7 @@ bool Renderer::enterRegion(CameraState& cam,Checkpoint* session,const SurfaceTra
     swAudio = {};
     auto mode=session && session->coast.active() ? SwashInitMode(session->coast.mode) : SwashInitMode::Beach;
     initSwash(swashInitModeName(mode),Params::I().getf("ocean.tide",0),session ? session->time : waterClock);
-    if(session && !restoreSession(*session)) return false;
+    if(session && !restoreSession(*session,newRegion)) return false;
     if(session && weatherCoupled()){
         // Cross-sector travel keeps global controls but must not turn the
         // previous sector's measured wind into the new boundary forcing.

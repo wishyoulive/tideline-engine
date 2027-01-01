@@ -84,7 +84,7 @@ Run the CPU test from the repository root.
 
 ```sh
 c++ -std=c++20 -O2 -Isrc tests/branch_fracture.cpp \
-  src/physics/engine/{foliage,ecology,scene_motion,rigid_dem}.cpp \
+  src/physics/engine/{foliage,ecology,shorebird,scene_motion,rigid_dem}.cpp \
   -o /tmp/tideline-branch-fracture
 /tmp/tideline-branch-fracture
 ```

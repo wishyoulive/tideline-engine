@@ -21,6 +21,7 @@ static_assert(std::endian::native==std::endian::little);
 static_assert(sizeof(int)==4 && sizeof(double)==8 && sizeof(float)==4);
 inline constexpr uint32_t signature=0x314c4f46; // FOL1
 inline constexpr uint32_t withBranches=0x324c4f46; // FOL2, same plant rows plus free limbs
+inline constexpr uint32_t withShorebirds=0x334c4f46; // FOL3, optional limbs and occupied bird territories
 inline constexpr size_t maxBytes=128u<<20;
 inline constexpr size_t maxStorage=320u<<20;
 inline constexpr size_t maxPlants=18432, maxItems=16384;
@@ -249,7 +250,7 @@ struct Stream {
     // the simulation can follow a parent, organ index or meristem pointer.
     static bool graph(const Plant& p){
         const bool biological=!p.construction && !p.animal && !p.looseOrgan;
-        if(p.animal && p.nodes.size()!=32) return false;
+        if(p.animal && p.nodes.size()!=32 && !p.isShorebird()) return false;
         if(p.looseOrgan && (!p.dead || p.nodes.size()!=1 || p.leaves.size()!=1)) return false;
         if(p.deadLeaves>p.leaves.size() || p.leaves.size()>p.nodes.size()) return false;
         size_t next=0,leaf=0,stems=0,roots=0;
@@ -374,12 +375,12 @@ struct Stream {
     // A detached segment keeps its geometry in the source slot. Persist
     // the mass distribution, release momentum and current rigid state.
     // Derive support samples and the inertia tensor from those exact rows.
-    template<class F> bool limbs(F& f){
+    template<class F> bool limbs(F& f,bool allowEmpty){
         uint32_t count=uint32_t(f.branches.size());
         double remainder=f.motion.elapsed();
         uint64_t ticks=f.motion.ticks, dropped=f.motion.dropped;
         raw(count); raw(remainder); raw(ticks); raw(dropped);
-        if(!good || !count || count>maxItems || !(remainder>=0 && remainder<SceneMotion::interval) ||
+        if(!good || (!count && !allowEmpty) || count>maxItems || !(remainder>=0 && remainder<SceneMotion::interval) ||
            ticks==UINT64_MAX || dropped==UINT64_MAX) return false;
         if constexpr(reading){
             if(count>(input.size()-cursor)/30 || !f.motion.restoreClock(remainder,ticks,dropped)) return false;
@@ -438,14 +439,48 @@ struct Stream {
         return true;
     }
 
+    template<class F> bool birds(F& f,size_t rigs){
+        uint32_t count=uint32_t(f.shorebirds.size());
+        raw(count);
+        if(!good || !count || count!=rigs || count>Shorebird::maxCount) return false;
+        allocate(f.shorebirds,count);
+        if(!good) return false;
+        History history;
+        size_t next=0;
+        for(auto& b:f.shorebirds){
+            row<uint32_t>(history,b.rig,b.captures,b.x,b.z,b.vx,b.vy,b.vz,b.yaw,b.age,
+                          b.stride,b.beat,b.spread,b.alert,b.probe,b.cooldown,b.reserveKg,
+                          b.ingestedKg,b.wasteKg);
+            if(!good || b.rig<next || b.rig>=f.plants.size()) return false;
+            next=b.rig+1;
+            const auto& p=f.plants[b.rig];
+            if(!p.isShorebird() || p.dead==b.alive() ||
+               std::hypot(b.x-p.x,b.z-p.z)>Shorebird::range+1e-8 ||
+               std::hypot(b.vx,b.vz)>7 || std::abs(b.vy)>4 || std::abs(b.yaw)>rd::kPi ||
+               !nonnegative(2*rd::kPi,b.stride,b.beat) || !nonnegative(160,b.cooldown) ||
+               !unit(b.spread) || !unit(b.alert) || !unit(b.probe) ||
+               !nonnegative(1e12,b.age,b.wasteKg,b.ingestedKg) ||
+               !nonnegative(Shorebird::capacityKg,b.reserveKg) ||
+               b.captures==UINT32_MAX || b.captures>1+b.age/95. ||
+               b.ingestedKg>b.captures*Crab::capacityKg+1e-12 ||
+               (b.captures!=0)!=(b.ingestedKg>0) ||
+               !sameMass(b.reserveKg+b.wasteKg,Shorebird::startKg+b.ingestedKg)) return false;
+            for(const auto& n:p.nodes)
+                if(!bounded(.6,n.worldPos[0]-b.x,n.worldPos[1]-p.y,n.worldPos[2]-b.z)) return false;
+        }
+        return true;
+    }
+
     template<class F> bool archive(F& f){
-        if(f.plants.size()>maxPlants || f.work.size()>f.plants.size() || f.branches.size()>maxItems) return false;
-        uint32_t tag=f.branches.empty()?signature:withBranches;
+        if(f.plants.size()>maxPlants || f.work.size()>f.plants.size() ||
+           f.branches.size()>maxItems || f.shorebirds.size()>Shorebird::maxCount) return false;
+        uint32_t tag=!f.shorebirds.empty()?withShorebirds:(f.branches.empty()?signature:withBranches);
         uint32_t count=uint32_t(f.plants.size()), clocks=uint32_t(f.work.size());
         raw(tag); raw(count); raw(clocks);
         raw(f.structureVersion); raw(f.plantTick);
         raw(f.advancedPlants); raw(f.deferredPlants);
-        if(!good || (tag!=signature && tag!=withBranches) || count>maxPlants || clocks>count ||
+        if(!good || (tag!=signature && tag!=withBranches && tag!=withShorebirds) ||
+           count>maxPlants || clocks>count ||
            !f.structureVersion || f.structureVersion==UINT64_MAX || f.plantTick==UINT64_MAX ||
            f.advancedPlants>count || f.deferredPlants>count-f.advancedPlants) return false;
         if constexpr(reading){
@@ -453,22 +488,24 @@ struct Stream {
         }
         allocate(f.plants,count); allocate(f.work,clocks);
         if(!good) return false;
-        size_t animals=0,loose=0;
+        size_t animals=0,loose=0,birdRigs=0;
         for(auto& p:f.plants){
             plant(p);
             if(!good) return false;
             if(tag==signature)
                 for(const auto& n:p.nodes) if(n.separated()) return false;
             animals+=p.animal;
+            birdRigs+=p.isShorebird();
             loose+=p.looseOrgan;
         }
-        if(animals>64 || loose>maxItems) return false;
+        if(animals>64 || loose>maxItems || (birdRigs>0)!=(tag==withShorebirds)) return false;
         for(size_t i=0;i<clocks;++i){
             auto& w=f.work[i];
             weather(w);
             if(!good || (w.clock.pending>0 && w.seed!=f.plants[i].seed)) return false;
         }
-        return good && (tag==signature || limbs(f));
+        return good && (tag==signature || limbs(f,tag==withShorebirds)) &&
+               (tag!=withShorebirds || birds(f,birdRigs));
     }
 };
 
@@ -511,9 +548,13 @@ inline bool actors(FoliageSystem& f,std::span<const Crab> wildlife,
     for(size_t i=0;i<f.plants.size();++i){
         const auto& p=f.plants[i];
         loose+=p.looseOrgan;
-        if(!p.animal) continue;
+        if(!p.animal || p.isShorebird()) continue;
         if(next>=crabs.size() || !valid(crabs[next],p) || p.nodes.size()!=32) return false;
         auto& c=crabs[next++];
+        // A completed strike changes both records in one physics tick.
+        // Reject a mismatched FOL3 pair before a depleted slot can breed.
+        if(!f.shorebirds.empty() && (p.dead==c.alive || c.alive!=(c.reserveKg>0) ||
+           c.reserveKg>Crab::capacityKg+1e-12)) return false;
         c.rig=uint32_t(i);
         c.homeX=p.x;
         c.homeZ=p.z;

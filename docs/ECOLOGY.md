@@ -3,6 +3,8 @@
 Walk along the wet sand below the first clumps of dune grass. Small shore crabs
 move sideways and flee when you get close. Drop edible plant material on the
 ground and step back a few metres to give scavengers room to approach it.
+On open flats, watch for [curved-billed shorebirds](SHOREBIRDS.md) stalking
+the same crabs. Approach on foot to interrupt a hunt.
 
 ## Habitat and controls
 
@@ -11,7 +13,7 @@ unobstructed ground near the waterline. Habitat depends on the seed, terrain,
 vegetation, water and rocks. It can support up to 18 territories, with every
 fourth territory initially vacant. A barren shore can have none.
 
-Wildlife is enabled by default. To generate a new scene without crabs, load
+Wildlife is enabled by default. To generate a new scene without animals, load
 a parameter pack with `--pack quiet.pack` containing these two lines.
 
 ```text
@@ -22,7 +24,7 @@ ecology.enabled 0
 The toggle takes effect when the scene is generated. Disabling foliage also
 suspends animal ticks and hides the shared geometry. Checkpoints retain the
 occupants, movement, age, reserves, waste and inherited speed of each territory.
-Geometry and home locations are regenerated.
+The canopy archive stores home locations and posed joints.
 
 ## Simulation
 
@@ -44,9 +46,12 @@ Geometry and home locations are regenerated.
   and the local terrain normal. The legs are visual and exert no contact
   forces. Body movement uses local steering and terrain probes.
 
-This is one game species with simplified energy costs and life history. Waste
-is an accounting total and does not fertilize soil. There is no predator model,
-global pathfinding or growth from a juvenile mesh to an adult mesh.
+- A crab can also see a nearby hunting bird. A rock can conceal either animal.
+  A successful strike empties the crab's reserve and frees its existing slot
+  for later recruitment. The predator pays for its own movement and digestion.
+
+Both species use simplified energy costs and life histories. Waste is an
+accounting total and does not fertilize soil. Movement uses local steering.
 
 ## Regression test
 
@@ -55,6 +60,6 @@ in Bash with a C++20 compiler.
 
 ```bash
 c++ -std=c++20 -O2 -Isrc tests/ecology.cpp \
-  src/physics/engine/{ecology,foliage,scene_motion,rigid_dem}.cpp \
+  src/physics/engine/{ecology,shorebird,foliage,scene_motion,rigid_dem}.cpp \
   -o /tmp/test-ecology && /tmp/test-ecology
 ```

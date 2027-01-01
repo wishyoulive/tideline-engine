@@ -316,6 +316,7 @@ size_t insertPlant(FoliageSystem& f,Plant&& p){
     for(auto& item:f.detached) shift(item.plant);
     for(auto& branch:f.branches) shift(branch.plant);
     for(auto& crab:f.crabs) shift(crab.rig);
+    for(auto& bird:f.shorebirds) shift(bird.rig);
     if(slot<f.work.size()) f.work.insert(f.work.begin()+slot,FoliageSystem::PlantWork{});
     f.plants.insert(it,std::move(p));
     ++f.structureVersion;

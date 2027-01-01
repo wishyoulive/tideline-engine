@@ -203,6 +203,9 @@ version.
   run-up and stranded foam then come from the shallow-water solver.
 - [Cloud lighting](docs/CLOUD_LIGHT.md) transports scattered sunlight through
   the live weather grid in 14 directions. F1 controls the number of passes.
+- [Shorebirds](docs/SHOREBIRDS.md) stalk crabs on exposed sand. The curved
+  bill has to reach the shell before a catch transfers food to the bird.
+  A walker or a rising tide can interrupt the hunt.
 
 ### Planetary and physics rebuild through `a27ea8e`
 

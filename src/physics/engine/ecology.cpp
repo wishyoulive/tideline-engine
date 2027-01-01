@@ -98,11 +98,13 @@ bool accessible(const SceneQuery& scene,double x,double z,const Surface& s) {
     return !scene.overlap || !scene.overlap(scene.user,{x,s.bed+0.05,z},0.09,obstacle);
 }
 
+} // namespace
+
 // Sample along the actual sloping eye ray. A sphere covers the space
 // between neighbouring probes against the same rocks that stop locomotion.
 // This is also a conservative barrier for the local odour cue. There is no
 // detection through terrain or a rock by consulting the target list alone.
-bool clearRay(const SceneQuery& env,Vec3 start,Vec3 end) {
+bool wildlifeRay(const SceneQuery& env,Vec3 start,Vec3 end) {
     const Vec3 delta=end-start;
     const double d=length(delta);
     if(!(d<=8.0)) return false;
@@ -118,6 +120,7 @@ bool clearRay(const SceneQuery& env,Vec3 start,Vec3 end) {
     return true;
 }
 
+namespace {
 // Sort the strongest cues before querying terrain. Stable ties follow
 // material order, so even a storm deposition has bounded ray query cost.
 template<class Source>
@@ -250,7 +253,7 @@ void senseWalker(Crab& c,const FoliageWeather& env,Vec3 eye,double light,double 
     const double range=env.playerRadius+0.55+1.24*light+std::min(1.4,0.32*closing);
     if(d>=range) return;
     const double height=env.walkerHeight>0?env.walkerFeet.y+0.65*env.walkerHeight:eye.y+0.98;
-    if(d>0.12 && !clearRay(env,eye,{env.playerX,height,env.playerZ})) return;
+    if(d>0.12 && !wildlifeRay(env,eye,{env.playerX,height,env.playerZ})) return;
     const double t=std::clamp(dot(velocity,away)/std::max(0.001,lengthSq(velocity)),0.,0.30);
     Vec3 fallback{std::cos(c.yaw),0,-std::sin(c.yaw)};
     Vec3 retreat=rd::safeNormalized(away-velocity*t*0.85,rd::safeNormalized(away,fallback));
@@ -279,7 +282,7 @@ Meal seek(const Crab& c,Vec3 eye,const FoliageWeather& env,const Perception& sen
         const auto ground=env.sample(centre.x,centre.z,part->groundY);
         if(ground.depth>0.09 || centre.y<ground.bed ||
            centre.y>ground.bed+part->radius+0.09) continue;
-        if(clearRay(env,eye,centre)) return {part,nullptr,0,centre,part->radius};
+        if(wildlifeRay(env,eye,centre)) return {part,nullptr,0,centre,part->radius};
     }
     if(c.reserveKg>=0.0006) return {};
     // Grazing is restricted to exposed living tissue close to the ground.
@@ -296,7 +299,7 @@ Meal seek(const Crab& c,Vec3 eye,const FoliageWeather& env,const Perception& sen
             const double r=std::max(0.003,n.radiusBase);
             Vec3 point{n.worldPos[0],n.worldPos[1]+std::min(0.035,0.5*n.length),n.worldPos[2]};
             if(point.y-p.y>0.12+r || point.y<p.y-0.01) continue;
-            if(clearRay(env,eye,point)) return {nullptr,&p,k,point,r};
+            if(wildlifeRay(env,eye,point)) return {nullptr,&p,k,point,r};
             break;
         }
     }
@@ -448,7 +451,7 @@ void FoliageSystem::restoreWildlife(const std::vector<Crab>& state) {
 }
 
 void FoliageSystem::stepWildlife(double dt,const FoliageWeather& env) {
-    if(!(dt>0) || !std::isfinite(dt) || crabs.empty()) return;
+    if(!(dt>0) || !std::isfinite(dt) || (crabs.empty() && shorebirds.empty())) return;
     // Bound a panic sprint to less than one collision radius per step.
     // The ordinary 20 Hz plant clock takes a single iteration.
     dt=std::min(dt,0.25);
@@ -468,6 +471,20 @@ void FoliageSystem::stepWildlife(double dt,const FoliageWeather& env) {
             const auto s=env.sample(c.x,c.z,p.y);
             const Vec3 eye{c.x,s.bed+0.083,c.z};
             senseWalker(c,env,eye,senses.light,dt);
+            // A moving silhouette prompts a dash. A crab in deep shade
+            // or behind a rock gets less warning of an approaching bill.
+            for(const auto& bird:shorebirds) {
+                if(!bird.alive() || bird.rig>=plants.size()) continue;
+                Vec3 away{c.x-bird.x,0,c.z-bird.z};
+                double d2=lengthSq(away),range=.41+.51*senses.light;
+                if(d2>=range*range || d2<1e-12) continue;
+                Vec3 body{bird.x,plants[bird.rig].y+.19,bird.z};
+                double danger=.92-.42*d2/(range*range);
+                if(danger<=c.alert || std::abs(body.y-eye.y)>1.1 || !wildlifeRay(env,eye,body)) continue;
+                c.alert=danger;
+                c.retreatX=away.x/std::sqrt(d2);
+                c.retreatZ=away.z/std::sqrt(d2);
+            }
             const bool flee=c.alert>0.14, flooded=s.depth>0.045;
             bool eating=false, handling=false;
             Vec3 goal{};
@@ -497,7 +514,7 @@ void FoliageSystem::stepWildlife(double dt,const FoliageWeather& env) {
                         // A dropped item can already cover the mouth. At
                         // full reach turn the claws toward the shell first.
                         if((gap<0.032 || dot(goal,front)>=0.74*length(goal)) &&
-                           clearRay(env,mouth,meal.point)) eating=eat(c,meal,dt)>0;
+                           wildlifeRay(env,mouth,meal.point)) eating=eat(c,meal,dt)>0;
                     } else speed=std::min(speed,6.0*(gap-0.082));
                 } else {
                     const double phase=c.age*0.36+unit(p.seed)*2*pi;
@@ -530,6 +547,7 @@ void FoliageSystem::stepWildlife(double dt,const FoliageWeather& env) {
             p.y=ground.bed;
             pose(p,c,ground.normal);
         }
+        if(!shorebirds.empty()) stepShorebirds(dt,env);
         // Transfer only after the motion pass. Offspring start at their
         // home with no inherited panic, detour or unfinished feeding pose.
         for(auto& c:crabs) if(c.alive && c.reserveKg>=0.00165 && c.age>120 && c.rig<plants.size()) {

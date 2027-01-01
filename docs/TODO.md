@@ -184,8 +184,10 @@ The older milestone notes below are historical. The universe section is a resear
   part of its stored food. Energy, hydration, wetness and fatigue feed back into movement.
 - Done since this note: jointed hands/grip, branch-by-branch fracture, food composition/digestion/
   salt/hydration, seed dispersal/recruitment, crab foraging and shelter fabric failure.
+- [Shorebirds](SHOREBIRDS.md) hunt crabs, avoid obstacles and take flight.
+  Their territories and food reserves persist on return visits.
 - Open items include crafting tiers, settlement/economy, more wildlife and ecosystem succession
-  beyond the current bounded recruitment and one crab species.
+  beyond the current bounded recruitment.
 
 ## DONE — Procedural cellular foliage / vegetation system
 - Engine module `src/physics/engine/foliage.{h,cpp}` (STL-only, no renderer deps):

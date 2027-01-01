@@ -100,7 +100,7 @@ bool Renderer::captureSession(Checkpoint& s,const CameraState& cam,double time) 
     return true;
 }
 
-bool Renderer::restoreSession(Checkpoint& s) {
+bool Renderer::restoreSession(Checkpoint& s,bool newRegion) {
     contacts.clear();
     if(!s.canopy.empty()){
         std::vector<uint8_t> bytes;
@@ -155,6 +155,16 @@ bool Renderer::restoreSession(Checkpoint& s) {
         uploadFoliageBuffers();
         shadowDirty=true;
         return true;
+    }
+    // Legacy saves replay planted crops and construction by slot. Remove
+    // the freshly seeded tail before restoring those pre-bird indices.
+    // A first visit also has no archive, but keeps its new population.
+    if(!newRegion && !foliage.shorebirds.empty()){
+        size_t first=foliage.shorebirds.front().rig;
+        if(first+foliage.shorebirds.size()!=foliage.plants.size()) return false;
+        foliage.plants.resize(first);
+        foliage.shorebirds.clear();
+        ++foliage.structureVersion;
     }
     if(!s.crabs.empty()) foliage.restoreWildlife(s.crabs);
     for(auto& seed:s.work.planted) plantSeed(foliage,foliageWeather,seed);

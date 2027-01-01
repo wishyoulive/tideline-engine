@@ -1164,7 +1164,11 @@ void Renderer::initFoliage(){
             crowns.push_back({float(t.x),float(t.z),t.species==S::CoastalPine?2.16f:4.5f});
     }
     undergrowth.reset(g,*world,crowns);
-    if(P.get("ecology.enabled",1.0)>0.5) foliage.seedWildlife(world->seed,sceneQuery());
+    if(P.get("ecology.enabled",1.0)>0.5){
+        auto habitat=sceneQuery();
+        foliage.seedWildlife(world->seed,habitat);
+        foliage.seedShorebirds(world->seed,habitat);
+    }
     foliageReady = true;
     foliageMeshVersion = 0;
     // allocate dynamic node/plant SSBOs (CPU_TO_GPU mapped)
@@ -1391,6 +1395,8 @@ void Renderer::stepFoliage(double time, float dt){
         extend(b.plant,b.pos[0],b.pos[1],b.pos[2],float(b.extent));
     for(const auto& c:foliage.crabs) if(c.alive && c.rig<foliage.plants.size())
         extend(c.rig,c.x,foliage.plants[c.rig].y,c.z,0.45f);
+    for(const auto& b:foliage.shorebirds) if(b.alive() && b.rig<foliage.plants.size())
+        extend(b.rig,b.x,foliage.plants[b.rig].y,b.z,0.61f);
     if(plantsDue || structureChanged || movingOrgans) uploadFoliageBuffers();
 }
 

@@ -18,7 +18,8 @@ MOTION = ["src/physics/engine/scene_motion.cpp", "src/physics/engine/rigid_dem.c
 WORLD = ["src/world/world.cpp", "src/world/rock_gen.cpp", "src/world/planet_stream.cpp", "src/world/drainage.cpp",
          "src/physics/engine/planet.cpp", "src/world/surface_chart.cpp",
          "src/world/surface_route.cpp", "src/world/surface_relief.cpp", "src/world/surface_river.cpp"]
-PLANTS = ["src/physics/engine/foliage.cpp", "src/physics/engine/ecology.cpp", *MOTION]
+PLANTS = ["src/physics/engine/foliage.cpp", "src/physics/engine/ecology.cpp",
+          "src/physics/engine/shorebird.cpp", *MOTION]
 COAST = ["src/physics/engine/coastal.cpp", "src/physics/engine/physics_engine.cpp",
          "src/physics/engine/fluid_grid.cpp", "src/core/params.cpp", "-ffunction-sections",
          "-fdata-sections", "-Wl,--gc-sections"]
@@ -83,6 +84,7 @@ CASES = {
     "audio_plumes": ["tests/audio_plumes.cpp", *AUDIO],
     "contact_sound": ["tests/contact_sound.cpp", *AUDIO],
     "ecology": ["tests/ecology.cpp", *PLANTS],
+    "shorebird": ["tests/shorebird.cpp", "src/physics/engine/succession.cpp", *PLANTS],
     "foraging": ["tests/foraging.cpp", *PLANTS],
     "orbit": ["tests/orbit.cpp", "src/physics/engine/orbit.cpp", "src/physics/engine/planet.cpp",
               "src/sim/mission.cpp", "src/core/params.cpp"],

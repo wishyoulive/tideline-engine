@@ -147,7 +147,7 @@ public:
     bool streamPlanet(CameraState& cam, Checkpoint* session=nullptr);
     bool travelTo(CameraState& cam,Checkpoint& session,double latitude,double longitude);
     bool captureSession(Checkpoint&, const CameraState&, double time);
-    bool restoreSession(Checkpoint&);
+    bool restoreSession(Checkpoint&,bool newRegion=false);
     const char* strikeRock(Checkpoint&, const CameraState&);
     std::span<const PoreSite> rockPores() const {return pores;}
     bool restoreRockStrikes(const Checkpoint&);

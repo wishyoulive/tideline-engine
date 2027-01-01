@@ -87,7 +87,7 @@ for deterministic continuation.
 
 ```sh
 c++ -std=c++20 -O2 -Isrc tests/succession.cpp \
-  src/physics/engine/{succession,foliage,ecology,scene_motion,rigid_dem}.cpp \
+  src/physics/engine/{succession,foliage,ecology,shorebird,scene_motion,rigid_dem}.cpp \
   -pthread -o /tmp/tideline-succession
 /tmp/tideline-succession
 ```

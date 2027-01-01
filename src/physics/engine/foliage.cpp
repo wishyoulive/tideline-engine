@@ -1914,7 +1914,7 @@ int FoliageSystem::harvestNearest(double x, double z, double vx, double vz){
 
 void FoliageSystem::clear(){
     work.clear(); plantTick=0; advancedPlants=deferredPlants=0;
-    plants.clear(); crabs.clear(); detached.clear(); branches.clear(); motion = {}; snapshot = FoliageSnapshot{};
+    plants.clear(); crabs.clear(); shorebirds.clear(); detached.clear(); branches.clear(); motion = {}; snapshot = FoliageSnapshot{};
     structureVersion = 1;
 }
 
@@ -2062,7 +2062,7 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
         for(size_t i=0;i<plants.size();++i) integrate(i,events);
         publish(events);
     }
-    if(!crabs.empty()) stepWildlife(dt,env);
+    if(!crabs.empty() || !shorebirds.empty()) stepWildlife(dt,env);
     if(structureChanged) structureVersion++;
 }
 
@@ -2100,7 +2100,7 @@ void FoliageSystem::updateSnapshot(){
         if (p.construction) gp.b[0] = -p.ember;
         if (p.animal) {
             gp.a[3]=float(snapshot.plantNodeBase[pi]);
-            gp.b[3]=-1.0f;
+            gp.b[3]=p.isShorebird()?-2.f:-1.f;
         }
         snapshot.plants.push_back(gp);
         for(uint32_t ni = 0; ni < (uint32_t)p.nodes.size(); ++ni){

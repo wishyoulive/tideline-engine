@@ -10,9 +10,12 @@ The next stochastic growth draw uses the saved seed and division count.
 The archive includes structure meshes' skeletons, imported loose-organ rigs
 and animal joint poses in their original slots. It excludes scene pointers,
 callbacks, graphics resources, collision caches and external body motion.
-The checkpoint owner retains detached bodies and wildlife records separately.
+The checkpoint owner retains detached bodies and crab records separately.
 When a branch fractures, the FOL2 archive also owns the [fallen branch](BRANCH_FRACTURE.md)
 and its support geometry, including the mapping to its original wooden segments.
+Regions with [shorebirds](SHOREBIRDS.md) use FOL3. It allows zero fallen
+branches and appends the bird records, including depleted territories.
+Regions without bird rigs continue to write FOL1 or FOL2 unchanged.
 The renderer also owns its fractional time to the next plant tick.
 
 ## Integration
@@ -23,7 +26,8 @@ The renderer also owns its fractional time to the next plant tick.
    The single-argument overload checks only the botanical block.
 3. Use `decodePlants(foliage, bytes)` to replace the canopy. Failure leaves
    the old system untouched. Success rebuilds its GPU-ready snapshot and
-   clears previous external bodies, wildlife and rigid motion state.
+   clears previous external bodies and crabs. The branch and bird records
+   come from the archive.
 4. Call `bindPlantActors(foliage, crabs, items)` to check the body references
    and rebuild the final snapshot. This preserves each animal's archived
    ground-relative pose. It reconstructs the habitat origin and rig index
@@ -61,7 +65,7 @@ any checkpoint compression.
 
 ```sh
 c++ -std=c++20 -O2 -Isrc tests/plant_archive.cpp \
-  src/physics/engine/{foliage,ecology,scene_motion,rigid_dem}.cpp \
+  src/physics/engine/{foliage,ecology,shorebird,scene_motion,rigid_dem}.cpp \
   -o /tmp/tideline-plant-archive
 /tmp/tideline-plant-archive
 ```

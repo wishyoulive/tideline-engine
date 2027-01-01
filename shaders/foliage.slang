@@ -143,6 +143,71 @@ void foliage_depth_fs_main(VSOut i) {
 
 #include "foliage_optics.slang"
 
+// Tags and UV axes are shared with shorebird_mesh.h. Pigment and shafts
+// follow the articulated surface. Fade fine barring before it can alias.
+Tissue makeShorebird(float tag,float2 uv,float2 px,out float wet) {
+    Tissue m;
+    m.slope=0;
+    m.through=0;
+    m.roughness=.68;
+    wet=0;
+    float part=round(tag*32);
+    float3 buff=float3(.425,.333,.231);
+    float3 cream=float3(.623,.562,.475);
+    float3 umber=float3(.104,.074,.050);
+    float3 sepia=float3(.038,.028,.023);
+    if(part>=6) {
+        bool eye=part==9;
+        float join=veinFilter(frac(uv.x*2+.5)-.5,.06,2*px.x);
+        float3 horn=lerp(float3(.147,.092,.067),float3(.021,.016,.014),smoothstep(.01,.047,uv.y));
+        m.albedo=eye ? float3(.005,.003,.002) : part==10 ? .61*buff :
+                 part==6 ? horn*(1-.46*join) : float3(.078,.075,.066);
+        m.roughness=eye ? .19 : .46;
+        wet=eye ? .95 : .22;
+    } else if(part==5) {
+        float x=frac(uv.x)-.5;
+        float shaft=veinFilter(x,.022,px.x);
+        float detail=1-smoothstep(.21,.81,max(px.x*4,px.y*13));
+        float fibre=vnoise2(uv*float2(7,31)+abs(x)*5,975u)-.5;
+        float band=vnoise2(float2(uv.x*3,uv.y*14+abs(x)*2.2)+.25*fibre,947u);
+        float edge=veinFilter(.5-abs(x),.052,px.x);
+        float mark=detail*(.32*(band-.5)+.12*fibre+.08*edge+.075*shaft);
+        float pale=.19+.06*hash21(float2(floor(uv.x),1),973u)+mark;
+        m.albedo=lerp(sepia,buff,saturate(pale));
+        m.slope.x=.075*sign(x)*shaft+.085*detail*fibre;
+        m.through=.065*m.albedo;
+    } else {
+        // Dorsal saddle, scalloped wing coverts and streaked breast.
+        // Neck V is physical distance along its bend.
+        float side=abs(frac(uv.x+.5)-.5);
+        float2 scale=part==3 ? float2(38,97) : part==4 ? float2(18,23) :
+                     part==1 ? float2(46,31) : float2(39,17);
+        float2 q=uv*scale;
+        float detail=1-smoothstep(.29,.98,max(px.x*scale.x,px.y*scale.y));
+        float streak=0;
+        if(detail>0) {
+            float2 warp=float2(vnoise2(q*.66,901u),vnoise2(q*.75,931u))-.5;
+            float2 local=q+warp*.68;
+            float grain=vnoise2(local*float2(3.1,2.3),937u)-.5;
+            float mottling=vnoise2(local*float2(1.8,.82),917u)-.5;
+            streak=detail*(.47*mottling+.51*grain+.19*warp.y);
+            m.slope=.15*detail*float2(grain,mottling);
+            side+=.024*detail*warp.x;
+        }
+        float belly=part==1 ? smoothstep(.20,.39,side) : part==3 ? .66 : 0;
+        float3 back=lerp(umber,buff,saturate(.18+streak*1.18));
+        m.albedo=lerp(back,cream,saturate(belly+streak*.92));
+        if(part==2) {
+            // Pale median crown stripe, dark lateral crown and eye line.
+            float crown=veinFilter(side-.087,.063,px.x+.019);
+            float line=veinFilter(side-.218+(uv.y-.5)*.035,.018,px.x+.008);
+            float3 pale=lerp(buff,cream,saturate(.51+streak));
+            m.albedo=lerp(pale,sepia,saturate(.84*crown+.95*line-.53*streak));
+        }
+    }
+    return m;
+}
+
 // Terrain renders first and depth-tests the buried portion. Only exposed
 // root fragments need a soil contact estimate, with the same deformation
 // as terrain_vs_main. No per-root readback or reattachment after a dig.
@@ -190,7 +255,9 @@ float4 foliage_fs_main(VSOut i) : SV_Target {
 
     if (tissue < 0.5) {
         FoliagePlantState ps = fPlants[int(plantIdx)];
-        if (ps.b.w < 0.0) {
+        if (ps.b.w < -1.5) {
+            m=makeShorebird(tissue,uv,footprint,wet);
+        } else if (ps.b.w < 0.0) {
             // Crabs share the branch stream. Keep the shell flecks fixed to
             // each joint and keep the eye surfaces distinct from the legs.
             float joint = round(node - ps.a.w);

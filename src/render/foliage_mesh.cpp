@@ -1,4 +1,5 @@
 #include "render/foliage_geometry.h"
+#include "render/shorebird_mesh.h"
 #include "render/renderer.h"
 #include "physics/engine/fabric.h"
 #include <algorithm>
@@ -279,7 +280,7 @@ void Renderer::rebuildFoliageMesh(){
         if(lf){
             key.shape=lf->shape;
             key.leaf=n.leafIndex;
-        }
+        }else if(p.isShorebird()) key.leaf=0x80000000u|ni;
         const uint32_t id=next++;
         cell.organs.push_back(id);
         bool match=id<keep && foliageCache[id].key==key;
@@ -314,7 +315,8 @@ void Renderer::rebuildFoliageMesh(){
         auto start=v.size();
         canopy::OrganMesh mesh{v,upload.full,upload.coarse,float(key.node),float(pi),length,
                                lf?width:2*width,key.seed};
-        if(lf) mesh.make(lf->shape,n.leafIndex);
+        if(p.isShorebird()) canopy::shorebirdPart(mesh,ni);
+        else if(lf) mesh.make(lf->shape,n.leafIndex);
         else if(root) mesh.root(n,collar);
         else mesh.rootCrown(collar);
         entry.vertexEnd=prefixVertices()+uint32_t(v.size()/12);
@@ -342,12 +344,16 @@ void Renderer::rebuildFoliageMesh(){
             if(!structural) collar=0;
         }
         // Include the lateral sweep of the longest post if its frame folds.
-        float radius=p.animal?0.45f:(p.construction?6.5f:0.0f);
+        float radius=p.isShorebird()?0.61f:(p.animal?0.45f:(p.construction?6.5f:0.0f));
         for(size_t ni = 0; ni < p.nodes.size(); ++ni){
             const auto& n = p.nodes[ni];
             path[ni]=length(V3{float(n.attach[0]),float(n.attach[1]),float(n.attach[2])});
             if(n.parent>=0) path[ni]+=path[n.parent];
             uint32_t gn = nodeBase + (uint32_t)ni;
+            if(p.isShorebird()){
+                organ(cell,p,uint32_t(pi),uint32_t(ni),0);
+                continue;
+            }
             if(n.kind == phys::fol::NodeKind::Root) {
                 if(n.separated() || p.animal || p.construction || p.looseOrgan) continue;
                 // A lateral can reach farther than the root axis. Include

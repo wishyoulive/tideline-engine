@@ -205,6 +205,7 @@ struct Plant {
     bool construction = false;
     bool looseOrgan = false;
     bool animal = false;
+    bool isShorebird() const { return animal && nodes.size()==Shorebird::joints; }
     double fallAngle = 0, fallYaw = 0;
     float ember = 0;
 };
@@ -289,7 +290,10 @@ struct FoliageSystem {
               const std::vector<FoliageLocalEnv>* locals = nullptr);
     SceneMotion motion;
     std::vector<Crab> crabs;
+    std::vector<Shorebird> shorebirds;
     void seedWildlife(uint32_t seed, const SceneQuery& scene);
+    void seedShorebirds(uint32_t seed, const SceneQuery& scene);
+    void stepShorebirds(double dt, const FoliageWeather& env);
     void restoreWildlife(const std::vector<Crab>& state);
     void stepWildlife(double dt, const FoliageWeather& env);
     void stepPlants(double dt, const FoliageWeather& env, double growthScale,
