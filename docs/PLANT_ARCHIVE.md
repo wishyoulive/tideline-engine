@@ -13,9 +13,17 @@ callbacks, graphics resources, collision caches and external body motion.
 The checkpoint owner retains detached bodies and crab records separately.
 When a branch fractures, the FOL2 archive also owns the [fallen branch](BRANCH_FRACTURE.md)
 and its support geometry, including the mapping to its original wooden segments.
-Regions with [shorebirds](SHOREBIRDS.md) use FOL3. It allows zero fallen
-branches and appends the bird records, including depleted territories.
-Regions without bird rigs continue to write FOL1 or FOL2 unchanged.
+FOL3 adds [shorebirds](SHOREBIRDS.md), allowing zero fallen branches and
+appending bird records, including depleted territories.
+
+FOL4 adds [canopy competition](SUCCESSION.md) when a biological plant has
+non-default stand state. It permits empty branch and bird sections. A
+predictor row per biological slot preserves light transmission, the lateral
+gradient, chronic suppression, dead stem time, exported residue and the
+original site's identity after replacement. Each row has a two-byte mask
+and at most 69 bytes of overrides. No additional per-leaf fields are saved.
+FOL1–3 load with open light and zero history. Their encodings stay unchanged
+until a newer feature needs storage. The outer checkpoint version is unchanged.
 The renderer also owns its fractional time to the next plant tick.
 
 ## Integration

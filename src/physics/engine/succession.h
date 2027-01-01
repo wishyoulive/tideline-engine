@@ -27,7 +27,7 @@ struct SuccessionLimits {
 
 struct SeedSite {
     double bed=0, moisture=0, salinity=0, temperatureC=0, depth=0;
-    double sunlight=0, shelter=0, competition=0, fitness=0;
+    double sunlight=0, shelter=0, competition=0, fitness=0, transmission=0;
     uint32_t neighbors=0;
 };
 struct Seedling {
@@ -48,5 +48,26 @@ SeedSite sampleSeedSite(const FoliageSystem&,const FoliageWeather&,const SeedHab
 [[nodiscard]] std::optional<Seedling> requestSeedling(FoliageSystem&,const FoliageWeather&,
                                                       const SeedHabitat&,
                                                       const SuccessionLimits& limits={});
+
+// Advance the stand under constant forcing for the indicated developmental
+// seconds. A terminal suppression dose retires a stem during its next
+// normal plant step, after any deferred physiology has been integrated.
+void advanceCanopy(FoliageSystem&,const FoliageWeather&,double seconds);
+
+// Disabling natural regeneration removes the last daylight field while
+// retaining the biological history, including any completed dieback.
+void clearCanopyLight(FoliageSystem&);
+
+struct Establishment {
+    size_t slot=0;
+    bool replaced=false;
+    SeedSite site;
+};
+
+// Renderer entry point. Own both the transfer and the insertion so capped
+// recruitment can reuse a vacant slot without shifting external actors.
+std::optional<Establishment> stepSuccession(FoliageSystem&,const FoliageWeather&,
+                                            const SeedHabitat&,double growthScale,
+                                            const SuccessionLimits& limits={});
 
 } // namespace tl::phys::fol

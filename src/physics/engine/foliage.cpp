@@ -1611,6 +1611,15 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
             V3d normal=qrot({n.worldQuat[0],n.worldQuat[1],n.worldQuat[2],n.worldQuat[3]},{0,0,1});
             double ndl=std::abs(dot(normal,sunDir));
             l.light=sunPower*(diffuse+(1-diffuse)*ndl)*canopy.light(a.layer);
+            const auto& s=p.stand;
+            if(s.transmission!=1 || s.gradientX || s.gradientZ){
+                // Project the half-length point on the local +Y axis.
+                // The same loss affects assimilation, heating and stomata.
+                const auto* q=n.worldQuat;
+                double dx=n.worldPos[0]-p.x+l.length*(q[0]*q[1]-q[3]*q[2]);
+                double dz=n.worldPos[2]-p.z+l.length*(q[1]*q[2]+q[3]*q[0]);
+                l.light*=sat(s.transmission+s.gradientX*dx+s.gradientZ*dz);
+            }
             demand(p,l,a,air,dt,wind,rain,opt);
         }
     }
@@ -1688,9 +1697,15 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
     p.carbonFixedKg+=fixed;
     p.respiredKg+=p.exchange.respiredCarbonKg-respBefore;
     p.exchange.latentJ=p.exchange.transpiredKg*latentHeat;
-    p.dead=liveArea<=0 || (p.turgor<0.03 && p.waterKg<=0.03*p.waterCapKg);
+    p.dead=liveArea<=0 || (p.turgor<0.03 && p.waterKg<=0.03*p.waterCapKg) ||
+           p.stand.suppression>=1;
     if(p.dead){
+        double water=p.waterKg,carbon=structuralC*p.biomassKg+p.sugarKg;
         for(auto& l:p.leaves) if(l.alive && !l.abscised) shedLeaf(p,l);
+        if(p.stand.suppression>=1){
+            p.stand.litterWaterKg+=std::max(0.,water-p.waterKg);
+            p.stand.litterCarbonKg+=std::max(0.,carbon-(structuralC*p.biomassKg+p.sugarKg));
+        }
         for(size_t i=0;i<p.tissues.size();++i) syncCells(p,i,dt);
         for(auto& c:p.cells) c.alive=0;
         return;
@@ -1966,7 +1981,7 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
             const double range=env.playerRadius+reach+0.5;
             const bool reacting=(env.playerPush>0 && dx*dx+dz*dz<range*range) ||
                 env.windSpeed>=7 || p.windStress>0.5 ||
-                std::abs(p.y-env.seaLevel)<0.4 || p.turgor<0.25;
+                std::abs(p.y-env.seaLevel)<0.4 || p.turgor<0.25 || p.stand.suppression>=1;
             const auto sample=view->sample({float(p.x),float(p.y+0.5*reach),float(p.z)},
                                             float(reach),reacting);
             float sweep=float(dt*(0.01+env.windSpeed*(0.015+0.025*reach)));

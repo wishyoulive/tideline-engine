@@ -169,6 +169,19 @@ struct Tissue {
     double head = 1;               // hydrostatic fraction at this elevation
 };
 
+// Neighbour light is sampled on the slow stand clock. The gradient is
+// in inverse metres and lets opposite sides of one crown compete for
+// different amounts of light. History stays with a reused habitat slot.
+struct StandState {
+    float transmission=1, gradientX=0, gradientZ=0;
+    double suppression=0, deadYears=0;
+    double litterCarbonKg=0, litterWaterKg=0;
+    uint32_t replacements=0, originSeed=0;
+    Species originSpecies=Species::DuneGrass;
+    double originX=0, originZ=0;
+    bool operator==(const StandState&) const = default;
+};
+
 struct Plant {
     Species species = Species::DuneGrass;
     uint32_t seed = 1;
@@ -208,6 +221,7 @@ struct Plant {
     bool isShorebird() const { return animal && nodes.size()==Shorebird::joints; }
     double fallAngle = 0, fallYaw = 0;
     float ember = 0;
+    StandState stand;
 };
 
 // One connected part of the original skeleton, in source order. The stored

@@ -6,30 +6,33 @@ catchment and loose bodies. It creates no invisible stock of seeds.
 
 ## Calling the solver
 
-Call `requestSeedling` once per 20 Hz plant tick, after plant physiology and
+Call `stepSuccession` once per 20 Hz plant tick, after plant physiology and
 any `RootWater::settle` call. The grid origin is the lower corner in metres.
 A default `SeedHabitat{}` uses the scene queries and weather without a grid.
 
 ```cpp
 using namespace tl::phys::fol;
 SeedHabitat habitat{&catchment, x0, z0};
-if (auto recruit=requestSeedling(foliage, weather, habitat)) {
-    insertPlant(foliage, std::move(recruit->plant));
+if (auto recruit=stepSuccession(foliage, weather, habitat, growthScale)) {
+    // The new plant already owns recruit->slot.
+    foliage.updateSnapshot();
 }
 ```
 
-The renderer calls this function when growth and `ecology.succession` are
-enabled. Insertion keeps the body, crab, fallen limb and work references
-aligned, including when planting manually. Set `ecology.seedInterval` in
-seconds, `ecology.plantLimit` for the total and `ecology.youngLimit` for
-juveniles. Refresh the snapshot, mesh topology and any per-plant input arrays
-before their next use. A successful request **has already transferred the
-donor stores**. Insert the returned plant exactly once. Failure changes no
-donor, body or catchment state.
+The renderer runs this step when growth and `ecology.succession` are
+enabled. Disabling either calls `clearCanopyLight`, clearing cached light
+and keeping the accumulated history. Set `ecology.seedInterval` in seconds,
+`ecology.plantLimit` for the total and `ecology.youngLimit` for juveniles.
+Refresh mesh topology and any per-plant arrays before their next use.
+When `replaced` is true, update the existing slot in those arrays. Otherwise
+insert at the returned index. The solver moves animal, body, limb and work
+references as needed.
 
-The result identifies the source plant and node. Its `item` field is a
-detached body index or `UINT32_MAX` for a standing organ. `sampleSeedSite`
-exposes the same site measurements and suitability without committing a
+For append-only recruitment without the stand model, `requestSeedling`
+retains the original interface. Its successful result **has already charged
+the donor**. Call `insertPlant` on its plant exactly once. The result's
+`item` identifies a detached body or is `UINT32_MAX` for a standing organ.
+`sampleSeedSite` exposes the same suitability measurements without any
 transfer. Salinity is in g/kg, temperature in °C and lengths in metres.
 
 ## From release to emergence
@@ -63,6 +66,46 @@ transfer. Salinity is in g/kg, temperature in °C and lengths in metres.
   at constant density. The new root enters ordinary water competition on
   the following plant tick.
 
+## Competition and gaps
+
+On a due tick, `advanceCanopy` projects neighbouring live crowns onto
+two planes, one for direct sun and one for the diffuse sky. It sorts these
+projections spatially and tests nearby crowns at the centre and four sides
+of each receiver. A neighbour contributes only above the receiving layer,
+52% of stem height. Its Gaussian optical depth uses leaf area per projected
+crown area. The tree's own leaves still shade one another in the leaf solver.
+An opening to one side gives a horizontal light gradient. Moving leaves
+sample it at half length, changing heating, carbon fixation and transpiration.
+Fractured crowns contribute their remaining leaves. Fallen trees leave an
+opening on the next refresh. Only active biological slots enter the model.
+
+| Species | Light threshold | Years in deep shade | Dead stem retention in years |
+| --- | ---: | ---: | ---: |
+| Dune grass | 32% | 0.42 | 0.35 |
+| Beach shrub | 9% | 2.8 | 1.2 |
+| Coconut palm | 18% | 1.6 | 2.5 |
+| Coastal pine | 24% | 2.0 | 4.5 |
+
+These are tunable game assumptions. A species with a lower light threshold
+establishes more easily under cover. Below that fraction of open light a
+living plant accumulates suppression, fastest in complete shade. Recovery
+reaches two units per year at 1.7 times the threshold. Night pauses the
+light response. One full unit commits a stem to dieback on the following
+plant step, flushing pending work and shedding the remaining leaves.
+The competition and dead stem clocks use elapsed seconds multiplied by
+`foliage.growth`, with 365.25 days per year. Ordinary water fluxes, age
+and the 30-day juvenile limit still use elapsed plant time.
+
+A paid seed can reclaim the nearest eligible dead stem within 4 m, even at
+the population cap. Felled stems and stems with loose organs or branches
+still pointing to them stay reserved. A reclaimed slot retains the seed,
+species and coordinates of the original site. This keeps a promoted tree
+out of the distant instance draw after a region reload. Per-slot cumulative
+exports in kg record leaf carbon and water lost to suppression and the
+eventual dead stem residue. Leaf shedding is also visible in the ordinary
+plant exchange for that step. Count a given loss only once. These exports
+do not fertilize the soil or simulate decomposition.
+
 ## Limits and replay
 
 The default `SuccessionLimits` checks every 300 plant ticks, or 15 s. At
@@ -92,6 +135,9 @@ c++ -std=c++20 -O2 -Isrc tests/succession.cpp \
 /tmp/tideline-succession
 ```
 
-The tests cover all four species, reversed wind, settled and depleted
+Run `python3 tests/run_features.py stand_competition` for three accelerated
+years, directional exposure, gap recovery, deferred work, repeated turnover,
+archive migration, forest restoration and refresh timings at 384 and 4,096
+crowns. The append-only tests cover all four species, reversed wind, settled and depleted
 fruit, water and carbon accounting, first root uptake, salt and freshwater
 aquifers, canopy shade, wind shelter, density limits and checkpoint replay.

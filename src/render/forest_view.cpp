@@ -67,13 +67,17 @@ void ForestView::reset(std::vector<ForestTree>&& stand,const FoliageWeather& wea
 void ForestView::reconcile(const PlantSystem& plants){
     if(sites.empty()) return;
     std::unordered_multimap<uint32_t,const Plant*> roots;
-    for(const auto& p:plants.plants) if(biological(p)) roots.emplace(p.seed,&p);
+    for(const auto& p:plants.plants) if(biological(p))
+        roots.emplace(p.stand.replacements?p.stand.originSeed:p.seed,&p);
     promoted=0;
     for(auto& site:sites){
         const auto& t=trees[site.source];
         auto [begin,end]=roots.equal_range(t.seed);
         site.living=std::any_of(begin,end,[&](auto& entry){
             const auto& p=*entry.second;
+            if(p.stand.replacements)
+                return p.stand.originSpecies==t.species && std::abs(p.stand.originX-t.x)<.01 &&
+                       std::abs(p.stand.originZ-t.z)<.01;
             return p.species==t.species && std::abs(p.x-t.x)<0.01 && std::abs(p.z-t.z)<0.01;
         });
         promoted+=site.living;

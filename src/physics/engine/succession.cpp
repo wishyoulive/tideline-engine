@@ -8,6 +8,7 @@
 namespace tl::phys::fol {
 namespace {
 constexpr double day=86400;
+constexpr double year=365.25*day;
 constexpr double sq(double v){return v*v;}
 double unit(double v){return std::clamp(v,0.,1.);}
 double rise(double from,double to,double x){
@@ -27,13 +28,72 @@ bool biological(const Plant& p){return !p.animal && !p.construction && !p.looseO
 struct Habit {
     LeafShape source;
     double spacing, terminal, openingSpeed, ripeDays, saltLimit, coldC;
+    // Fraction of open light below which chronic suppression accumulates,
+    // years in deep shade to dieback, years to a reclaimable dead stem.
+    double light, patience, retention;
 };
 constexpr Habit habit[]={
-    {LeafShape::SeedHead,       0.32,1.35,1.1,  6,27, 3},
-    {LeafShape::FlowerCluster,  0.62,3.20,1.6, 14,18, 5},
-    {LeafShape::CoconutCluster, 1.65,0,   0,    0,24,14},
-    {LeafShape::PineCone,       1.25,1.65,0.8, 30,10, 1}
+    {LeafShape::SeedHead,       0.32,1.35,1.1,  6,27, 3, .32,.42,.35},
+    {LeafShape::FlowerCluster,  0.62,3.20,1.6, 14,18, 5, .09,2.8,1.2},
+    {LeafShape::CoconutCluster, 1.65,0,   0,    0,24,14, .18,1.6,2.5},
+    {LeafShape::PineCone,       1.25,1.65,0.8, 30,10, 1, .24,2.0,4.5}
 };
+
+// Orthographic crown footprints for one sky direction. Sorting projected
+// centres lets us include distant, low-angle shadows without searching all
+// trees for every leaf. Slot order resolves coincident centres deterministically.
+struct Crown {
+    double x,z,y,radius2,extinction;
+    uint32_t slot;
+};
+using Samples=std::array<double,5>; // centre, east, west, north, south
+struct CrownField {
+    std::vector<Crown> trees;
+    double sx,sz,reach=0;
+    CrownField(const FoliageSystem& f,double dx,double dz,double elevation):sx(dx),sz(dz){
+        trees.reserve(f.plants.size());
+        for(uint32_t i=0;i<f.plants.size();++i){
+            const auto& p=f.plants[i];
+            if(!biological(p) || p.dead || p.fallAngle>0 || !(p.leafArea>0)) continue;
+            double h=CanopyExposure::crownHeight(p),r2=CanopyExposure::crownRadius2(p);
+            double lai=p.leafArea/(rd::kPi*r2);
+            trees.push_back({p.x-h*sx,p.z-h*sz,h,r2,.58*lai/elevation,i});
+            reach=std::max(reach,std::sqrt(8*r2));
+        }
+        std::sort(trees.begin(),trees.end(),[](const auto& a,const auto& b){
+            return a.x==b.x?a.slot<b.slot:a.x<b.x;
+        });
+    }
+    Samples light(const Plant& p,uint32_t slot,double arm) const {
+        Samples tau{};
+        double y=p.y+.52*p.height, x=p.x-y*sx, z=p.z-y*sz;
+        auto it=std::lower_bound(trees.begin(),trees.end(),x-reach-arm,
+                                 [](const Crown& c,double at){return c.x<at;});
+        for(;it!=trees.end() && it->x<=x+reach+arm;++it){
+            const auto& c=*it;
+            if(c.slot==slot || c.y<=y) continue;
+            double dx=x-c.x,dz=z-c.z;
+            if(sq(std::max(0.,std::abs(dz)-arm))>=8*c.radius2) continue;
+            double r2=dx*dx+dz*dz;
+            Samples distance{r2,r2+arm*(arm+2*dx),r2+arm*(arm-2*dx),
+                             r2+arm*(arm+2*dz),r2+arm*(arm-2*dz)};
+            for(size_t k=0;k<tau.size();++k)
+                if(distance[k]<8*c.radius2 && tau[k]<20)
+                    tau[k]+=c.extinction*std::exp(-distance[k]/c.radius2);
+            // Additional extinction changes transmission by at most 2e-9.
+            if(tau[0]>=20 && tau[1]>=20 && tau[2]>=20 && tau[3]>=20 && tau[4]>=20) break;
+        }
+        for(auto& t:tau) t=std::exp(-t);
+        return tau;
+    }
+};
+
+// A previously harvested or fractured tree may still own physical parts.
+// Reusing it would silently redirect those references to the new recruit.
+bool vacant(const Plant& p){
+    return p.dead && biological(p) && p.fallAngle==0 && p.species<=Species::CoastalPine &&
+           p.stand.replacements!=UINT32_MAX && p.stand.deadYears>=habit[int(p.species)].retention;
+}
 
 // Shallow-root salinity and capillary reach follow the same two stores as
 // RootWater. Surface salt crust can redissolve during imbibition.
@@ -213,6 +273,46 @@ bool transfer(FoliageSystem& f,const Source& from,const Plant& seed){
 }
 } // namespace
 
+void clearCanopyLight(FoliageSystem& f){
+    for(auto& p:f.plants){
+        p.stand.transmission=1;
+        p.stand.gradientX=p.stand.gradientZ=0;
+    }
+}
+
+void advanceCanopy(FoliageSystem& f,const FoliageWeather& e,double seconds){
+    if(!(seconds>0 && seconds<1e12) || !std::isfinite(e.sunElevationRad+e.sunAzimuthRad+
+       e.sunIntensity+e.cloudCover) || f.plants.size()>18432) return;
+    const double elapsed=seconds/year;
+    for(auto& p:f.plants) if(p.dead && biological(p) && p.fallAngle==0 && p.species<=Species::CoastalPine){
+        p.stand.deadYears=std::min(habit[int(p.species)].retention,p.stand.deadYears+elapsed);
+    }
+    // Night is not evidence of crowding. Remember the last daylight field.
+    const CanopyForcing sun(e);
+    if(sun.elevation<.04 || e.sunIntensity<=0) return;
+    const CrownField sky(f,0,0,1),beam(f,sun.sx,sun.sz,std::max(.15,sun.elevation));
+    for(uint32_t i=0;i<f.plants.size();++i){
+        auto& p=f.plants[i];
+        if(!biological(p) || p.dead || p.fallAngle>0 || p.species>Species::CoastalPine) continue;
+        auto& state=p.stand;
+        double arm=.65*std::sqrt(CanopyExposure::crownRadius2(p));
+        auto skyLight=sky.light(p,i,arm),light=beam.light(p,i,arm);
+        for(size_t k=0;k<light.size();++k)
+            light[k]=std::lerp(light[k],skyLight[k],sun.diffuse);
+        // A first-order irradiance field follows lateral competition while
+        // the deforming leaves still integrate their own canopy internally.
+        double mean=.4*light[0]+.15*(light[1]+light[2]+light[3]+light[4]);
+        state.transmission=float(unit(mean));
+        state.gradientX=float((light[1]-light[2])/(2*arm));
+        state.gradientZ=float((light[3]-light[4])/(2*arm));
+        if(state.suppression>=1) continue;
+        const auto& h=habit[int(p.species)];
+        double loss=(1-rise(0,h.light,mean))/h.patience;
+        double recovery=rise(h.light,1.7*h.light,mean)*2;
+        state.suppression=unit(state.suppression+elapsed*(loss-recovery));
+    }
+}
+
 SeedSite sampleSeedSite(const FoliageSystem& f,const FoliageWeather& e,const SeedHabitat& map,
                         Species species,double x,double z,const SuccessionLimits& limits){
     SeedSite site;
@@ -229,7 +329,7 @@ SeedSite sampleSeedSite(const FoliageSystem& f,const FoliageWeather& e,const See
         double dx=x-p.x,dz=z-p.z,r2=dx*dx+dz*dz;
         if(p.construction && r2<sq(1.35)) return site;
         if(!biological(p) || p.species>Species::CoastalPine) continue;
-        if(p.dead){ if(r2<sq(0.15)) return site; continue; }
+        if(p.dead || p.fallAngle>0){ if(r2<sq(0.15)) return site; continue; }
         double spacing=0.5*(h.spacing+habit[int(p.species)].spacing)*limits.spacingScale;
         if(r2<sq(spacing)) return site;
         if(r2<16 && ++site.neighbors>=limits.maxNeighbors) return site;
@@ -240,34 +340,47 @@ SeedSite sampleSeedSite(const FoliageSystem& f,const FoliageWeather& e,const See
         if(r2<8*root2) roots+=p.rootArea/(rd::kPi*root2)*std::exp(-r2/root2);
         exposure.add(forcing,p,dx,dz,r2,R2,site.bed);
     }
-    site.sunlight=light*exposure.transmission(forcing);
+    site.transmission=exposure.transmission(forcing);
+    site.sunlight=light*site.transmission;
     site.shelter=exposure.shelter();
     site.competition=roots/(1+roots);
     double wind=e.windSpeed*(1-site.shelter);
     double temperature=rise(h.coldC,h.coldC+10,site.temperatureC)*(1-rise(32,44,site.temperatureC));
     double moisture=rise(0.12,0.55,site.moisture)*(1-rise(0.002,0.015,site.depth));
     double salt=1-rise(0.12*h.saltLimit,h.saltLimit,site.salinity);
-    double sun=rise(0.01,0.21,site.sunlight);
+    double sun=rise(.16*h.light,1.25*h.light,site.sunlight);
     site.fitness=temperature*moisture*salt*sun*(1-site.competition)/(1+sq(wind/11));
     return site;
 }
 
-std::optional<Seedling> requestSeedling(FoliageSystem& f,const FoliageWeather& e,
-                                        const SeedHabitat& map,const SuccessionLimits& limits){
+namespace {
+std::optional<Seedling> tryRecruit(FoliageSystem& f,const FoliageWeather& e,
+                               const SeedHabitat& map,const SuccessionLimits& limits,
+                               uint32_t* replacement){
     if(!limits.intervalTicks || !f.plantTick || f.plantTick%limits.intervalTicks ||
-       !limits.maxPlants || !limits.maxJuveniles || !limits.maxNeighbors || f.plants.size()>=18432 ||
+       !limits.maxPlants || !limits.maxJuveniles || !limits.maxNeighbors || f.plants.size()>18432 ||
        !(e.sunElevationRad>0 && e.sunIntensity>0 && e.gravity>0 && e.gravity<100 &&
          e.windSpeed>=0 && e.windSpeed<1000 && std::isfinite(e.windDirRad))) return {};
     const uint32_t event=mix(uint32_t(f.plantTick)^mix(uint32_t(f.plantTick>>32)));
     Sources sources;
+    std::vector<uint32_t> gaps;
     uint32_t plants=0,juveniles=0;
     for(uint32_t i=0;i<f.plants.size();++i){
         const auto& p=f.plants[i];
         if(!biological(p)) continue;
-        if(++plants>=limits.maxPlants) return {};
+        if(++plants>limits.maxPlants) return {};
+        if(replacement && vacant(p)) gaps.push_back(i);
         if(!p.dead && p.ageS<30*day && ++juveniles>=limits.maxJuveniles) return {};
         standing(sources,p,i,event);
     }
+    bool full=plants>=limits.maxPlants || f.plants.size()==18432;
+    if(!gaps.empty()){
+        std::vector<bool> owned(f.plants.size());
+        for(const auto& b:f.branches) if(b.plant<owned.size()) owned[b.plant]=true;
+        for(const auto& d:f.detached) if(d.plant<owned.size()) owned[d.plant]=true;
+        std::erase_if(gaps,[&](uint32_t i){return owned[i];});
+    }
+    if(full && gaps.empty()) return {};
     fallen(sources,f,event);
     // Draw in ticket order to avoid permanently favoring the first plant.
     std::sort(sources.slots.begin(),sources.slots.begin()+sources.size,
@@ -275,6 +388,16 @@ std::optional<Seedling> requestSeedling(FoliageSystem& f,const FoliageWeather& e
     for(size_t i=0;i<sources.size;++i){
         const auto& source=sources.slots[i];
         auto pos=landing(f,e,source);
+        // The biological cap can reopen only at a local gap. A clearing
+        // on one side of the map cannot pay for growth on the other side.
+        double nearest=16;
+        uint32_t gap=UINT32_MAX;
+        for(auto index:gaps){
+            const auto& old=f.plants[index];
+            double d2=sq(pos.x-old.x)+sq(pos.z-old.z);
+            if(d2<nearest){nearest=d2;gap=index;}
+        }
+        if(full && gap==UINT32_MAX) continue;
         auto site=sampleSeedSite(f,e,map,source.species,pos.x,pos.z,limits);
         if(!(site.fitness>0)) continue;
         if(source.item!=UINT32_MAX){
@@ -288,8 +411,9 @@ std::optional<Seedling> requestSeedling(FoliageSystem& f,const FoliageWeather& e
         double chance=-std::expm1(-seconds*site.fitness*source.vigor/interval);
         if(!(draw(source.key+3)<chance)) continue;
         uint32_t seed=mix(source.key+4);
-        if(!seed || std::any_of(f.plants.begin(),f.plants.end(),
-                               [seed](auto& p){return p.seed==seed;})) continue;
+        if(!seed || std::any_of(f.plants.begin(),f.plants.end(),[seed](const auto& p){
+            return p.seed==seed || (p.stand.replacements && p.stand.originSeed==seed);
+        })) continue;
         Seedling recruit;
         recruit.source=source.plant;
         recruit.node=source.node;
@@ -303,10 +427,50 @@ std::optional<Seedling> requestSeedling(FoliageSystem& f,const FoliageWeather& e
         if(!initPlant(recruit.plant,at,germination)) continue;
         recruit.plant.soilMoistureLocal=site.moisture;
         if(!transfer(f,source,recruit.plant)) continue;
+        if(replacement) *replacement=gap;
         return recruit;
     }
     return {};
 }
+} // namespace
+
+std::optional<Seedling> requestSeedling(FoliageSystem& f,const FoliageWeather& e,
+                                        const SeedHabitat& map,const SuccessionLimits& limits){
+    return tryRecruit(f,e,map,limits,nullptr);
+}
+
+std::optional<Establishment> stepSuccession(FoliageSystem& f,const FoliageWeather& e,
+                                            const SeedHabitat& map,double growth,
+                                            const SuccessionLimits& limits){
+    if(!limits.intervalTicks || !f.plantTick || f.plantTick%limits.intervalTicks ||
+       !(growth>0 && growth<=5000)) return {};
+    advanceCanopy(f,e,.05*limits.intervalTicks*growth);
+    uint32_t gap=UINT32_MAX;
+    auto seed=tryRecruit(f,e,map,limits,&gap);
+    if(!seed) return {};
+    auto& state=seed->plant.stand;
+    state.transmission=float(seed->site.transmission);
+    if(gap==UINT32_MAX){
+        auto slot=insertPlant(f,std::move(seed->plant));
+        return Establishment{slot,false,seed->site};
+    }
+    auto& old=f.plants[gap];
+    const auto& history=old.stand;
+    state.litterCarbonKg=history.litterCarbonKg+.45*old.biomassKg+old.sugarKg;
+    state.litterWaterKg=history.litterWaterKg+old.waterKg;
+    // A promoted tree must stay absent from the distant draw after reload,
+    // even if its former slot changes species and position several times.
+    state.originSeed=history.replacements?history.originSeed:old.seed;
+    state.originSpecies=history.replacements?history.originSpecies:old.species;
+    state.originX=history.replacements?history.originX:old.x;
+    state.originZ=history.replacements?history.originZ:old.z;
+    state.replacements=history.replacements+1;
+    old=std::move(seed->plant);
+    if(gap<f.work.size()) f.work[gap]={};
+    ++f.structureVersion;
+    return Establishment{gap,true,seed->site};
+}
+
 size_t insertPlant(FoliageSystem& f,Plant&& p){
     auto it=std::find_if(f.plants.begin(),f.plants.end(),[](const Plant& q){return q.construction || q.looseOrgan;});
     const size_t slot=it-f.plants.begin();

@@ -22,6 +22,7 @@ static_assert(sizeof(int)==4 && sizeof(double)==8 && sizeof(float)==4);
 inline constexpr uint32_t signature=0x314c4f46; // FOL1
 inline constexpr uint32_t withBranches=0x324c4f46; // FOL2, same plant rows plus free limbs
 inline constexpr uint32_t withShorebirds=0x334c4f46; // FOL3, optional limbs and occupied bird territories
+inline constexpr uint32_t withStand=0x344c4f46; // FOL4, optional limbs, birds and canopy competition
 inline constexpr size_t maxBytes=128u<<20;
 inline constexpr size_t maxStorage=320u<<20;
 inline constexpr size_t maxPlants=18432, maxItems=16384;
@@ -439,10 +440,10 @@ struct Stream {
         return true;
     }
 
-    template<class F> bool birds(F& f,size_t rigs){
+    template<class F> bool birds(F& f,size_t rigs,bool allowEmpty){
         uint32_t count=uint32_t(f.shorebirds.size());
         raw(count);
-        if(!good || !count || count!=rigs || count>Shorebird::maxCount) return false;
+        if(!good || (!count && !allowEmpty) || count!=rigs || count>Shorebird::maxCount) return false;
         allocate(f.shorebirds,count);
         if(!good) return false;
         History history;
@@ -471,15 +472,44 @@ struct Stream {
         return true;
     }
 
+    // The existing ordered biological slots own the stand rows. No
+    // variable allocation or new references into the actor vectors.
+    template<class F> bool stand(F& f){
+        History history;
+        bool populated=false;
+        for(auto& p:f.plants){
+            auto& s=p.stand;
+            if(p.animal || p.construction || p.looseOrgan){
+                if(s!=StandState{}) return false;
+                continue;
+            }
+            row<uint16_t>(history,s.transmission,s.gradientX,s.gradientZ,s.suppression,
+                          s.deadYears,s.litterCarbonKg,s.litterWaterKg,s.replacements,
+                          s.originSeed,s.originSpecies,s.originX,s.originZ);
+            if(!good || !unit(s.transmission) || !bounded(2.565,s.gradientX,s.gradientZ) ||
+               !unit(s.suppression) || !nonnegative(5,s.deadYears) || (!p.dead && s.deadYears>0) ||
+               !nonnegative(1e14,s.litterWaterKg,s.litterCarbonKg) ||
+               !bounded(1e5,s.originX,s.originZ) || s.originSpecies>Species::CoastalPine) return false;
+            if(!s.replacements && (s.originSeed || s.originSpecies!=Species::DuneGrass ||
+               s.originX || s.originZ)) return false;
+            if(s.replacements && (s.originSeed==p.seed || !(s.litterCarbonKg>0))) return false;
+            populated|=s!=StandState{};
+        }
+        return populated;
+    }
+
     template<class F> bool archive(F& f){
         if(f.plants.size()>maxPlants || f.work.size()>f.plants.size() ||
            f.branches.size()>maxItems || f.shorebirds.size()>Shorebird::maxCount) return false;
         uint32_t tag=!f.shorebirds.empty()?withShorebirds:(f.branches.empty()?signature:withBranches);
+        if constexpr(!reading){
+            for(const auto& p:f.plants) if(p.stand!=StandState{}){tag=withStand;break;}
+        }
         uint32_t count=uint32_t(f.plants.size()), clocks=uint32_t(f.work.size());
         raw(tag); raw(count); raw(clocks);
         raw(f.structureVersion); raw(f.plantTick);
         raw(f.advancedPlants); raw(f.deferredPlants);
-        if(!good || (tag!=signature && tag!=withBranches && tag!=withShorebirds) ||
+        if(!good || (tag!=signature && tag!=withBranches && tag!=withShorebirds && tag!=withStand) ||
            count>maxPlants || clocks>count ||
            !f.structureVersion || f.structureVersion==UINT64_MAX || f.plantTick==UINT64_MAX ||
            f.advancedPlants>count || f.deferredPlants>count-f.advancedPlants) return false;
@@ -498,14 +528,17 @@ struct Stream {
             birdRigs+=p.isShorebird();
             loose+=p.looseOrgan;
         }
-        if(animals>64 || loose>maxItems || (birdRigs>0)!=(tag==withShorebirds)) return false;
+        if(animals>64 || loose>maxItems ||
+           (tag!=withStand && (birdRigs>0)!=(tag==withShorebirds))) return false;
         for(size_t i=0;i<clocks;++i){
             auto& w=f.work[i];
             weather(w);
             if(!good || (w.clock.pending>0 && w.seed!=f.plants[i].seed)) return false;
         }
-        return good && (tag==signature || limbs(f,tag==withShorebirds)) &&
-               (tag!=withShorebirds || birds(f,birdRigs));
+        if(tag==signature) return good;
+        if(!good || !limbs(f,tag!=withBranches)) return false;
+        if(tag==withBranches) return true;
+        return birds(f,birdRigs,tag==withStand) && (tag!=withStand || stand(f));
     }
 };
 

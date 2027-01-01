@@ -1348,6 +1348,7 @@ void Renderer::stepFoliage(double time, float dt){
         limits.maxPlants=uint32_t(P.get("ecology.plantLimit",384));
         limits.maxJuveniles=uint32_t(P.get("ecology.youngLimit",32));
         const bool regenerate=growth>0 && P.get("ecology.succession",1)>0.5;
+        if(!regenerate) phys::fol::clearCanopyLight(foliage);
         for(int tick=0;tick<plantsDue;++tick){
             localWeather.time = time - foliageAccum - (plantsDue-tick-1)*0.05;
             if(catchment.aquifer.enabled()){
@@ -1357,13 +1358,13 @@ void Renderer::stepFoliage(double time, float dt){
             } else foliage.stepPlants(0.05,localWeather,growth,localsPtr,&detailView,simWorkers.get());
             if(regenerate){
                 const phys::fol::SeedHabitat habitat{&catchment,SHORE_X0,SHORE_Z0};
-                if(auto seed=phys::fol::requestSeedling(foliage,localWeather,habitat,limits)){
-                    const size_t slot=phys::fol::insertPlant(foliage,std::move(seed->plant));
+                if(auto seed=phys::fol::stepSuccession(foliage,localWeather,habitat,growth,limits)){
                     if(localsPtr){
                         phys::fol::FoliageLocalEnv local;
                         local.soilMoisture=seed->site.moisture;
                         local.saltMul=std::clamp(0.75+seed->site.salinity/35,0.35,2.2);
-                        foliageLocals.insert(foliageLocals.begin()+slot,local);
+                        if(seed->replaced) foliageLocals[seed->slot]=local;
+                        else foliageLocals.insert(foliageLocals.begin()+seed->slot,local);
                     }
                 }
             }
