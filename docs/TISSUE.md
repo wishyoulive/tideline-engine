@@ -59,6 +59,8 @@ for older consumers and must be counted only once.
   Live growth spends local reserves on meristem expansion and additional
   blades in sparse crowns. The growth multiplier advances developmental
   timing while the available carbon and water still limit construction.
+  [Seedling development](JUVENILE_GROWTH.md) uses the same tissue builder
+  to expand shoot and root geometry from a measured reserve budget.
 - Tapered stems bend under the first moment of downstream projected area.
   Bending uses local branch axes, a species-dependent effective modulus
   and wall reinforcement. Gusts can break a joint, interrupt transport

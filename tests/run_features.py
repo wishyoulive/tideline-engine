@@ -46,6 +46,7 @@ CASES = {
     "branch_fracture": ["tests/branch_fracture.cpp", *PLANTS],
     "branch_tool": ["tests/branch_tool.cpp", *PLANTS],
     "tissue": ["tests/tissue.cpp",*PLANTS],
+    "juvenile": ["tests/juvenile.cpp", "src/physics/engine/succession.cpp", *PLANTS],
     "succession": ["tests/succession.cpp","src/physics/engine/succession.cpp",*PLANTS],
     "stand_competition": ["tests/stand_competition.cpp", "src/render/forest_view.cpp",
                           "src/physics/engine/succession.cpp", *PLANTS],

@@ -64,7 +64,8 @@ transfer. Salinity is in g/kg, temperature in °C and lengths in metres.
   Loose dry matter includes the embryo's soluble reserve. The loose item
   model has no independent carbon field. Its radius and drag area shrink
   at constant density. The new root enters ordinary water competition on
-  the following plant tick.
+  the following plant tick. A [growing shoot](JUVENILE_GROWTH.md) can
+  eventually bear a seed head, flowers, coconuts or a cone of its own.
 
 ## Competition and gaps
 

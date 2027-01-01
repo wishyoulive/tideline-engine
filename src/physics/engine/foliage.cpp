@@ -585,6 +585,7 @@ double fruitMass(LeafShape shape){
 }
 
 constexpr double structuralC=0.45;
+constexpr double cotyledonLength=.033;
 constexpr double latentHeat=2.45e6; // J/kg evaporated
 
 // Rebuild storage and conductance only for new organs. Leaf water, stem
@@ -969,7 +970,7 @@ bool initPlant(Plant& p, const PlantPlacement& place, const FoliageWeather& envI
         for(size_t i=0;i<p.nodes.size();++i)
             if(p.nodes[i].kind==NodeKind::Stem || p.nodes[i].kind==NodeKind::Branch) shoot=int(i);
         addLeaf(p,shoot,sp==Species::DuneGrass?LeafShape::GrassBlade:LeafShape::BroadLeaf,
-                0.033,0.015,0.0005,0.85,0.0,1.0,rng);
+                cotyledonLength,0.015,0.0005,0.85,0.0,1.0,rng);
     }
     // Final expansion uses the actual blade area.
     for(size_t li = 0; li < p.leaves.size(); ++li){
@@ -1215,12 +1216,337 @@ void demand(Plant& p,Leaf& l,BranchWork& a,const LeafClimate& air,
     a.respiration+=areaDt*1.25e-8*air.darkResp;
 }
 
+namespace juvenile {
+// Live shoots retain their original collar, root and cotyledon. New, scaled
+// internodes carry the crown as it opens. Heights, radii and blade lengths
+// are in metres and refer to the last juvenile division of a healthy plant.
+struct Form {
+    unsigned divisions,segments,roots,branches,blades;
+    double height,radius,rootLength,rootRadius,firstBlade,blade,widthRatio,thickness;
+};
+constexpr Form forms[]={
+    {52,1,3,6,52, .065,.016,.35,.008,.034,.64,.041,.0007},
+    {74,3,3,12,150, .85,.045,.38,.020,.010,.168,.64,.0011},
+    {96,9,4,0,16, 4.85,.175,.54,.030,.023,3.46,.27,.0022},
+    {96,9,4,23,90, 5.42,.155,.62,.029,.011,.53,.72,.0014}
+};
+constexpr double yield=.8,reserveFloor=.002,rootAdvance=.55;
+struct Fruit {
+    LeafShape shape;
+    double length,width,thickness,area,pigment;
+};
+constexpr Fruit fruits[]={
+    {LeafShape::SeedHead,.48,.030,.0012,.010,.20},
+    {LeafShape::FlowerCluster,.09,.085,.0015,.009,.10},
+    {LeafShape::CoconutCluster,.45,.30,.004,.035,.16},
+    {LeafShape::PineCone,.16,.095,.002,.010,.16}
+};
+struct Size {
+    double height,radius,rootLength,rootRadius,blade;
+    Size(const Form& form,unsigned division){
+        const double t=double(division-1)/(form.divisions-1);
+        auto scale=[t](double from,double to){return from*std::pow(to/from,t);};
+        height=scale(.023,form.height);
+        radius=scale(.00090,form.radius);
+        // Lateral roots establish ahead of the canopy. Earlier investment
+        // in conductive area supports the subsequent flush of larger leaves.
+        const double rootTime=t+rootAdvance*t*(1-t);
+        rootLength=.012*std::pow(form.rootLength/.012,rootTime);
+        rootRadius=.00038*std::pow(form.rootRadius/.00038,rootTime);
+        blade=scale(form.firstBlade,form.blade);
+    }
+};
+
+void volume(Plant& p,const SkeletonNode& n,double ratio){
+    for(uint32_t j=0;j<n.cellCount;++j){
+        auto& c=p.cells[n.firstCell+j];
+        c.volume*=ratio;
+        c.targetVolume*=ratio;
+    }
+}
+
+int shoot(Plant& p,int parent,NodeKind kind,double length,double base,double tip,
+          double attachment,Q rest,double lignin){
+    auto i=addNode(p,parent,kind,length,base,tip,
+                   {0,p.nodes[parent].length*attachment,0},rest,length*(base+tip));
+    addStemTissueCells(p,i,length,base,tip,lignin);
+    // The mature generator uses a 2 cm lower bound for shoot volume.
+    // Unfolding buds can be smaller and must pay for their actual size.
+    if(length<.02) volume(p,p.nodes[i],length/.02);
+    return i;
+}
+
+void axis(Plant& p,Rng& rng,const Form& form,const Size& s){
+    int parent=0;
+    const bool palm=p.species==Species::CoconutPalm;
+    for(unsigned j=0;j<form.segments;++j){
+        double lean=palm?.023:.012;
+        Q q=qFromYTo({rng.range(-lean,lean),1,rng.range(-lean,lean)});
+        double taper=p.species==Species::DuneGrass?.25:(palm?.35:.66);
+        double base=s.radius*(1-taper*j/form.segments);
+        double tip=s.radius*(1-taper*(j+1)/form.segments);
+        double lignin=p.species==Species::DuneGrass?.35:(palm?.53:.75);
+        parent=shoot(p,parent,NodeKind::Stem,s.height/form.segments,base,tip,1,q,lignin);
+    }
+    addRootBase(p,rng,int(form.roots),s.rootLength*.76,s.rootLength*1.2,s.rootRadius);
+}
+
+// Expand existing cells and their actual geometry together. Radial growth
+// of the collar keeps its top connected to the widening first internode.
+void expand(Plant& p,size_t start,const Size& from,const Size& to){
+    auto& base=p.nodes[0];
+    double old=base.radiusBase+base.radiusTip;
+    base.radiusTip=std::max(base.radiusTip,to.radius);
+    base.radiusBase=std::max(base.radiusBase,1.06*to.radius);
+    base.dragArea=(base.radiusBase+base.radiusTip)*base.length;
+    double ratio=(base.radiusBase+base.radiusTip)/old;
+    volume(p,base,ratio*ratio);
+    const double axial=to.height/from.height;
+    for(size_t i=start;i<p.nodes.size();++i){
+        auto& n=p.nodes[i];
+        if(n.parent>=int(start)) n.attach[1]*=axial;
+        if(n.kind==NodeKind::Leaf){
+            auto& l=p.leaves[n.leafIndex];
+            if(l.abscised) continue;
+            double blade=to.blade/from.blade;
+            l.length*=blade;
+            n.length=l.length;
+            l.width*=blade;
+            l.area*=blade*blade;
+            n.dragArea=l.area*.34;
+            volume(p,n,blade*blade);
+            continue;
+        }
+        bool root=n.kind==NodeKind::Root;
+        double length=root?to.rootLength/from.rootLength:axial;
+        double radius=root?to.rootRadius/from.rootRadius:to.radius/from.radius;
+        n.length*=length;
+        n.radiusBase*=radius;
+        n.radiusTip*=radius;
+        if(root){
+            n.attach[0]*=radius;
+            n.attach[2]*=radius;
+        } else n.dragArea=n.length*(n.radiusBase+n.radiusTip);
+        volume(p,n,length*radius*radius);
+    }
+}
+
+// New leaves use the same geometry and tissue builders as initial plants.
+// Successive azimuths follow the golden angle. Pines taper toward the top,
+// grass opens basal tillers, shrubs fan outward and palms crown the axis.
+void flush(Plant& p,Rng& rng,size_t first,const Form& form,const Size& size,unsigned phase){
+    const auto sp=p.species;
+    std::vector<int> branches;
+    unsigned blades=0;
+    for(size_t i=first;i<p.nodes.size();++i){
+        if(p.nodes[i].kind==NodeKind::Branch) branches.push_back(int(i));
+        if(p.nodes[i].kind==NodeKind::Leaf) ++blades;
+    }
+    auto target=1+(phase-1)*(form.blades-1)/(form.divisions-1);
+    for(;blades<target;++blades){
+        double az=blades*2.39996323+rng.range(-.23,.23);
+        int parent=int(first+form.segments-1);
+        if(form.branches){
+            if(blades<form.branches){
+                double pitch=rng.range(.40,.85),reach=1.2,base=.62;
+                if(sp==Species::CoastalPine){
+                    unsigned level=2+blades%7;
+                    parent=int(first)+int(level);
+                    pitch=1.38-.064*level;
+                    reach=.44-.034*level;
+                    base=.25-.009*level;
+                } else if(sp==Species::BeachShrub){
+                    parent=int(first+blades%form.segments);
+                    pitch=rng.range(.52,1.18);
+                    reach=rng.range(.65,1.10);
+                    base=.29;
+                }
+                Q q=qFromYTo({std::cos(az)*std::sin(pitch),std::cos(pitch),std::sin(az)*std::sin(pitch)});
+                double radius=size.radius*base;
+                bool grass=sp==Species::DuneGrass;
+                branches.push_back(shoot(p,parent,NodeKind::Branch,size.height*reach,radius,
+                                        (grass?.78:.52)*radius,rng.range(.36,.91),q,
+                                        grass?.32:(sp==Species::CoastalPine?.80:.59)));
+            }
+            parent=branches[blades%form.branches];
+        }
+        const bool palm=sp==Species::CoconutPalm;
+        double pitch=palm?.48+.86*blades/form.blades:rng.range(.34,1.29);
+        double length=size.blade*rng.range(.76,1.15);
+        addLeaf(p,parent,LeafShape(int(sp)),length,length*form.widthRatio,form.thickness,pitch,az,
+                palm?.95:rng.range(.48,1),rng);
+    }
+}
+
+// Build an isolated proposal so organ creation, hydraulics and structural
+// costs either all fit or none of the edits reach the live plant. Reuse
+// existing cell ages, damage and tissue shares. Growth has no water source.
+bool settle(Plant& next,const Plant& old,double tempC){
+    computeTransforms(next);
+    next.tissues.assign(next.nodes.size(),{});
+    next.biomassKg=next.waterKg=next.waterCapKg=next.sugarKg=0;
+    next.height=next.rootArea=next.leafArea=0;
+    for(size_t i=0;i<next.nodes.size();++i){
+        const auto& n=next.nodes[i];
+        if(n.kind==NodeKind::Leaf && next.leaves[n.leafIndex].abscised) continue;
+        double temperature=i<old.nodes.size() && n.kind==NodeKind::Leaf?
+                           old.leaves[n.leafIndex].temperatureC:tempC;
+        buildTissue(next,i,temperature);
+    }
+    const double mass=next.biomassKg-old.biomassKg;
+    const double cost=mass*structuralC/yield;
+    const double reserve=old.sugarKg-cost;
+    if(!(mass>0 && reserve>=reserveFloor*next.biomassKg && old.waterKg>=.55*next.waterCapKg &&
+         old.waterKg<=next.waterCapKg)) return false;
+
+    // Pay pro rata from all connected compartments. Use existing stores
+    // to wet new capacity, keeping established gradients between organs.
+    double kept=0;
+    const double keepWater=std::min(1.,old.waterCapKg/next.waterCapKg);
+    const double keepSugar=reserve/old.sugarKg*(old.biomassKg/next.biomassKg);
+    for(size_t i=0;i<next.tissues.size();++i){
+        auto& t=next.tissues[i];
+        const Tissue source=i<old.tissues.size()?old.tissues[i]:Tissue{};
+        t.waterKg=std::min(source.waterKg,t.waterCapKg)*keepWater;
+        kept+=t.waterKg;
+        t.sugarKg=source.sugarKg*keepSugar+(t.biomassKg-source.biomassKg)*reserve/next.biomassKg;
+        if(!(t.sugarKg>=0)) return false;
+    }
+    double fill=(old.waterKg-kept)/std::max(1e-16,next.waterCapKg-kept);
+    for(size_t i=0;i<next.tissues.size();++i){
+        auto& t=next.tissues[i];
+        auto& n=next.nodes[i];
+        t.waterKg+=(t.waterCapKg-t.waterKg)*fill;
+        n.massKg=t.biomassKg+t.waterKg;
+        if(n.kind==NodeKind::Leaf) next.leaves[n.leafIndex].carbon=t.sugarKg;
+    }
+    next.sugarKg=next.carbonKg=reserve;
+    next.waterKg=old.waterKg;
+    next.biomassGrowthKg+=mass;
+    next.exchange.growthCarbonKg+=mass*structuralC;
+    next.exchange.respiredCarbonKg+=cost*(1-yield);
+    ++next.growthEvents;
+    ++next.meristemDivisions;
+    updateCrown(next);
+    return true;
+}
+
+// A legacy or externally authored skeleton can have independent meristem
+// counts. Require this growth program's actual layout before using offsets.
+bool growingAxis(const Plant& p,const Form& form,size_t first,unsigned phase){
+    const unsigned blades=1+(phase-1)*(form.blades-1)/(form.divisions-1);
+    const unsigned branches=std::min(form.branches,blades);
+    if(first+form.segments+form.roots+branches+blades!=p.nodes.size()) return false;
+    size_t j=first;
+    for(unsigned k=0;k<form.segments;++k,++j){
+        auto& n=p.nodes[j];
+        if(n.kind!=NodeKind::Stem || n.parent!=(k?int(j)-1:0)) return false;
+    }
+    for(unsigned k=0;k<form.roots;++k,++j)
+        if(p.nodes[j].kind!=NodeKind::Root) return false;
+    for(unsigned k=0;k<blades;++k){
+        if(k<branches && p.nodes[j++].kind!=NodeKind::Branch) return false;
+        const auto& n=p.nodes[j++];
+        if(n.kind!=NodeKind::Leaf || p.leaves[n.leafIndex].shape!=LeafShape(int(p.species))) return false;
+    }
+    return true;
+}
+
+double minimumCost(const Form& f){
+    const double ratio=std::min({f.height/.023*std::pow(f.radius/.00090,2),
+                                 std::pow(f.rootLength/.012*std::pow(f.rootRadius/.00038,2),1-rootAdvance),
+                                 std::pow(f.blade/f.firstBlade,2)});
+    return (std::pow(ratio,1./(f.divisions-1))-1)*(structuralC/yield+reserveFloor);
+}
+
+bool recruited(const Plant& p){
+    // A generated mature canopy begins with permanent roots. One-day
+    // seedlings and their older saves retain the three embryonic organs.
+    return p.nodes.size()>=3 && p.nodes[0].kind==NodeKind::Stem && p.nodes[1].kind==NodeKind::Root &&
+           p.nodes[2].kind==NodeKind::Leaf && !p.leaves.empty() && p.leaves[0].node==2 &&
+           p.leaves[0].length==cotyledonLength;
+}
+
+// When a recruit has filled its reserve, decline the surplus carbon
+// before the phloem solve. A water-limited sapling can wait for rain
+// without storing years of photosynthate in a few grams of tissue.
+void storageLimit(Plant& p,std::vector<BranchWork>& work,double incoming){
+    if(p.nodes.front().kind!=NodeKind::Stem) return;
+    const double room=std::max(0.,.25*p.biomassKg-p.sugarKg);
+    if(incoming<=room || !recruited(p)) return;
+    const double fraction=room/incoming;
+    for(const auto& l:p.leaves){
+        auto& source=work[l.node].sugar.source;
+        double old=p.tissues[l.node].sugarKg;
+        source=old+(source-old)*fraction;
+    }
+    p.exchange.fixedCarbonKg-=incoming-room;
+}
+
+bool develop(Plant& p,double tempC){
+    if(!recruited(p)) return false;
+    const auto& form=forms[int(p.species)];
+    // A legacy cotyledon can already have additional blades on its collar.
+    size_t first=3;
+    while(first<p.nodes.size() && p.nodes[first].kind==NodeKind::Leaf) ++first;
+    unsigned previous=0;
+    if(first<p.nodes.size()){
+        const auto& shoot=p.nodes[first];
+        if(shoot.kind!=NodeKind::Stem || shoot.parent!=0) return false;
+        previous=p.cells[shoot.firstCell+shoot.cellCount-1].divisions;
+        if(!previous || previous>form.divisions) return false;
+    }
+    const bool flowering=previous==form.divisions;
+    const auto& fruit=fruits[int(p.species)];
+    const double available=p.sugarKg-reserveFloor*p.biomassKg;
+    if(p.stand.suppression>=1 || available<=0 || p.waterKg<.58*p.waterCapKg) return true;
+    // Avoid constructing a proposal when even stretching the existing
+    // tissues at the slowest of the three growth ratios is unaffordable.
+    if(previous){
+        if(flowering){
+            if(available<.15*fruitMass(fruit.shape)) return true;
+        } else {
+            static const double lower[]={minimumCost(forms[0]),minimumCost(forms[1]),
+                                         minimumCost(forms[2]),minimumCost(forms[3])};
+            double expanding=p.biomassKg;
+            for(size_t i=0;i<first;++i) expanding-=p.tissues[i].biomassKg;
+            if(available<expanding*lower[int(p.species)]) return true;
+        }
+        if(!growingAxis(p,form,first,previous)) return false;
+    }
+    if(std::any_of(p.nodes.begin(),p.nodes.end(),[](const auto& n){return n.broken || n.separated();}))
+        return false;
+    p.growthBudget-=1;
+    Plant next=p;
+    Rng rng(p.seed^((previous+1)*0x9e3779b9u));
+    if(flowering){
+        // A mature recruit can eventually produce one seed-bearing organ.
+        // The same mass and reserve check applies to this final division.
+        int parent=int(first)+int(form.segments)-1;
+        int index=addLeaf(next,parent,fruit.shape,fruit.length,fruit.width,fruit.thickness,
+                          p.species==Species::DuneGrass?.22:1.14,rng.range(0,2*PI),.87,rng,fruit.area);
+        next.leaves[index].chlorophyll=fruit.pigment;
+    } else {
+        Size size(form,previous+1);
+        if(previous) expand(next,first,Size(form,previous),size);
+        else axis(next,rng,form,size);
+        flush(next,rng,first,form,size,previous+1);
+    }
+    if(next.nodes.size()>1024 || next.leaves.size()>512) return true;
+    const auto& tip=next.nodes[first];
+    ++next.cells[tip.firstCell+tip.cellCount-1].divisions;
+    if(settle(next,p,tempC)) p=std::move(next);
+    return true;
+}
+} // namespace juvenile
+
 // A growing tip pays for dry matter and growth respiration from its local
 // reserve. Scaling the developmental clock never scales available mass.
 void grow(Plant& p,double potential,double tempC){
     if(!(potential>0) || p.turgor<0.4 || p.health<0.25) return;
     p.growthBudget=std::min(2.,p.growthBudget+potential/std::max(1e-8,p.leafArea*0.0012));
     if(p.growthBudget<1) return;
+    if(juvenile::develop(p,tempC)) return;
     int candidate=-1;
     double best=0;
     for(size_t i=0;i<p.nodes.size();++i){
@@ -1633,6 +1959,8 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
             offer=allocation-p.exchange.uptakeKg;
         }
     }
+    const double potentialCarbon=p.exchange.fixedCarbonKg-fixedBefore;
+    juvenile::storageLimit(p,work,potentialCarbon);
     transport(p,dt,work);
     double health=0, pressure=0, liveArea=0;
     // Stomatal closure follows both the leaf pressure and a delayed drought
@@ -1690,7 +2018,8 @@ void integratePlant(Plant& p,double dt,const FoliageWeather& env,
     // A young shoot has little assimilating area. Its seed reserves
     // sustain the first blades until the photosynthetic balance turns positive.
     double seed=p.leaves.size()<4 && sunPower>0?dt*p.sugarKg/86400:0;
-    double gain=(std::max(0.,fixed-resp)+seed)*scale*p.turgor*cold*heat;
+    // Development can still spend stored carbon at reserve saturation.
+    double gain=(std::max(0.,potentialCarbon-resp)+seed)*scale*p.turgor*cold*heat;
     grow(p,gain,T);
     p.waterUptakeKg+=p.exchange.uptakeKg-uptakeBefore;
     p.transpiredKg+=p.exchange.transpiredKg-transpBefore;
@@ -1971,6 +2300,7 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
         if(p.dead || p.animal || p.construction || p.looseOrgan || p.fallAngle>0) return;
         uint32_t beforeNodes = (uint32_t)p.nodes.size();
         uint32_t beforeLeaves = (uint32_t)p.leaves.size();
+        uint32_t beforeGrowth = p.growthEvents;
         const FoliageLocalEnv* le = (locals && pi < locals->size()) ? &(*locals)[pi] : nullptr;
         auto& w=work[pi];
         if(w.seed!=p.seed){ w={}; w.seed=p.seed; }
@@ -2054,7 +2384,8 @@ void FoliageSystem::stepPlants(double dt, const FoliageWeather& env, double grow
                 if(pressure*lf.area > strength) detachOrgan(p,output.organs,pi,li,0,0,0,0,false);
             }
         }
-        output.changed |= p.nodes.size()!=beforeNodes || p.leaves.size()!=beforeLeaves;
+        output.changed |= p.nodes.size()!=beforeNodes || p.leaves.size()!=beforeLeaves ||
+                          p.growthEvents!=beforeGrowth;
     };
     bool structureChanged=false;
     auto publish=[&](Events& events){
