@@ -102,7 +102,7 @@ float4 develop(float2 uv) {
             float forward = nearZ / ((1.0-depth) + depth*nearZ/u.p9.w);
             float limit = depth < 1.0 ? forward / max(dot(dir,u.camFwd.xyz),1e-5) : 1e8;
             float3 sd = normalize(u.sunDir.xyz);
-            float3 ambient = skyAmbientUp(skyTex, sampClamp) * u.p16.w;
+            float3 ambient = clearSkyAmbientUp(skyTex, sampClamp) * u.p16.w;
             float cloudT;
             float4 cl = marchVolumetricClouds(dir, sd, ambient, cloudT, limit);
             float4 ice = highIceClouds(dir, sd, sunLightRadiance(), saturate(u.p3.w), limit);

@@ -334,7 +334,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
     {
         for(int i = 0; i < opt.warmup; ++i){
             double tw = startTime + i * (1.0 / 30.0);
-            renderer.simParticles(tw, 1.0f / 30.0f);
+            renderer.simParticles(cam, tw, 1.0f / 30.0f);
             renderer.stepSwash(tw, 1.0f / 30.0f);
         }
     }

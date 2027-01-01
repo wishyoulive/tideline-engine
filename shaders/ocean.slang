@@ -31,7 +31,8 @@ struct VSOut {
 
 // Continuous bilinear sample of the obstacle-baked swash bed (cell centres at integer texels).
 // Eliminates the 0.25 m nearest-texel stair-step in the ocean vertex drape.
-float swashBedAt(float2 p, out float2 slope, out float waterDepth) {
+float swashBedAt(float2 p, out float2 slope, out float waterDepth, out float relief) {
+    relief = 0.0;
     slope = 0; waterDepth = 0;
     float2 g = (p - float2(SWASH_X0, SWASH_Z0)) / SWASH_CELL - 0.5;
     if (g.x < -0.5 || g.y < -0.5 || g.x > float(SWASH_NX) - 0.5 || g.y > float(SWASH_NZ) - 0.5) return -1000.0;
@@ -47,6 +48,7 @@ float swashBedAt(float2 p, out float2 slope, out float waterDepth) {
     float v10 = swashElevTex.Load(int3(b, 0));
     float v01 = swashElevTex.Load(int3(c, 0));
     float v11 = swashElevTex.Load(int3(d, 0));
+    relief = max(max(v00,v10),max(v01,v11))-min(min(v00,v10),min(v01,v11));
     // Differentiate eta on the solver grid. A dry neighbour is a bank or
     // obstacle, so it must not pull the surface up towards its own elevation.
     float4 h = float4(swashTex.Load(int3(a,0)).r, swashTex.Load(int3(b,0)).r,
@@ -119,18 +121,19 @@ VSOut ocean_vs_main(VSIn i) {
     // boundary, so the two surfaces coincide seamlessly at the domain edge.
     float simRect = swashDomainWeight(p, 18.0);
     if (simRect > 0.0) {
-        float simHv;
-        float swBed = swashBedAt(p, o.simSlope, simHv);
+        float simHv, relief;
+        float swBed = swashBedAt(p,o.simSlope,simHv,relief);
         simSurf = swBed + simHv;
         // Only drapes onto the solver surface where there is actually water; dry rock/land
         // vertices keep the flat sea surface so no tall dry vertex stretches a triangle wall
         // across adjacent wet pixels (fragments on dry cells are discarded anyway).
         float wetW = smoothstep(0.0, 0.012, simHv);
-        // Never drape the water mesh onto solid rock/land that rises above the sea: a wet
-        // film cell on a raised rock obstacle would otherwise pull one ocean-grid vertex up
-        // by metres and stretch giant triangle walls across the view.
-        float submerged = 1.0 - smoothstep(tide - 0.04, tide + 0.10, swBed);
-        wetW *= submerged;
+        // Run-up lifts the interface over gentle banks above the
+        // tide. Keep the original guard where a raised obstacle or a
+        // sharp step could otherwise pull up a whole triangle.
+        float raised = smoothstep(tide-0.04,tide+0.10,swBed);
+        float obstacle = smoothstep(0.035,0.12,max(relief,abs(swBed-bed)));
+        wetW *= 1.0-raised*obstacle;
         weight = simRect * wetW;
     }
     if (weight < 1.0 && depth > 0.0)
@@ -531,7 +534,12 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     // Handoff to the high-detail terrain sheet: ocean mesh fades in smoothly over a wider
     // continuous depth band driven by the bilinear bed (softens the waterline seam beyond the
     // polygon resolution); both layers use the same shadeWaterSurface optics and normals.
-    float alpha = max(smoothstep(0.02, 0.34, depthEff), foam * 0.95);
+    // At grazing angles a second copy of the same foam sheet projected
+    // onto the bed can land several cells behind the free surface.
+    // Keep just the actual interface as that separation becomes visible.
+    float parallax = depthEff*length(V.xz)/max(abs(V.y),0.035);
+    float drape = smoothstep(0.02,0.12,parallax)*smoothstep(0.025,0.24,foam);
+    float alpha = max(smoothstep(0.02, 0.34, depthEff), max(foam*0.95,drape));
     // A transparent drape must leave depth untouched. The sky is drawn
     // after the water, including at dry vertices beyond the world heightmap.
     if (alpha <= 0.0) discard;

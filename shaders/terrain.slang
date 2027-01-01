@@ -491,12 +491,17 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     // normal for the solar lobe and planar sky reflection. As the footprint
     // outgrows a ripple, its unresolved slopes widen the microfacet lobe.
     float wetIndent = fpDep * fpWet;
-    float film = smoothstep(0.32,1.0,wet+0.16*wetIndent)*(1.0-0.52*gravel);
+    // A saturated pore network darkens sand before it becomes a
+    // continuous mirror. A receding sheet bridges rough grain tops.
+    float poreFill = smoothstep(0.53,1.0,wet+0.16*wetIndent);
+    float connected = max(sheetCover,max(poreFill*wet,wetIndent));
+    float film = saturate(connected)*(1.0-0.52*gravel);
     float2 glossSlope = macroSlope + fpSlope + ripGrad + (microSlope+grains)*(1.0-0.82*film);
     float3 glossN = normalize(float3(-glossSlope.x,1.0,-glossSlope.y));
     float roughDist = saturate(1.0 - 0.65*a2 - 0.35*a3);
     float porousAlpha = lerp(0.48-0.13*wet,0.051,polish);
-    float alpha = lerp(porousAlpha,0.034 + 0.042*roughDist + 0.05*gravel,film);
+    float meniscus = (1.0-sheetCover)*(1.0-0.7*wetIndent);
+    float alpha = lerp(porousAlpha,0.034 + 0.042*roughDist + 0.05*gravel + 0.085*meniscus,film);
     float cosT = saturate(dot(glossN,V));
     // Approximate visible index of a saline film, limited to dilute brines.
     float index = 1.333+0.00018*clamp(ground.y*domBlend*u.p17.y,0.0,70.0);
@@ -506,15 +511,34 @@ float4 terrain_fs_main(VSOut i) : SV_Target {
     float3 reflPlanarS = 0.0;
     float3 reflS = skyAmb;
     if ((film>0.005 && sheetCover<1.0) || (dbg>4.5 && dbg<5.5)) {
-        float3 skyReflS = sampleSky(skyTex,sampSky,reflect(-V,glossN));
-        float2 uv = uvS + float2(glossN.x,-glossN.z)*0.065;
-        float2 edge = smoothstep(0.0,0.075,min(uv,1.0-uv));
+        float3 R = reflect(-V,glossN);
+        float visible = smoothstep(-alpha,alpha,R.y);
+        R.y = max(R.y,0.004);
+        R = normalize(R);
+        float3 skyReflS = sampleSky(skyTex,sampSky,R);
         reflPlanarS = skyReflS;
-        if (passMode<0.5 && u.p18.y>0.0)
-            reflPlanarS = lerp(skyReflS,reflTex.SampleLevel(sampClamp,uv,0.0).rgb,edge.x*edge.y);
-        reflS = lerp(skyReflS,reflPlanarS,u.p18.y*(0.5 + 0.5*exp(-dist*0.004)));
+        if (passMode<0.5 && u.p18.y>0.0) {
+            // Use the same mirrored camera as the water, including on
+            // sloping banks above the reference plane.
+            float tPlane = (u.p9.z-wp.y)/max(R.y,0.03);
+            float3 flatR = float3(-V.x,V.y,-V.z);
+            float3 hit = wp + R*clamp(tPlane,-0.16*dist,0.16*dist) + (R-flatR)*(0.36*dist);
+            float4 clip = reflWorldToClip(hit);
+            float2 uv = clip.xy/max(clip.w,1e-4)*0.5+0.5;
+            float2 edges = min(uv,1.0-uv);
+            float edge = smoothstep(0.006,0.09,min(edges.x,edges.y));
+            if (clip.w>1e-4 && edge>0.0) {
+                float2 radius = float2(0.62/max(u.camUp.w,0.1),0.78)*alpha*0.088;
+                float3 planar = reflTex.SampleLevel(sampClamp,uv+radius,0).rgb
+                              + reflTex.SampleLevel(sampClamp,uv-radius,0).rgb;
+                reflPlanarS = lerp(skyReflS,planar*0.5,edge*u.p18.y);
+            }
+        }
+        reflS = lerp(litSand,reflPlanarS,visible);
     }
-    float reflWeight = Fs*film;
+    // Smith masking for a grazing view of the discontinuous film.
+    float Gv = 2.0*cosT/max(cosT+sqrt(alpha*alpha+(1.0-alpha*alpha)*cosT*cosT),1e-5);
+    float reflWeight = Fs*film*Gv;
     float3 sandCol = lerp(litSand,reflS,reflWeight);
     // GGX returns D*G/(4 N.L N.V). Include the dielectric Fresnel term
     // using the incidence on the half-vector, including on exposed quartz.

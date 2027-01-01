@@ -270,7 +270,7 @@ float2 foamBubbles(float2 p, float px, float growth, out float2 tilt) {
 // holes and bridges before it removes the area and two-stream response.
 float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 N,
                            float3 L, float sh, float3 sunRad, float3 skyAmb,
-                           float pixFoot, float sedTint, float3 H, float facetF) {
+                           float pixFoot, float sedTint, float3 H, float facetF, float nv) {
     float Ft = max(fs.Ft,0.0), Fr = max(fs.Fr,0.0);
     float gas = Ft + Fr;
     if (gas <= 1e-7) return col;
@@ -291,7 +291,11 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 N,
         float2 q = float2(0.8*X.x+0.6*X.y,0.8*X.y-0.6*X.x);
         float2 gp, gt;
         float pocket = raftNoise(2.70*q,72u,gp)-0.5;
-        float2 r = float2(0.6*q.x-0.8*q.y,0.6*q.y+0.8*q.x);
+        // The bulk raft retains the transported coordinates. Smaller
+        // daughter films renew during the parcel lifetime and inherit
+        // half its mean travel. They survive compression of a broad patch.
+        float2 fresh = p+0.5*float2(fs.dx,fs.dz);
+        float2 r = float2(0.96*fresh.x-0.28*fresh.y,0.96*fresh.y+0.28*fresh.x);
         float bridgeAA = noiseAA(footprint,6.4);
         float bridge = bridgeAA*(raftNoise(6.40*r+gp*0.24,73u,gt)-0.5);
         float detailAA = noiseAA(footprint,19.0);
@@ -299,7 +303,7 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 N,
         float floc = 0.0;
         FoamSites sites = {};
         if (detailAA > 0.001) {
-            breakup.x = foamFloc(foamSites(19.6*q+0.49*gt,0x47A65DA2u))-0.5;
+            breakup.x = foamFloc(foamSites(19.6*fresh+0.49*gt,0x47A65DA2u))-0.5;
             if (footprint < 0.028) {
                 sites = foamSites(56.0*r+0.61*gp+0.94*gt,0xF17321Fu);
                 breakup.y = foamFloc(sites)-0.5;
@@ -310,7 +314,7 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 N,
         // The primary sheets are broad and flooded. In a raft, more
         // gas lies on the rims of open pockets and on narrower bridges.
         float fleck = detailAA*breakup.x;
-        float sheet = 0.77*pocket+0.46*bridge+0.43*fleck+0.31*floc;
+        float sheet = 0.59*pocket+0.57*bridge+0.64*fleck+0.34*floc;
         float chain = 0.85*bridge-0.43*pocket+0.33*fleck-0.18*floc;
         float rim0 = 0.5-abs(2.0*smoothstep(-0.45,0.45,chain)-1.0);
         float rim1 = 0.5-abs(2.0*smoothstep(-0.43,0.43,sheet)-1.0);
@@ -321,7 +325,7 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 N,
         float z = lerp(sheet,lace,saturate(0.19+0.78*raft+0.09*age));
         float sd = lerp(0.207,0.226,raft)*(0.83+0.17*detailAA);
         float rank = foamUniformFromBell(z+0.5,sd);
-        float width = clamp(0.057+6.6*footprint,0.057,0.435);
+        float width = clamp(0.048+4.7*footprint,0.048,0.435);
         float patch = foamContour(rank,area,width);
         coverage = lerp(area,patch,0.966*patchAA);
         thicknessFactor += patchAA*(0.08*pocket+0.26*bridge+0.83*fleck+0.88*floc
@@ -359,13 +363,18 @@ float3 applyFoamPopulation(float3 col, FoamSample fs, float2 p, float3 N,
             foamSlope += 0.58*lens;
             glaze = min(0.10,facetF)*saturate(6.0*area)*saturate(1.35*cells.y+0.75*cells.x);
         }
-        Nf = normalize(N+float3(foamSlope.x,0,foamSlope.y)*patchAA);
+        // Rougher facets on a newly aerated layer relax as it drains.
+        float freshSlope = (1.0-raft)/(1.0+fs.age);
+        Nf = normalize(N+float3(foamSlope.x,0,foamSlope.y)*(patchAA*(1.0+1.4*freshSlope)));
     }
     if (max(coverage,glaze) < 1e-4) return col;
 
     float phi = lerp(0.65,0.79,exposed);
     float thickness = max(0.05,thicknessFactor)*gas/max(phi*area,1e-6);
     float3 R,T;
+    // Oblique paths see more froth. Bound the grazing path by the
+    // finite extent of a patch rather than a plane of infinite foam.
+    thickness *= rsqrt(0.36+0.64*nv*nv);
     foamKubelkaMunk(thickness,a,phi,fs.age,3.0,
                     saturate(sedTint)*float3(0.5,1.6,2.3),R,T);
     float ndl = saturate(dot(Nf,L));
@@ -396,28 +405,31 @@ float3 applyBubbleColumn(float3 water, float3 trans, float3 incident,
 }
 
 // ---------------------------------------------------------------- stranded dry foam crust
-// bed.z in legacy inventory units -> d = strand*0.02 m crust, a=0.3 mm, gamma_w=1.5,
-// c_dirt=1.5, cracks from 3D noise at p+(dx,dz) frozen on bed, age aux.a.
+// bed.z in legacy inventory units -> gas = strand*0.02 m, a=0.3 mm, gamma_w=1.5,
+// Sediment attenuates the crust. Cracks follow the stranded material label.
 float3 applyStrandedFoam(float3 col, float2 p, float strand, float dx, float dz, float age,
                          float3 N, float3 L, float sh, float3 sunRad, float3 skyAmb,
                          float pixFoot, float sedTint, float sheetCover) {
     if (strand < 0.0018) return col;
-    float avail = 1.0 - 0.55 * saturate(sheetCover);
-    float3 X = float3(p.x + dx, 0.73, p.y + dz);
-    float crackN = lerp(0.5,foamNoise3D(X / 0.45, 81u),noiseAA(pixFoot,2.22));
-    float crack = smoothstep(0.28, 0.60, crackN);
-    float A = saturate(strand / 0.05) * avail;
-    float d = strand * 0.02 * (0.22 + 0.78 * crack) * avail;
-    float3 R, T;
-    float3 dirt = float3(0.65, 1.0, 1.5) * 1.5;
-    foamKubelkaMunk(d, 3.0e-4, 0.55, max(age, 60.0), 1.5, dirt, R, T);
-    float ndl = saturate(dot(N, L));
-    float sunVis = lerp(0.55, 1.0, saturate(sh));
-    float3 L_irr = sunRad * ndl * sunVis / PI + skyAmb * 2.0;
-    float plane = saturate(A * (0.35 + 0.65 * crack));
-    float3 outC = R * L_irr * 1.15 + T * col;
-    outC = lerp(outC, outC * float3(0.94, 0.88, 0.78), saturate(sedTint) * 0.3);
-    return lerp(col, outC, saturate(plane * 1.6));
+    // The bed stores an equivalent air column. Concentrate it into
+    // ruptured rafts and divide by their area once to get patch thickness.
+    float gas = 0.02*strand;
+    float area = 1.0-exp(-gas/0.00048);
+    float2 X = p + float2(dx,dz);
+    float2 tilt;
+    float rank = foamUniformFromBell(raftNoise(X*5.5,81u,tilt),0.21);
+    float aa = noiseAA(pixFoot,5.5);
+    float broken = foamContour(rank,area,clamp(pixFoot*8.0,0.025,0.44));
+    float cover = lerp(area,broken,aa)*(1.0-saturate(sheetCover));
+    if (cover<=1e-5) return col;
+    float phi = 0.72;
+    float d = gas / max(phi*area,1e-7);
+    float3 R,T;
+    float3 dirt = float3(0.65,1.0,1.5)*(1.0+2.0*saturate(sedTint));
+    foamKubelkaMunk(d,3e-4,phi,age,1.5,dirt,R,T);
+    float3 normal = normalize(N+float3(tilt.x,0,tilt.y)*(aa*0.12));
+    float3 light = skyAmb+sunRad*(saturate(dot(normal,L))*sh/PI);
+    return lerp(col,R*light+T*col,cover);
 }
 
 // The simulated coast and analytic sea have different state descriptions.

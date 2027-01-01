@@ -81,7 +81,7 @@ public:
     void shutdown();
     bool resizeTargets(int width, int height);
     void setShadowSize(int size);
-    void simParticles(double time, float dt);
+    void simParticles(const CameraState& cam, double time, float dt);
     // Foliage weather coupling (live physics / interactive fills this every frame).
     bool weatherCoupled() const;
     const Atmosphere& atmosphere() const { return air; }

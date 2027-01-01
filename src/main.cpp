@@ -597,7 +597,7 @@ int main(int argc, char** argv){
     // warmup before capture: particles AND swash advance at the same 1/30 s cadence (deterministic)
     for(int i=0;i<warmup;i++){
         double tw = startTime + i*(1.0/30.0);
-        renderer.simParticles(tw, 1.0f/30.0f);
+        renderer.simParticles(cam, tw, 1.0f/30.0f);
         renderer.stepSwash(tw, 1.0f/30.0f);
     }
     double tFinal = !loadPath.empty() ? session.time : startTime + warmup*(1.0/30.0) + 0.016;

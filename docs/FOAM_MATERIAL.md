@@ -3,13 +3,16 @@
 The coastal solver transports the volume of air per square metre in thick foam
 (`Ft`) and in thin floating rafts (`Fr`). It also carries the number of surface
 bubbles, the age of the foam and a material displacement. Both the ocean and
-the shallow shore sheet use these quantities in `shaders/foam.slang`. The
-transport equations, submerged bubble column and stranded crust are unchanged.
+the shallow shore sheet use these quantities in `shaders/foam.slang`.
+See [Foam limits](FOAM_CAPACITY.md) for admission at saturation and
+[Breaking surf](SURF_OPTICS.md) for submerged air, spray and stranded gas.
 
 ## Motion and light
 
-A material point has coordinates `worldXZ + (dx, dz)`. Each noise band keeps
-a fixed scale in that space. Changing the bubble count at fixed gas volume
+The main patch moves in `worldXZ + (dx, dz)`. Smaller daughter films
+inherit half the displacement, approximating renewal throughout the
+parent parcel's lifetime. Each band keeps a fixed scale in its own
+coordinates. Changing the bubble count at fixed gas volume
 changes the radius, the transparency of the windows and the optical depth.
 The centres of the windows stay anchored as the bubbles grow. New gas and
 mixing still change the material coordinates through the solver.

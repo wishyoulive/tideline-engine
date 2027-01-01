@@ -92,7 +92,7 @@ float4 skyRadiance(float3 dir, float3 sunRad) {
         col = col * (1.0 - ice.a) + ice.rgb;
         cloudT *= 1.0 - ice.a;
 
-        float3 ambient = skyAmbientUp(skyTex, sampSky) * u.p16.w;
+        float3 ambient = clearSkyAmbientUp(skyTex, sampSky) * u.p16.w;
         col = shadedHaze(col, ambient, up);
         float deckT;
         float4 cl = marchVolumetricClouds(dir, sd, ambient, deckT, CLOUD_CUTOFF);

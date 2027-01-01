@@ -190,9 +190,15 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
 
         if (!spawned) {
             // 3) ballistic motion of an existing droplet: gravity + quadratic-ish air drag
+            // Spherical drop drag, using diameter in metres. The implicit
+            // update stays dissipative even for the smallest visible drops.
             float3 relv = vel - wind3 * 0.25;
-            float drag = 0.55 + 2.2 / (0.02 + size * 180.0);
-            vel -= relv * clamp(drag * dt, 0.0, 0.7);
+            float airspeed = length(relv);
+            float diameter = max(size,0.0005);
+            float Re = max(1.0,diameter*airspeed/1.5e-5);
+            float Cd = 0.4 + 4.0*rsqrt(Re) + 24.0/Re;
+            float drag = 0.75*(1.225/1000.0)*Cd*airspeed*dt/diameter;
+            vel -= relv * (drag/(1.0+drag));
             vel.y -= gravAccel() * dt;
             pos += vel * dt;
             float alt = pos.y - surfEta;
@@ -200,35 +206,50 @@ void particles_sim_main(uint3 id : SV_DispatchThreadID) {
             bool dead = (alt < 0.0) || (length(pos.xz - cam.xz) > 32.0) || (alt > 3.0) ||
                         (pos.y < bed - 0.2) || (pos.x < -127.5 || pos.x > 127.5 || pos.z < -71.5 || pos.z > 87.5);
             if (dead) {
-                // respawn from the simulated breaking/foam state (rejection sample a few points)
+                // Draw sparse ejecta from *moving*, aerated bores. A
+                // stationary raft has gas but no launch energy. Fast
+                // clear water has momentum but no bursting interface.
+                uint tick = uint(floor(t*120.0))*4099u;
                 float2 q = cam.xz;
-                float qbed = bed, qh = 0.0, qfoam = 0.0; float2 qvel = float2(0.0, 0.0);
+                float qh = 0.0, qfoam = 0.0;
+                float2 qvel = 0.0;
                 bool found = false;
                 for (int k = 0; k < 4; k++) {
-                    uint kk = uint(k) * 97u + uint(floor(t * 3.0)) * 31u;
-                    float rx = randHash(i, kk + 1u);
-                    float rz = randHash(i, kk + 2u);
-                    float2 cand = cam.xz + float2(rx - 0.5, rz - 0.5) * 34.0;
-                    float cb; float ch; float2 cv; float cf;
-                    simWaterAt(cand, cb, ch, cv, cf);
-                    float spd = length(cv);
-                    if (ch > 0.06 && (cf > 0.035 || spd > 0.95)) {
-                        q = cand; qbed = cb; qh = ch; qfoam = cf; qvel = cv; found = true;
+                    uint key = uint(k)*97u + tick;
+                    float2 sampleUV = float2(randHash(i,key+1u),randHash(i,key+2u));
+                    float2 cand = cam.xz + (sampleUV-0.5)*34.0;
+                    float inGrid;
+                    float4 sw = swashSample(swashTex,cand,inGrid);
+                    if (inGrid<0.5 || sw.x<=0.02 || sw.w<=0.025) continue;
+                    float2 flow = sw.yz/sw.x;
+                    float speed2 = dot(flow,flow);
+                    float fr2 = speed2/max(gravAccel()*sw.x,1e-6);
+                    float active = smoothstep(0.55*0.55,1.10*1.10,fr2)
+                                 * smoothstep(0.025,0.35,sw.w)
+                                 * smoothstep(0.16,1.21,speed2)
+                                 * smoothstep(0.02,0.08,sw.x);
+                    if (randHash(i,key+3u)<active*(12.0*dt)) {
+                        q = cand; qh = sw.x; qfoam = sw.w; qvel = flow;
+                        found = true;
                         break;
                     }
                 }
                 if (found) {
-                    float spd = length(qvel);
-                    float r1 = randHash(i, uint(floor(t * 5.0)) + 101u);
-                    float r2 = randHash(i, 102u);
-                    float r3 = randHash(i, 103u);
-                    // start just above the local free surface, carry part of the water velocity
-                    pos = float3(q.x + (r1 - 0.5) * 0.15, qbed + qh + 0.012 + 0.02 * r2, q.y + (r2 - 0.5) * 0.15);
-                    float up = 0.35 + 0.55 * saturate(spd / 1.8) + 0.45 * saturate(qfoam) + 0.35 * r3;
-                    vel = float3(qvel.x * 0.55 + (r1 - 0.5) * 0.8 * (0.4 + spd),
-                                 up,
-                                 qvel.y * 0.55 + (r3 - 0.5) * 0.8 * (0.4 + spd));
-                    size = 0.0035 + 0.009 * r1 * (0.7 + 0.5 * saturate(qfoam));
+                    float r = randHash(i,tick+601u);
+                    float rise = randHash(i,tick+602u);
+                    float side = randHash(i,tick+603u)-0.5;
+                    // Visible tail of the spume distribution around the
+                    // capillary length. Finer aerosol belongs to the air.
+                    float capillary = sqrt(0.072/(1000.0*max(gravAccel(),0.1)));
+                    size = clamp(capillary*(0.20+2.15*r*r),0.0005,0.007);
+                    float y = heightSample(heightTex,sampClamp,q) + qh;
+                    pos = float3(q.x,y+0.5*size,q.y);
+                    // Split a bounded share of the flow's kinetic energy
+                    // between downrange transport, transverse scatter and lift.
+                    float2 carry = qvel*min(1.0,3.25/length(qvel));
+                    float jet = sqrt(0.45+0.55*saturate(2.0*qfoam));
+                    float2 drift = 0.55*carry + float2(-carry.y,carry.x)*(0.56*side*jet);
+                    vel = float3(drift.x,length(carry)*jet*(0.32+0.43*rise),drift.y);
                     type = 2.0;
                 } else {
                     // park dead below the bed until a valid source appears

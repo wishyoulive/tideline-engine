@@ -2440,13 +2440,13 @@ void Renderer::cmdUploadFootprints(VkCommandBuffer cmd){
     footprintDirty = {};
 }
 
-void Renderer::simParticles(double time, float dt){
+void Renderer::simParticles(const CameraState& cam, double time, float dt){
     auto& g = *gpu;
-    buildClipMatrices(CameraState{});
+    // Warmup emission uses the same camera-centred simulation window
+    // as live frames, including presets and custom shoreline views.
+    buildClipMatrices(cam);
     UboData d;
-    CameraState dummy; // sim only uses time/wind/particle count/sea
-    // Construct common with a neutral camera (fields are irrelevant except p1/p8/p9)
-    setCommon(d, dummy, time, dt, 0, W, H, V3{});
+    setCommon(d, cam, time, dt, 0, W, H, V3{});
     set4(d, U_P8, (float)particleCount, 0, 0, 0);
     g.writeBuffer(uboSim, &d, sizeof(d));
     VkCommandBuffer cmd = g.beginCmd();

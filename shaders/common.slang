@@ -215,7 +215,7 @@ float3 sunLightRadiance() {
 // solar azimuth (avoids sampling the sharp Mie forward-scatter aureole when the sun sits near
 // the ring elevation). Coefficients fitted against high-resolution hemisphere integration of
 // the 10-band sky model at 1.5..70 deg solar elevation: ~4% RMS, max ~7% error.
-float3 skyIrradiance(Texture2D<float4> skyTex, SamplerState smp, float3 sunDir) {
+float3 clearSkyIrradiance(Texture2D<float4> skyTex, SamplerState smp, float3 sunDir) {
     float3 up = sampleSky(skyTex, smp, float3(0.0, 1.0, 0.0));
     float2 sh = sunDir.xz;
     float sl = length(sh);
@@ -235,6 +235,33 @@ float3 skyIrradiance(Texture2D<float4> skyTex, SamplerState smp, float3 sunDir) 
                 + sampleSky(skyTex, smp, d2) + sampleSky(skyTex, smp, d3);
     return max(1.1715 * up + 0.4900 * sum4, float3(0.0, 0.0, 0.0));
 }
+// Downward diffuse flux through an unresolved cloud deck. Treat the
+// projected cover as a mixture of clear and cloudy columns. A triangular
+// condensate profile occupies a larger fraction of the slab as gaps close.
+// This hemispheric estimate needs no extra sky or weather texture reads.
+float3 skyIrradiance(Texture2D<float4> skyTex, SamplerState smp, float3 sunDir) {
+    float3 clear = clearSkyIrradiance(skyTex,smp,sunDir);
+    float cover = saturate(u.p3.w);
+    float depth = u.p15.y-u.p15.x;
+    if (cover < 0.002 || depth <= 10.0) return clear;
+    // The live atmosphere already divides its area-mean optical depth
+    // by slab depth and cloud fraction. Its mean extinction needs no
+    // additional fill factor. Use the solver's liquid asymmetry in that
+    // limit and the first moment of the two HG lobes for manual clouds.
+    float live = saturate(u.weather.x);
+    float tau = lerp(0.5*cover*depth*max(u.p16.x,0.0),depth*max(u.weather.z,0.0),live);
+    float g = lerp(0.72*clamp(u.p16.y,0.0,0.95)-0.28*0.22,0.85,live);
+    // Conservative two-stream limit b=(1-g)/2 and T_diffuse=1/(1+b*tau).
+    float bt = 0.5*(1.0-g)*tau;
+    float mu = saturate(sunDir.y);
+    float beam = exp(-tau/max(mu,1e-4));
+    // Integrate the direct beam's first collision over depth. The
+    // unscattered beam belongs to the local shadowed sun term.
+    float source = max(0.0,0.5*(1.0+mu)*(1.0-beam)-bt*beam);
+    float3 diffuse = (clear + sunLightRadiance()*(mu*source))/(1.0+bt);
+    return lerp(clear,diffuse,cover);
+}
+
 float3 skyRayFromUV(float2 uv) {
     float2 ndc = float2(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0);
     float tanH = u.camRight.w;
@@ -781,6 +808,11 @@ float3 waterBodyRadiance(float3 dir, float3 sunRad, float3 skyAmb) {
     float eyeDepth = max(0.0, u.p6.y - u.camPosTime.y);
     return L * (UW_READ_GAIN * (0.45 + 1.15 * up * up)) * exp(-WATER_KD * eyeDepth);
 }
+// Clouds receive light from the clear atmosphere above them. Their
+// own returned flux is used only below the slab.
+float3 clearSkyAmbientUp(Texture2D<float4> skyTex, SamplerState smp) {
+    return clearSkyIrradiance(skyTex,smp,u.sunDir.xyz) / PI;
+}
 float3 skyAmbientUp(Texture2D<float4> skyTex, SamplerState smp) {
     return skyIrradiance(skyTex, smp, u.sunDir.xyz) / PI;
 }
@@ -880,8 +912,22 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
     float pathScatter = 1.0-exp(-dep*1.9);
     float through = against*against*(0.12+3.0*sqrt(slope))*pathScatter;
     underwater += sunRad*float3(0.003,0.025,0.021)*through*sh;
-    if (populationOn > 0.5)
+    if (populationOn > 0.5 && bubbles.x > 1e-9) {
+        // Concentrate submerged air in the turbulent wake. Mixing limits
+        // its residence time relative to the older surface raft. Filter
+        // back to the measured column as the pixel footprint grows.
+        float contrast = noiseAA(pixFoot,8.0)*smoothstep(0.0,0.00008,bubbles.x)
+                       * smoothstep(0.04,0.60,dot(flow,flow));
+        if (contrast>0.001) {
+            float2 label = p+0.52*float2(foamState.dx,foamState.dz);
+            float2 jet = float2(0.8*label.x-0.6*label.y,0.6*label.x+0.8*label.y);
+            float plume = vnoise2(jet*8.0,0xF2138u);
+            // Mean square of smooth value noise with uniform taps:
+            // 1/4 + (26/35)^2/12.
+            bubbles.x *= lerp(1.0,plume*plume*3.378,contrast);
+        }
         underwater = applyBubbleColumn(underwater,trans,Ed,dep,-Vw.y,bubbles);
+    }
 
     // Reflection from a perturbed interface. Intersect the ray with the
     // mean sea plane and add its angular displacement. A ray caught by
@@ -955,7 +1001,7 @@ float3 shadeWaterSurfaceCore(float2 p, float3 wp, float3 N, float3 V, float dist
         foamState.dz = -flow.y*0.20;
     }
     if (foamState.Ft + foamState.Fr > 1e-7)
-        col = applyFoamPopulation(col,foamState,p,N,L,sh,sunRad,skyAmb,pixFoot,sedTint,H,facetF);
+        col = applyFoamPopulation(col,foamState,p,N,L,sh,sunRad,skyAmb,pixFoot,sedTint,H,facetF,nv);
     return col;
 }
 

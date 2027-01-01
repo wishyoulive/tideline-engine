@@ -5,12 +5,18 @@
 [[vk::binding(2, 0)]] Texture2D<float4> skyTex;
 [[vk::binding(7, 0)]] SamplerState sampSky;
 [[vk::binding(10, 0)]] StructuredBuffer<Particle> parts;
+[[vk::binding(3, 0)]] Texture2D<float> shadowTex;
+[[vk::binding(13, 0)]] Texture2D<float4> cloudNoiseTex;
+[[vk::binding(17, 0)]] Texture3D<float4> cloudShapeTex;
+[[vk::binding(18, 0)]] SamplerState sampNoise;
+#include "cloud_shadow.slang"
 
 struct PSOut {
     float4 pos : SV_Position;
     [[vk::location(0)]] float2 uv : TEXCOORD0;
     [[vk::location(1)]] float4 col : COLOR0;
     [[vk::location(2)]] float2 misc : TEXCOORD1; // x type, y energy
+    [[vk::location(3)]] nointerpolation float4 spray : TEXCOORD2; // position and solar phase
 };
 
 // The particle draw has an optional procedural tail, after the simulated SSBO.
@@ -22,6 +28,7 @@ PSOut precipitationVertex(uint id, float2 c) {
     o.uv = c;
     o.col = 0.0;
     o.misc = 0.0;
+    o.spray = 0.0;
     uint seed = id * 2654435761u;
     bool snow = hashUf(seed + 1u) < u.p18.w;
     float size = hashUf(seed + 2u);
@@ -83,6 +90,14 @@ PSOut particles_vs_main(uint corner : SV_VertexID, uint pi : SV_InstanceID) {
     Particle p = parts[pi];
     float3 wp = p.posSize.xyz;
     float type = p.velType.w;
+    o.spray = 0.0;
+    if (wp.y < -90.0 || u.p6.z > 0.5 || (type>1.5 && u.p6.w>0.5)) {
+        o.pos = float4(0,0,-1,1);
+        o.uv = c;
+        o.col = 0.0;
+        o.misc = 0.0;
+        return o;
+    }
     float worldSize = p.posSize.w;
     float3 cam = u.camPosTime.xyz;
     float3 toP = wp - cam;
@@ -97,7 +112,18 @@ PSOut particles_vs_main(uint corner : SV_VertexID, uint pi : SV_InstanceID) {
     float energy = saturate((pxRadius * pxRadius) / (renderPx * renderPx));
     energy *= exp(-dist * 0.045);
     float halfW = renderPx * dist * tanH * 2.0 / resY;
-    float3 wpv = wp + (u.camRight.xyz * c.x + u.camUp.xyz * c.y) * halfW;
+    float2 offset = c*halfW;
+    if (type > 1.5) {
+        // Integrate over a short exposure. The longer footprint must
+        // conserve the original subpixel droplet's projected area.
+        float2 motion = float2(dot(p.velType.xyz,u.camRight.xyz),dot(p.velType.xyz,u.camUp.xyz));
+        float speed = length(motion);
+        float2 axis = speed>1e-5 ? motion/speed : float2(0,1);
+        float halfH = halfW + min(2.4*halfW,speed/600.0);
+        offset = float2(axis.y,-axis.x)*(halfW*c.x) + axis*(halfH*c.y);
+        energy *= halfW/halfH;
+    }
+    float3 wpv = wp + u.camRight.xyz*offset.x + u.camUp.xyz*offset.y;
     o.pos = worldToClip(wpv);
     o.uv = c;
 
@@ -115,12 +141,12 @@ PSOut particles_vs_main(uint corner : SV_VertexID, uint pi : SV_InstanceID) {
             + skyAmb * 0.028 * float3(1.0, 0.86, 0.70);
         col += sunRad * glint * 0.25 * step(0.86, seed);
     } else {
-        // Water droplets: white-ish forward-scattered glints, small; not self-lit smoke.
-        float3 dropCol = float3(0.90, 0.95, 1.0);
-        col = sunRad * dropCol * (0.012 + 0.42 * phase + 0.16 * glint * (0.4 + 0.6 * cosViewSun))
-            + skyAmb * dropCol * 0.16;
-        // underwater view: droplets mostly dissolve into the water tint
-        col *= 0.8 + 0.2 * seed;
+        // Spherical water drops scatter forward. Save their phase for
+        // the fragment stage, where depth and projected shadows are known.
+        const float g = 0.72;
+        float h = rsqrt(1.0+g*g-2.0*g*dot(V,L));
+        o.spray = float4(wp,(1.0-g*g)*h*h*h/(4.0*PI));
+        col = skyAmbientUp(skyTex,sampSky)*0.5;
     }
     o.col = float4(col, 1.0);
     o.misc = float2(type, energy);
@@ -134,17 +160,17 @@ float4 particles_fs_main(PSOut i) : SV_Target {
     float type = i.misc.x;
     float energy = i.misc.y;
     float mask;
+    float3 color = i.col.rgb;
     if (type > 3.5) {
         mask = (1.0 - smoothstep(0.04, 1.0, r2)) * (type > 4.5 ? 0.95 : 0.75);
     } else if (type > 1.5) {
-        // crisp droplet disc with a soft anti-aliased rim
-        mask = (1.0 - smoothstep(0.45, 1.0, r2)) * 0.62;
-        // tiny specular highlight in upper-left of the droplet
-        float hl = 1.0 - smoothstep(0.0, 0.22, dot(i.uv - float2(-0.28, 0.32), i.uv - float2(-0.28, 0.32)));
-        mask += hl * 0.35;
+        mask = 1.0 - smoothstep(0.35,1.0,r2);
+        float sh = sunVisibility(i.spray.xyz,float2(0,0),shadowTex);
+        if (sh>0.0) sh *= cloudShadowTrans(i.spray.xyz,u.sunDir.xyz);
+        color += sunLightRadiance()*(sh*i.spray.w);
     } else {
         mask = (1.0 - smoothstep(0.30, 1.0, r2)) * 0.85;
     }
     // SRC_ALPHA blending applies the coverage once.
-    return float4(i.col.rgb, saturate(mask * energy));
+    return float4(color, saturate(mask * energy));
 }
