@@ -16,7 +16,8 @@ public:
     static constexpr double dx=1000,dz=375,area=dx*dx;
     static_assert(dx*RegionalWeather::ratio==RegionalWeather::dx && dz==RegionalWeather::dz &&
                   side==RegionalWeather::side);
-    static constexpr size_t maxState=16384+RegionalWeather::stateSize;
+    static constexpr size_t maxState=16384+RegionalWeather::stateSize+RegionalWeather::gasSize+
+                                     4*RegionalWeather::cells;
     using Model=phys::w3d::WeatherModel3D;
     struct Site {
         uint32_t seed=1337;
@@ -24,6 +25,7 @@ public:
         double humidity=0.76,cover=0.16,base=1250,top=2900,nuclei=1e8;
         double wind=4.5,heading=0,variability=1;
         bool regional=false;
+        double noxPpb=0,ozonePpb=20;
     };
     struct Forcing {
         double cosine=0.45,solar=1361;
@@ -69,7 +71,7 @@ private:
     double cosine=0.45,solar=1361,resolved=0;
     double targetX=0,targetZ=0,relativeHumidity=0.76;
     double accumulated=0,liquidHold=0,snowHold=0;
-    void setup();
+    void setup(bool gases);
     void initializeAir(Model& a,const Site& site);
     void describe();
     void advectBoundary(double dt,double relaxation);

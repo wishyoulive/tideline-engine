@@ -77,6 +77,8 @@ void Renderer::resetAtmosphere(){
     site.nuclei=1e6*p.get("weather.nuclei",100);
     site.variability=p.get("weather.variability",1);
     site.regional=p.get("weather.regional",0)>.5;
+    site.noxPpb=p.get("weather.noxPpb",.2);
+    site.ozonePpb=p.get("weather.ozonePpb",20);
     air.init(site,airForcing());
     airWater=catchment.budget.evaporation+catchment.aquifer.state.transpiredKg;
     airHeat=catchment.budget.airSensibleJ;

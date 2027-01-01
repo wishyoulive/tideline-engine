@@ -34,6 +34,24 @@ def capture(exe, folder, x, regional=1, volume=1, sweeps=16, seed=1337):
     return bytes(v for i in range(0, len(pixels), shot["c"]) for v in pixels[i:i+3])
 
 
+def regional_air(exe, folder, elevation, nox=16):
+    args = [str(exe), "--live", "--validate", "--width", "384", "--height", "216",
+            "--preset", "1", "--seed", "1337", "--warmup", "15", "--shot",
+            str(folder / f"air-{elevation}-{nox}.png"), "--exec",
+            "set weather.regional 1; set weather.timeScale 60; set weather.ozonePpb 35; "
+            f"set weather.noxPpb {nox}; set sun.elevation {elevation}; "
+            "set weather.lightSweeps 0; set sky.clouds 0.5"]
+    run = subprocess.run(args, text=True, capture_output=True, timeout=120)
+    log = run.stdout + run.stderr
+    if run.returncode or re.search(r"VUID-|SYNC-HAZARD|Validation (Warning|Error)", log):
+        raise RuntimeError(log)
+    assert "[regional]" in log and "integration rejected" not in log
+    line = re.search(r"\[photochemistry\] (.*)", log)
+    assert bool(line) == bool(nox)
+    if line:
+        return {k: float(v) for k, v in re.findall(r"(\w+)=([eE.\d+-]+)", line[1])}
+
+
 def check(exe, folder):
     def view(x, **kwargs):
         return capture(exe, folder, x, **kwargs)
@@ -60,6 +78,15 @@ def check(exe, folder):
         print(f"10 cm translation at {x} m, RGB change {error:.6f}")
         assert error < .003
     print("PASS regional cloud transport, near and far controls, blended boundaries and radiative budget")
+    day = regional_air(exe, folder, 65)
+    night = regional_air(exe, folder, -20)
+    regional_air(exe, folder, 65, nox=0)
+    assert day["no_ppb"] > .01 and day["light"] > 0
+    assert night["no_ppb"] == night["light"] == 0
+    for reading in (day, night):
+        assert abs(reading["o3_ppb"] - reading["no_ppb"] - 35) < 1e-5
+        assert reading["exterior_nox_mol"] > 0 and abs(reading["into_local_nox_mol"]) > 1
+    print("PASS day and night chemistry, gas exchange and disabled control")
 
 
 if __name__ == "__main__":

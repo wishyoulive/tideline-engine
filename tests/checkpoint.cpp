@@ -53,6 +53,7 @@ static void regionalStorm(){
     Atmosphere air,replay;
     Atmosphere::Site site;
     site.regional=true;
+    site.noxPpb=15;
     site.cover=.51;
     air.init(site,{});
     assert(air.advance(.1,{}));
@@ -61,6 +62,7 @@ static void regionalStorm(){
     s.sector=surfaceRegionTag;
     s.earthworks.volume[s.sector][2821]=-.25;
     s.atmosphere=air.snapshot();
+    assert(s.atmosphere.front()==4);
     for(int i=1;i<6;++i){
         assert(s.prepareRegion(surfaceRegionTag+i));
         s.enterRegion(surfaceRegionTag+i);

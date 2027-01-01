@@ -1,5 +1,6 @@
 #include "physics/engine/weather3d.h"
 #include "physics/engine/weather_projection.h"
+#include "physics/engine/photochemistry.h"
 #include <algorithm>
 #include <cmath>
 
@@ -226,6 +227,12 @@ WeatherModel3D::WeatherModel3D(const WeatherConfig& cfg)
     theta.assign(ncell, 0.0); qv.assign(ncell, 0.0); qc.assign(ncell, 0.0);
     qi.assign(ncell, 0.0); qr.assign(ncell, 0.0); qs.assign(ncell, 0.0);
     if(cfg_.spectrumRain) cloudDrops.assign(ncell,0.0);
+    if(cfg_.traceChemistry){
+        noPpb.assign(ncell,0.);
+        no2Ppb.assign(ncell,0.);
+        o3Ppb.assign(ncell,20.);
+        photoLight.assign(ncell,0.);
+    }
     tke.assign(ncell, cfg_.tkeBackground);
     phi.assign(ncell, 0.0);
     km.assign(ncell, 0.0); kh.assign(ncell, 0.0); ke.assign(ncell, 0.0);
@@ -511,6 +518,7 @@ std::vector<double> WeatherModel3D::stateHeader() const {
             double(c.radiation),c.solarConstant,c.cosSolarZenith,c.co2ppm,
             double(c.surfaceFluxes),double(c.prognosticSkinTemp),c.skinHeatCapacity,
             c.z0mLand,c.z0hLand,c.z0mOcean,c.z0hOcean};
+    if(c.traceChemistry) state.front()=2.;
     if(resolvedColumn_>=0){
         state.push_back(resolvedColumn_);
         state.push_back(resolvedArea_);
@@ -529,6 +537,8 @@ void visitWeatherFields(Model& m,Visitor visit) {
     field(m.theta,1,1e5);
     for(auto* v:{&m.qv,&m.qc,&m.qi,&m.qr,&m.qs}) field(*v,0,1);
     field(m.cloudDrops,0,1e13);
+    for(auto* v:{&m.noPpb,&m.no2Ppb,&m.o3Ppb}) field(*v,0,1e6);
+    field(m.photoLight,0,1e4);
     field(m.tke,0,1e8);
     field(m.phi,-1e12,1e12);
     for(auto* v:{&m.km,&m.kh,&m.ke}) field(*v,0,1e10);
@@ -1194,12 +1204,12 @@ void WeatherModel3D::applyDiffusionTendencyScalar(const std::vector<double>& s,
 // 9. Conservative MUSCL scalar advection
 // ============================================================================
 void WeatherModel3D::computeScalarTendencies(const std::vector<double>& uu, const std::vector<double>& vv,
-                                             const std::vector<double>& ww, const std::array<Tracer,8>& fields,
+                                             const std::vector<double>& ww, const std::array<Tracer,TracerBoundary::count>& fields,
                                              TracerBoundary* outer) const {
     // One velocity and one dry-air density per face transport every scalar.
     // Keep the van Leer limiter separate for each field. An absent phase
     // has exactly zero transport and diffusion (including disabled droplets).
-    std::array<const Tracer*,8> active{};
+    std::array<const Tracer*,TracerBoundary::count> active{};
     int count=0;
     for(const auto& f:fields){
         f.rate.assign(f.field.size(),0.);
@@ -1245,12 +1255,13 @@ void WeatherModel3D::computeScalarTendencies(const std::vector<double>& uu, cons
             const double speed=velocity[0];
             const int donor=base+(speed>0 ? n-1 : 0)*stride;
             Flux exit{};
-            for(int m=0;m<count;++m) exit[m]=active[m]->field[donor];
+            for(int m=0;m<count;++m) exit[active[m]-fields.data()]=active[m]->field[donor];
             const Flux entry=outer->crossing(axis==0,line,level,speed,.5,exit);
             const double mass=speed*rho0Cell[donor];
             for(int m=0;m<count;++m){
-                incoming[m]=mass*(speed>0 ? entry[m] : exit[m]);
-                boundary[m]=mass*(speed>0 ? exit[m] : entry[m]);
+                const auto slot=active[m]-fields.data();
+                incoming[m]=mass*(speed>0 ? entry[slot] : exit[slot]);
+                boundary[m]=mass*(speed>0 ? exit[slot] : entry[slot]);
             }
         }else if(periodic) incoming=boundary=face(0);
         for(int t=0;t<n;++t){
@@ -1860,9 +1871,12 @@ void WeatherModel3D::step(double dt,TracerBoundary* outer) {
     std::vector<double> drop1;
     if(cfg_.spectrumRain) drop1=cloudDrops;
     std::vector<double> du,dv,dw,dtke,dsTh,dsQv,dsQc,dsQi,dsQr,dsQs,dsTke,dsDrop;
-    const std::array<Tracer,8> tracers{{
+    auto stageNO=noPpb,stageNO2=no2Ppb,stageO3=o3Ppb;
+    std::vector<double> dNo,dNo2,dO3;
+    const std::array<Tracer,TracerBoundary::count> tracers{{
         {th1,kh,dsTh}, {qv1,kh,dsQv}, {qc1,kh,dsQc}, {qi1,kh,dsQi},
-        {qr1,kh,dsQr}, {qs1,kh,dsQs}, {tke1,ke,dsTke}, {drop1,kh,dsDrop}
+        {qr1,kh,dsQr}, {qs1,kh,dsQs}, {tke1,ke,dsTke}, {drop1,kh,dsDrop},
+        {stageNO,kh,dNo}, {stageNO2,kh,dNo2}, {stageO3,kh,dO3}
     }};
     // Diffusivities and the Deardorff source are lagged across both stages.
     for(int stage=0;stage<2;++stage){
@@ -1886,6 +1900,9 @@ void WeatherModel3D::step(double dt,TracerBoundary* outer) {
             advance(qr1[c],dsQr[c]);
             advance(qs1[c],dsQs[c]);
             if(cfg_.spectrumRain) advance(drop1[c],dsDrop[c]);
+            if(cfg_.traceChemistry){
+                advance(stageNO[c],dNo[c]); advance(stageNO2[c],dNo2[c]); advance(stageO3[c],dO3[c]);
+            }
             tke1[c]=std::max(tke1[c]+dt*(dsTke[c]+dtke[c]),cfg_.tkeBackground);
         }
     }
@@ -1902,6 +1919,11 @@ void WeatherModel3D::step(double dt,TracerBoundary* outer) {
                 theta[c] = 0.5 * (theta[c] + th1[c]);
                 if(cfg_.spectrumRain)
                     cloudDrops[c]=0.5*(cloudDrops[c]+drop1[c]);
+                if(cfg_.traceChemistry){
+                    noPpb[c]=.5*(noPpb[c]+stageNO[c]);
+                    no2Ppb[c]=.5*(no2Ppb[c]+stageNO2[c]);
+                    o3Ppb[c]=.5*(o3Ppb[c]+stageO3[c]);
+                }
                 qv[c] = std::max(0.0, 0.5 * (qv[c] + qv1[c]));
                 qc[c] = std::max(0.0, 0.5 * (qc[c] + qc1[c]));
                 qi[c] = std::max(0.0, 0.5 * (qi[c] + qi1[c]));
@@ -1926,6 +1948,7 @@ void WeatherModel3D::step(double dt,TracerBoundary* outer) {
         std::fill(swHeating.begin(), swHeating.end(), 0.0);
         std::fill(lwHeating.begin(), lwHeating.end(), 0.0);
     }
+    if(cfg_.traceChemistry) reactTraceGases(dt);
     if (cfg_.surfaceFluxes) {
         applySurfaceFluxes(dt);
         project(u, v, w, dt);
@@ -2870,7 +2893,7 @@ void WeatherModel3D::swTwoStreamColumn(int i, int j, std::span<const LayerOptics
         for (int k = nz_ - 1; k >= kb; --k) {
             int c = cidx(ii, jj, k);
             double rho = rho0Cell[c];
-            double qo3 = ozoneMassMixingRatio(zc[k]);
+            double qo3 = cfg_.traceChemistry ? o3Ppb[c]*1.e-9*(47.9982/28.97) : ozoneMassMixingRatio(zc[k]);
             double tauAbsGas = (bd.kO3 * qo3 + bd.kH2O * qv[c] + bd.kCO2 * qco2) * rho * dz_;
             double tauRay = bd.tauRay * rho * cfg_.gravity * dz_ / pSurf;
             double tauClL=(optical[k].liquid+optical[k].rain)*swCloudScale[b];
@@ -2914,6 +2937,13 @@ void WeatherModel3D::swTwoStreamColumn(int i, int j, std::span<const LayerOptics
             int c = cidx(ii, jj, k);
             double Fup_top = Uarr[k + 1] - Darr[k + 1] - FdTop[k + 1];
             double Fup_bot = Uarr[k] - Darr[k] - FdBot[k];
+            if(cfg_.traceChemistry && b==1 && incoming>1.e-30){
+                // Approximate actinic light from the direct beam plus the two
+                // diffuse hemispheres. Normalize by the open overhead beam.
+                const double direct=.5*(FdTop[k+1]+FdBot[k]);
+                const double diffuse=Uarr[k+1]+Uarr[k]+Darr[k+1]+Darr[k];
+                photoLight[c]=(direct+mu0*diffuse)/incoming;
+            }
             double absorbed = Fup_bot - Fup_top;
             double rho = rho0Cell[c];
             swHeating[c] += absorbed / (rho * Cpd * dz_);
@@ -2951,7 +2981,7 @@ void WeatherModel3D::lwTwoStreamColumn(int i, int j, std::span<const LayerOptics
             int c = cidx(ii, jj, k);
             double rho = rho0Cell[c];
             double Bband=emission[k].band[b];
-            double qo3 = ozoneMassMixingRatio(zc[k]);
+            double qo3 = cfg_.traceChemistry ? o3Ppb[c]*1.e-9*(47.9982/28.97) : ozoneMassMixingRatio(zc[k]);
             // Opaque geometric absorption cross section in the thermal
             // bands is half the extinction area including diffraction.
             const auto& o=optical[k];
@@ -2997,7 +3027,27 @@ void WeatherModel3D::lwTwoStreamColumn(int i, int j, std::span<const LayerOptics
     surfaceLWNet[col] = lwDownSurf - lwUpSurf; // net downward longwave at surface
 }
 
+void WeatherModel3D::reactTraceGases(double dt){
+    if(!cfg_.traceChemistry) return;
+    const double j=cfg_.radiation ? photo::clearRate(cfg_.cosSolarZenith,cfg_.solarConstant) : 0.;
+    for(int k=0;k<nz_;++k){
+        const double pi=exnerFunction(presRef[k]);
+        for(int y=0;y<ny_;++y) for(int x=0;x<nx_;++x){
+            if(!isFluid(x,y,k)) continue;
+            const int c=cidx(x,y,k);
+            photo::Parcel p{noPpb[c],no2Ppb[c],o3Ppb[c]};
+            const double rate=photo::titrationRate(pi*theta[c],rho0Cell[c]);
+            const double delta=photo::react(p,rate,j*photoLight[c],dt);
+            // Store heat in the dissociated species during daylight and
+            // release it on titration. No second solar heating source.
+            theta[c]+=delta*photo::molesPerKg*photo::heatPerMole/(Cpd*pi);
+            noPpb[c]=p.no; no2Ppb[c]=p.no2; o3Ppb[c]=p.o3;
+        }
+    }
+}
+
 void WeatherModel3D::computeRadiation() {
+    std::fill(photoLight.begin(),photoLight.end(),0.);
     std::fill(swHeating.begin(), swHeating.end(), 0.0);
     std::fill(lwHeating.begin(), lwHeating.end(), 0.0);
     std::fill(radHeating.begin(), radHeating.end(), 0.0);
@@ -3018,7 +3068,8 @@ void WeatherModel3D::computeRadiation() {
             int x=k*nx_*ny_+a, y=k*nx_*ny_+b;
             if(theta[x]!=theta[y] || qv[x]!=qv[y] || qc[x]!=qc[y] ||
                qi[x]!=qi[y] || qr[x]!=qr[y] || qs[x]!=qs[y] ||
-               rho0Cell[x]!=rho0Cell[y] || (cfg_.spectrumRain && cloudDrops[x]!=cloudDrops[y]))
+               rho0Cell[x]!=rho0Cell[y] || (cfg_.spectrumRain && cloudDrops[x]!=cloudDrops[y]) ||
+               (cfg_.traceChemistry && o3Ppb[x]!=o3Ppb[y]))
                 return false;
         }
         return true;
@@ -3033,6 +3084,7 @@ void WeatherModel3D::computeRadiation() {
                     int c=cidx(i,j,k);
                     swHeating[c]=swHeating[c-1];
                     lwHeating[c]=lwHeating[c-1];
+                    if(cfg_.traceChemistry) photoLight[c]=photoLight[c-1];
                 }
                 continue;
             }

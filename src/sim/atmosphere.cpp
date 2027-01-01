@@ -13,7 +13,7 @@ double windFactor(){ return std::log(0.5*Atmosphere::dz/0.01)/std::log(10/0.01);
 constexpr double tolerance=1.e-10;
 }
 
-void Atmosphere::setup(){
+void Atmosphere::setup(bool gases){
     w::WeatherConfig cfg;
     cfg.nx=cfg.ny=cfg.nz=side;
     cfg.dx=cfg.dy=dx;
@@ -24,6 +24,7 @@ void Atmosphere::setup(){
     cfg.gravity=gravity;
     cfg.cloudNumberM3=nuclei;
     cfg.spectrumRain=true;
+    cfg.traceChemistry=gases;
     cfg.microphysics=w::MicrophysicsScheme::Full;
     cfg.turbulence=w::TurbulenceScheme::Smagorinsky;
     cfg.radiation=cfg.surfaceFluxes=cfg.prognosticSkinTemp=true;
@@ -53,7 +54,7 @@ void Atmosphere::init(const Site& site,const Forcing& f){
     resolved=unit(f.resolvedM2/area);
     solar=std::clamp(f.solar,0.,10000.);
     cosine=unit(f.cosine);
-    setup();
+    setup(site.regional && site.noxPpb>0);
     setWind(site.wind,site.heading);
     initializeAir(*grid,site);
     if(site.regional){
@@ -97,6 +98,14 @@ void Atmosphere::initializeAir(Model& a,const Site& site){
             const int c=a.cidx(i,j,k);
             double p=a.presRef[k],t=a.tempAt(i,j,k);
             double stage=(a.zCenter(k)-base)/(top-base);
+            if(a.config().traceChemistry){
+                // Start with more NO2 in surface air. Horizontal modulation
+                // uses the same air masses that set the humidity profile.
+                // This is an initial inventory. No source replenishes it.
+                a.noPpb[c]=0;
+                a.no2Ppb[c]=std::clamp(site.noxPpb,.0,500.)*(1+.4*patch)*std::exp(-a.zCenter(k)/1200.);
+                a.o3Ppb[c]=std::clamp(site.ozonePpb,.0,500.);
+            }
             double profile=stage>0 && stage<1 ? 4*stage*(1-stage) : 0;
             double sat=w::satMixingRatio(t,p,t<258.15);
             double rh=unit(relativeHumidity+0.12*patch+0.16*profile);
@@ -281,8 +290,8 @@ std::vector<double> Atmosphere::snapshot() const {
     if(!grid) return {};
     auto data=grid->snapshot();
     std::vector<double> result;
-    result.reserve(data.size()+32+MarineAerosol::stateSize+(surroundings?RegionalWeather::stateSize:0));
-    result.push_back(surroundings ? 3. : 2.);
+    result.reserve(data.size()+32+MarineAerosol::stateSize+(surroundings ? surroundings->records() : 0));
+    result.push_back(grid->config().traceChemistry ? 4. : surroundings ? 3. : 2.);
     fields(*this,[&](double v,double,double){ result.push_back(v); });
     result.insert(result.end(),data.begin(),data.end());
     result.push_back(now.drySalt);
@@ -293,7 +302,7 @@ std::vector<double> Atmosphere::snapshot() const {
 }
 
 bool Atmosphere::restore(std::span<const double> data){
-    if(data.empty() || (data.front()!=1 && data.front()!=2 && data.front()!=3)) return false;
+    if(data.empty() || (data.front()!=1 && data.front()!=2 && data.front()!=3 && data.front()!=4)) return false;
     size_t n=1;
     bool ok=true;
     Atmosphere tmp;
@@ -303,13 +312,13 @@ bool Atmosphere::restore(std::span<const double> data){
         if(!(v>=lo && v<=hi)) ok=false;
     });
     if(!ok || tmp.now.liquid+tmp.now.snow>Precipitation::maxFlux+1e-12) return false;
-    tmp.setup();
+    tmp.setup(data.front()==4);
     // Version 1 has no salt or salinity history. Preserve its complete
     // water and radiation state and start with a clean aerosol field.
-    if(data.front()==3){
-        constexpr size_t extra=RegionalWeather::stateSize;
-        if(data.size()-n<extra) return false;
+    if(data.front()>=3){
         tmp.surroundings.reset(new RegionalWeather(*tmp.grid));
+        const size_t extra=tmp.surroundings->records();
+        if(data.size()-n<extra) return false;
         if(!tmp.surroundings->restore(data.last(extra))) return false;
         data=data.first(data.size()-extra);
     }

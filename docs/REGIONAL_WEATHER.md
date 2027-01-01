@@ -33,6 +33,43 @@ The 32 km extension exchanges advected scalars. The [marine aerosol
 model](MARINE_AEROSOL.md) and detailed land catchment remain local.
 Each generated region advances on its own clock while active.
 
+## Nitrogen oxides and ozone
+
+New regional atmospheres also transport NO, NO₂ and O₃ in parts per
+billion by mole of dry air. `weather.noxPpb` sets the near-surface NO₂
+inventory before the humidity pattern and a 1,200 m vertical scale are
+applied. The default is 0.2 ppb. Nitric oxide starts at zero. Initial
+ozone is uniform at `weather.ozonePpb`, default 20 ppb. These values
+define a repeatable experiment, independent of the map location. Setting
+`weather.noxPpb 0` when creating a region keeps the original ozone
+profile and skips trace transport. Both controls appear in Water & Sky.
+
+The [reaction step](../src/physics/engine/photochemistry.h) consumes NO
+and ozone to produce NO₂ and oxygen. For the reverse path, a photon
+splits NO₂ and the freed oxygen atom joins molecular oxygen locally.
+The rate uses the [IUPAC NOx24 evaluation](https://iupac-aeris.ipsl.fr/datasheets/pdf/NOx24.pdf),
+holding its endpoint values outside 195–310 K. The clear-sky photolysis
+frequency follows [MCM channel 4](https://www.mcm.york.ac.uk/MCM/rates/photolysis).
+The two-stream visible band supplies a local multiplier from the direct
+beam and both diffuse hemispheres. Ozone feeds the shortwave and thermal
+absorption on the next radiation update.
+
+For fixed temperature and light within the step, let `N = NO + NO₂`,
+`Ox = O₃ + NO₂` and `x = NO₂`. The exact update of
+`dx/dt = k (N − x)(Ox − x) − J x` keeps both totals fixed. An exponential
+solution about the lower root handles daylight. Equal reactants at night
+use the repeated-root limit. Reaction heat uses the engine's NASA-7
+species enthalpies at 298.15 K, rounded to 198,875 J/mol. The reverse
+reaction stores energy and the forward reaction returns it to the air.
+
+The `[photochemistry]` line reports the lowest local cell, total exterior
+NOx and Ox, and their integrated net import to the fine grid. Gas budgets
+use the same reference density and two boundary fluxes as cloud water.
+This closed cycle assumes abundant background oxygen. It omits emissions,
+deposition, organic chemistry, wavelength-resolved photolysis and net
+photochemical ozone production. The broadband light estimate cannot
+predict local air quality.
+
 ## Clouds and restart
 
 Each covered column receives the average extinction of its 16 fine
@@ -49,8 +86,9 @@ Both volumes use one representative cloud layer and droplet size
 distribution. The diagnostic budgets describe the separate grid solves.
 
 Atmosphere record 3 stores the 60 active exterior columns, precipitation
-and exchange totals in 4,024 additional doubles. Light fields are rebuilt
-from state. Earlier atmosphere versions continue using the local grid.
+and exchange totals in 4,024 additional doubles. Record 4 adds each gas,
+the local visible-light ratio and two cumulative transfer totals. Angular
+light fields are rebuilt from state. Versions 1 and 2 retain the local grid.
 The headless `[regional]` line reports total airborne water, accumulated
 precipitation, evaporation and net inflow to the fine grid. Positive
 `into_local_kg` means import by the local domain.
@@ -58,8 +96,9 @@ precipitation, evaporation and net inflow to the fine grid. Positive
 ## Reproduce the checks
 
 ```sh
-python3 tests/run_features.py regional_weather weather_projection atmosphere cloud_light checkpoint
+python3 tests/run_features.py regional_weather weather_projection atmosphere cloud_light checkpoint photochemistry
 build/features/regional_weather --long
+build/features/photochemistry --long
 python3 tests/regional_weather.py
 python3 tests/restart.py --regional
 ```
@@ -69,6 +108,12 @@ precipitation. Relative water budget error stayed below 9.4 × 10⁻¹⁵ in
 the fine domain and 3.5 × 10⁻¹⁵ in the outer columns. Shorter runs
 exercise snow, reversal and an 80 m/s wind setting. These are numerical
 checks. The weather has yet to be validated against station observations.
+
+The reaction test compares 324 combinations of temperature, light and
+initial gas concentrations with an independent 6,000-step RK4 integral.
+The largest NO₂ difference was 1.07 × 10⁻¹³ ppb. The hour-long coupled
+test reversed the wind and crossed into darkness. The largest relative
+error in the two gas budgets was 4.9 × 10⁻¹⁵.
 
 The Vulkan test compares cloud images on both sides of the grid, at its
 centre and beyond the domain. It checks response to seed, light sweeps,

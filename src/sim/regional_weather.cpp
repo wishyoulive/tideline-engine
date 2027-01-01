@@ -1,14 +1,20 @@
 #include "sim/regional_weather.h"
+#include "physics/engine/photochemistry.h"
 #include <algorithm>
 #include <cmath>
 
 namespace tl {
 namespace w=phys::w3d;
+namespace gas=phys::photo;
 namespace {
 using Mix=w::TracerBoundary::Mix;
 using Model=RegionalWeather::Model;
 Mix sample(const Model& m,int c){
-    return {m.theta[c],m.qv[c],m.qc[c],m.qi[c],m.qr[c],m.qs[c],m.tke[c],m.cloudDrops[c]};
+    Mix values{m.theta[c],m.qv[c],m.qc[c],m.qi[c],m.qr[c],m.qs[c],m.tke[c],m.cloudDrops[c]};
+    if(m.config().traceChemistry){
+        values[8]=m.noPpb[c]; values[9]=m.no2Ppb[c]; values[10]=m.o3Ppb[c];
+    }
+    return values;
 }
 void add(Mix& dst,const Mix& src,double w){
     for(unsigned q=0;q<dst.size();++q) dst[q]+=w*src[q];
@@ -16,10 +22,13 @@ void add(Mix& dst,const Mix& src,double w){
 void write(Model& m,int c,const Mix& v){
     m.theta[c]=v[0]; m.qv[c]=v[1]; m.qc[c]=v[2]; m.qi[c]=v[3];
     m.qr[c]=v[4]; m.qs[c]=v[5]; m.tke[c]=v[6]; m.cloudDrops[c]=v[7];
+    if(m.config().traceChemistry){
+        m.noPpb[c]=v[8]; m.no2Ppb[c]=v[9]; m.o3Ppb[c]=v[10];
+    }
 }
 double moisture(const Mix& v){ return v[1]+v[2]+v[3]+v[4]+v[5]; }
 double energy(const Mix& v,double exner){
-    return w::Cpd*exner*v[0]+w::Lv0*v[1]-w::Lf0*(v[3]+v[5]);
+    return w::Cpd*exner*v[0]+w::Lv0*v[1]-w::Lf0*(v[3]+v[5])-v[9]*gas::molesPerKg*gas::heatPerMole;
 }
 } // namespace
 
@@ -78,6 +87,8 @@ void RegionalWeather::transport(double dt){
                     add(net,v.toHigh,-1);
                     total.intoFineKg+=factor*moisture(net);
                     total.intoFineJ+=factor*energy(net,exner);
+                    total.intoFineNitrogenMol+=factor*gas::molesPerKg*(net[8]+net[9]);
+                    total.intoFineOxidantMol+=factor*gas::molesPerKg*(net[9]+net[10]);
                 }
                 for(int i=0;i<side;++i){
                     if(covered(i,a)) continue;
@@ -114,6 +125,7 @@ void RegionalWeather::advance(Model& fine,double dt,double seaC){
         if(m.surfaceType[col]) m.surfaceT[col]=std::clamp(seaC+273.15,265.,323.);
     m.computeRadiation();
     for(int c=0;c<cells;++c) m.theta[c]+=dt*m.radHeating[c];
+    m.reactTraceGases(dt);
     m.applySurfaceFluxes(dt);
     m.stepMicrophysics(dt);
     m.simTime=fine.simTime;
@@ -132,6 +144,12 @@ RegionalWeather::Budget RegionalWeather::budget() const {
         const double rain=coarse.surfacePrecip[coarse.colidx(i,j)];
         b.precipKg+=rain*dx*dx;
         b.airKg+=(coarse.columnWaterKgM2(i,j)-rain)*dx*dx;
+        if(coarse.config().traceChemistry) for(int k=0;k<side;++k){
+            const int c=coarse.cidx(i,j,k);
+            const double mol=dx*dx*dz*coarse.rho0Cell[c]*gas::molesPerKg;
+            b.nitrogenMol+=mol*(coarse.noPpb[c]+coarse.no2Ppb[c]);
+            b.oxidantMol+=mol*(coarse.no2Ppb[c]+coarse.o3Ppb[c]);
+        }
     }
     return b;
 }
@@ -175,6 +193,10 @@ template<class S,class V> void RegionalWeather::fields(S& s,V visit){
     visit(b.intoFineKg,-1e25,1e25); visit(b.intoFineJ,-1e30,1e30);
     visit(b.fromSurfaceKg,-1e25,1e25); visit(b.fromSurfaceJ,-1e30,1e30);
     auto& m=s.coarse;
+    if(m.config().traceChemistry){
+        visit(b.intoFineNitrogenMol,-1e25,1e25);
+        visit(b.intoFineOxidantMol,-1e25,1e25);
+    }
     for(int j=0;j<side;++j) for(int i=0;i<side;++i){
         if(covered(i,j)) continue;
         const int col=m.colidx(i,j);
@@ -188,6 +210,10 @@ template<class S,class V> void RegionalWeather::fields(S& s,V visit){
             for(auto* water:{&m.qv,&m.qc,&m.qi,&m.qr,&m.qs}) visit((*water)[c],0,1);
             visit(m.tke[c],0,1e8);
             visit(m.cloudDrops[c],0,1e13);
+            if(m.config().traceChemistry){
+                visit(m.noPpb[c],0,1e6); visit(m.no2Ppb[c],0,1e6); visit(m.o3Ppb[c],0,1e6);
+                visit(m.photoLight[c],0,1e4);
+            }
         }
     }
 }
@@ -196,7 +222,7 @@ void RegionalWeather::save(std::vector<double>& data) const {
     fields(*this,[&](double v,double,double){data.push_back(v);});
 }
 bool RegionalWeather::restore(std::span<const double> data){
-    if(data.size()!=stateSize) return false;
+    if(data.size()!=size_t(records())) return false;
     // Restored into a newly allocated candidate by Atmosphere::restore.
     bool good=true;
     size_t n=0;

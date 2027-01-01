@@ -108,6 +108,8 @@ const Item kWater[] = {
     {"weather.timeScale", "Atmospheric time scale"},
     {"weather.variability", "Humidity contrast"},
     {"weather.frontPeriod", "Wind response (s)"},
+    {"weather.noxPpb", "New region NOx (ppb)"},
+    {"weather.ozonePpb", "New region ozone (ppb)"},
     {"ocean.temperatureC", "Sea temperature (C)"},
     {"weather.lightning", "Lightning and thunder"},
     {"swash.friction", "Manning friction n"},

@@ -108,6 +108,7 @@ CASES = {
     "weather_projection": ["tests/weather_projection.cpp", "src/physics/engine/weather3d.cpp"],
     "atmosphere": ["tests/atmosphere.cpp", *AIR],
     "regional_weather": ["tests/regional_weather.cpp", *AIR],
+    "photochemistry": ["tests/photochemistry.cpp", "src/physics/engine/thermo_db.cpp", *AIR],
     "aerosol": ["tests/aerosol.cpp", *AIR],
     "radiometry": ["tests/radiometry.cpp", "src/render/radiometry.cpp", "src/physics/engine/optics.cpp",
                    "src/physics/engine/spectral_rt.cpp"],

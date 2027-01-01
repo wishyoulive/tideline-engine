@@ -135,6 +135,8 @@ static void defineParams(bool interactive){
     P.define("weather.live", -1, "1", "Prognostic atmosphere (-1 for interactive only, 0 off, 1 always)", -1, 1);
     P.define("weather.volume", 1, "1", "Resolved 3D cloud extinction contribution", 0, 1);
     P.define("weather.regional",0,"1","Create a 32 km weather domain around the local 8 km grid in new regions",0,1);
+    P.define("weather.noxPpb",.2,"ppb","Initial regional near-surface nitrogen oxides (0 disables trace chemistry)",0,500);
+    P.define("weather.ozonePpb",20,"ppb","Initial ozone for new regions with trace chemistry",0,500);
     P.define("weather.dropletPhase", 1, "1", "Scatter sunlight by the live distribution of droplet sizes", 0, 1);
     P.define("weather.lightSweeps", phys::CloudLight::defaultSweeps, "1",
              "Diffuse cloud light sweeps per weather update (0 = local approximation)", 0, phys::CloudLight::maxSweeps);
@@ -674,6 +676,13 @@ int main(int argc, char** argv){
             fprintf(stderr,"[regional] t=%.3f cover=%.6g tau=%.6g airborne_kg=%.10g precip_kg=%.10g surface_kg=%.10g into_local_kg=%.10g into_local_j=%.10g\n",
                     a.elapsed(),deck.cloudFraction,deck.opticalDepth,b.airKg,b.precipKg,
                     b.fromSurfaceKg,b.intoFineKg,b.intoFineJ);
+            if(a.model().config().traceChemistry){
+                const auto& m=a.model();
+                int i=m.cidx(Atmosphere::mid,Atmosphere::mid,0);
+                fprintf(stderr,"[photochemistry] no_ppb=%.10g no2_ppb=%.10g o3_ppb=%.10g light=%.10g exterior_nox_mol=%.12g exterior_ox_mol=%.12g into_local_nox_mol=%.12g into_local_ox_mol=%.12g\n",
+                        m.noPpb[i],m.no2Ppb[i],m.o3Ppb[i],m.photoLight[i],b.nitrogenMol,b.oxidantMol,
+                        b.intoFineNitrogenMol,b.intoFineOxidantMol);
+            }
         }
         const auto salt=a.aerosolBudget();
         fprintf(stderr,"[aerosol] salt_ug_m3=%.8g extinction_m1=%.8g tau=%.8g emitted_kg=%.8g dry_kg=%.8g wet_kg=%.8g error_kg=%.6g\n",

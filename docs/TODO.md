@@ -147,7 +147,9 @@ The older milestone notes below are historical. The universe section is a resear
   The [diffuse lighting solve](CLOUD_LIGHT.md) integrates repeated collisions in
   each cell and exchanges light across the local weather grid. The optional
   [32 km domain](REGIONAL_WEATHER.md) exchanges water and heat with the
-  local atmosphere and supplies regional lighting. Finer angular
+  local atmosphere and supplies regional lighting. [Ozone and nitrogen
+  oxides](REGIONAL_WEATHER.md#nitrogen-oxides-and-ozone) react under
+  changing sunlight and cross the same grid boundaries. Finer angular
   sampling, aerosol species beyond sea salt and long-run weather validation
   against observations remain open.
 - **Coupled water/chemistry.** Coastal heat/brine/carbon/carbonate, shallow aquifer/springs, root

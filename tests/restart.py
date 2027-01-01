@@ -50,6 +50,7 @@ def check(folder, gpu, live, regional=False):
         found = re.search(r" hash=([a-f0-9]+) now=([0-9.]+)", log)
         assert found, log
         assert ("[atmosphere]" in log) == live, log
+        assert ("[photochemistry]" in log) == regional, log
         hashes[tag] = found[1]
         print(f"{path.name}   {path.stat().st_size:9d} bytes   water {found[1]}   {found[2]} m³", flush=True)
         return path

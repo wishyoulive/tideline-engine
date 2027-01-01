@@ -19,6 +19,8 @@ public:
         double airKg=0,precipKg=0;
         double intoFineKg=0,intoFineJ=0; // signed net water and moist enthalpy
         double fromSurfaceKg=0,fromSurfaceJ=0;
+        double nitrogenMol=0,oxidantMol=0;
+        double intoFineNitrogenMol=0,intoFineOxidantMol=0;
     };
     const Model& grid() const { return coarse; }
     Budget budget() const;
@@ -26,6 +28,8 @@ public:
     Volume optics(const Volume& fine) const;
     // Each exterior column stores its surface and eight cell records.
     static constexpr int stateSize=4+(side*side-inner*inner)*(3+8*side);
+    static constexpr int gasSize=2+(side*side-inner*inner)*4*side;
+    int records() const { return stateSize+(coarse.config().traceChemistry ? gasSize : 0); }
     static constexpr bool covered(int i,int j){
         return i>=edge && i<edge+inner && j>=edge && j<edge+inner;
     }

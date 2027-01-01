@@ -214,6 +214,7 @@ struct WeatherConfig {
     // is enabled. The default retains user-configured Kessler rates.
     double cloudNumberM3 = 1.0e8, iceNumberM3 = 1.0e5;
     bool spectrumRain = false;
+    bool traceChemistry = false; // transport NO, NO2 and ozone
 
     // WeatherModel3D normalizes invalid entries in its constructor (nx,ny >= 1,
     // nz >= 2, non-positive/non-finite dx,dy,dz replaced by defaults) and stores
@@ -267,7 +268,9 @@ struct EnergyDiagnostics {
 // extends through an enclosing grid. The velocity is signed towards
 // increasing indices. The weight is that stage's share of the time step.
 struct TracerBoundary {
-    using Mix=std::array<double,8>; // theta, vapour, liquid, ice, rain, snow, TKE, drops
+    // theta, vapour, liquid, ice, rain, snow, TKE, drops, NO, NO2, O3.
+    static constexpr int count=11;
+    using Mix=std::array<double,count>;
     virtual Mix crossing(bool alongX,int line,int k,double speed,double weight,const Mix& outgoing)=0;
     virtual ~TracerBoundary()=default;
 };
@@ -370,6 +373,7 @@ public:
     // [K/s], surfaceSWAbs/surfaceLWNet [W/m^2], swDownSurfCol, lwDownSurfCol,
     // swUpToaCol, olrCol, radiationIncomingSw, radiationOutgoingSw, radiationOlr.
     void computeRadiation();
+    void reactTraceGases(double dt);
 
     // ------------------------------------------------ surface layer
     // Monin-Obukhov bulk diagnostics at similarity height z1 = zc[kbot] - terrain.
@@ -395,6 +399,8 @@ public:
     std::vector<double> u, v, w;
     std::vector<double> theta, qv, qc, qi, qr, qs, tke;
     std::vector<double> cloudDrops; // drops / kg dry air, empty without spectrumRain
+    std::vector<double> noPpb,no2Ppb,o3Ppb;
+    std::vector<double> photoLight; // visible flux relative to incident, recomputed at each radiation step
     std::vector<double> phi;          // pressure potential [m^2/s^2] (p'/rho0)
     std::vector<double> km, kh, ke;   // eddy viscosity / diffusivity [m^2/s]
 
@@ -463,7 +469,7 @@ private:
         std::vector<double>& rate;
     };
     void computeScalarTendencies(const std::vector<double>& uu, const std::vector<double>& vv,
-                                 const std::vector<double>& ww, const std::array<Tracer,8>& fields,
+                                 const std::vector<double>& ww, const std::array<Tracer,TracerBoundary::count>& fields,
                                  TracerBoundary* outer) const;
     void project(std::vector<double>& uu, std::vector<double>& vv, std::vector<double>& ww,
                  double dt);
