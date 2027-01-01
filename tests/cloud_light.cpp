@@ -94,6 +94,11 @@ int main(){
     double beta=water[0].x*(1.-.999*.85*.85);
     assert(std::abs(beam.directEscape/beam.incident-std::exp(-beta*3000))<1.e-13);
     assert(!beam.sweeps && beam.absorbed>0 && beam.remaining>0);
+    const auto largeDrops=S::solve(grid,water,{0,1,0},again,0,0,.88);
+    const auto smallDrops=S::solve(grid,water,{0,1,0},again,0,0,.76);
+    assert(smallDrops.directEscape<beam.directEscape && beam.directEscape<largeDrops.directEscape);
+    assert(!S::solve(grid,water,{0,1,0},again,0,0,1).valid);
+    assert(!S::solve(grid,water,{0,1,0},again,0,0,-.7).valid);
     auto one=S::solve(grid,water,{0,1,0},first,1,0);
     auto many=S::solve(grid,water,{0,1,0},refined,48,1e-10);
     audit(one,first);
@@ -119,6 +124,8 @@ int main(){
     assert(refined[293].w>0 && refined[293].x>0 && refined[291].x<0);
     assert(refined[292-64].w>refined[292+64].w);
     assert(refined[292-64].w>refined[293].w);
+    const auto iceAgain=S::solve(grid,water,{0,1,0},again,12,0,.78);
+    assert(iceAgain.absorbed==ice.absorbed && !std::memcmp(again.data(),refined.data(),sizeof(refined)));
     for(int t=0;t<36;++t){
         RNG rng(12007+t);
         constexpr S::Grid uneven{5,3,7,7.1,2.3,17.4};

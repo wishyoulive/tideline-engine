@@ -47,11 +47,14 @@ struct Medium {
     // Invert the within-cell return operator for this quadrature.
     // Opposite directions see the same mean chord. Their odd moments
     // decouple. The three diagonal moments share only the trace.
-    double prepare(F4 e,const std::array<double,4>& widths){
+    double prepare(F4 e,const std::array<double,4>& widths,double dropletG){
         // Forward delta removal leaves the transport cross section fixed.
         const double liquid=double(e.x)+e.z,ice=e.y;
         const double scatter=.999*liquid+.995*ice;
-        const double asymmetry=scatter>0 ? (.85*.999*liquid+.8*.995*ice)/scatter : 0;
+        // Keep precipitation at its bulk asymmetry. Only suspended
+        // droplets share the gamma distribution from cloud microphysics.
+        const double moment=.85*.999*liquid+.8*.995*ice + (dropletG-.85)*.999*e.x;
+        const double asymmetry=scatter>0 ? moment/scatter : 0;
         const double beta=(liquid+ice)-scatter*asymmetry*asymmetry;
         albedo=beta>0 ? scatter*(1-asymmetry*asymmetry)/beta : 0;
         g=asymmetry/(1+asymmetry);
@@ -129,14 +132,14 @@ bool sane(double v){return std::isfinite(v) && v>=0;}
 } // namespace
 
 CloudLight::Budget CloudLight::solve(Grid grid,std::span<const F4> extinction,Vec3 toSun,
-                                     std::span<F4> light,unsigned sweeps,double tolerance){
+                                     std::span<F4> light,unsigned sweeps,double tolerance,double dropletG){
     const auto [nx,ny,nz,dx,dy,dz]=grid;
     const auto count=light.size();
     if(nx<=0 || ny<=0 || nz<=0 || !sane(dx) || !sane(dy) || !sane(dz) ||
        std::min({dx,dy,dz})<1.e-6 || std::max({dx,dy,dz})>1.e8 ||
        count!=extinction.size() || count>16777216 || count==0 ||
        count%nx || count/nx%nz || count/nx/nz!=size_t(ny) ||
-       !sane(tolerance) || sweeps>maxSweeps) return {};
+       !sane(tolerance) || sweeps>maxSweeps || !sane(dropletG) || dropletG>=1.) return {};
     const double length=std::hypot(toSun.x,toSun.y,toSun.z);
     if(!(std::isfinite(length) && length>0)) return {};
     size_t active=0;
@@ -199,7 +202,7 @@ CloudLight::Budget CloudLight::solve(Grid grid,std::span<const F4> extinction,Ve
                 if(J.cloud>=0){
                     auto& c=clouds[J.cloud];
                     auto& m=c.medium;
-                    const auto path=solar?Coefficients::path(chord*m.prepare(extinction[index],widths))
+                    const auto path=solar?Coefficients::path(chord*m.prepare(extinction[index],widths,dropletG))
                                          :m.chord[axis];
                     const double local=solar?0.:c.q[1-target].project<axis>(ray,m.g);
                     mean=in*path.escape+local*path.mean;

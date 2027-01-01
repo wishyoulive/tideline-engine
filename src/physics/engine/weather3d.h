@@ -77,6 +77,7 @@ inline constexpr double StefanBoltzmann = 5.670374419e-8; // W/m^2/K^4
 inline constexpr double SolarConstantTSI = 1361.0;        // Kopp & Lean 2011 [W/m^2]
 inline constexpr double WaterDensity = 1000.0;            // kg/m^3
 inline constexpr double IceDensity   = 917.0;             // kg/m^3
+inline constexpr double cloudShape   = 10.0;              // gamma shape of the droplet radius distribution
 inline constexpr double kPi = 3.14159265358979323846;
 
 // Latent heats with mild temperature dependence (linearised Kirchhoff, consistent

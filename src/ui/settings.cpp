@@ -100,7 +100,8 @@ const Item kWater[] = {
     {"weather.humidity", "Humidity (-1 live)"},
     {"weather.live", "3D weather (-1 auto)"},
     {"weather.volume", "Cloud volume blend"},
-    {"weather.lightSweeps", "Cloud light sweeps (0 off)"},
+    {"weather.lightSweeps", "Cloud light sweeps"},
+    {"weather.dropletPhase", "Droplet scattering"},
     {"weather.nuclei", "Droplets per cubic cm"},
     {"weather.timeScale", "Atmospheric time scale"},
     {"weather.variability", "Humidity contrast"},
@@ -227,7 +228,8 @@ bool isToggle(const Param* p){
     if(!p) return false;
     const auto& key = p->path;
     return key == "render.rayTracing" || key == "render.hands" || key == "rock.pores" || key == "shadow.terrain" || key == "render.waterPrepass" || key == "window.vsync" || key == "refl.enabled" || key == "weather.lightning" ||
-           key == "swash.enabled" || key == "swash.initialWaves" || key == "swash.foam.population" || key == "foliage.enabled" ||
+           key == "weather.dropletPhase" || key == "swash.enabled" || key == "swash.initialWaves" ||
+           key == "swash.foam.population" || key == "foliage.enabled" ||
            key == "camera.walkMode" || key == "lod.enabled" || key == "lod.waveCfl" || key == "lod.dryCoast" || key == "surface.energy" ||
            key == "surface.groundwater" || key == "surface.chemistry" || key=="ecology.succession";
 }

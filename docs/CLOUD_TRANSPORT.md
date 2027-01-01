@@ -39,8 +39,11 @@ same displacement. Each query uses its own position, including queries along the
 
 The cover control selects a threshold fitted to the distribution of column density.
 A steep lower profile represents condensation near the cloud base. Dilution increases with
-height, so the moistest columns reach the inversion. The large cells and finer billows
-rise through this envelope at different rates. A separate 260 m ice layer stretches along
+height, so the moistest columns reach the inversion. Local moisture changes the
+height of the base and the dilution rate. Rising cells bend downwind, with the
+displacement growing quadratically through the layer. The large cells and finer billows
+rise through this envelope at different rates. Each billow displaces its finer wisps.
+A separate 260 m ice layer stretches along
 the wind. The eye sees only the portion of either layer ahead of it.
 
 The model uses the supplied cloud base, top, cover and wind. This is a procedural

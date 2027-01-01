@@ -42,22 +42,23 @@ float cloudThreshold(float cover) {
 float cloudCore(float3 q, float threshold) {
     float2 uv = q.xz * (CLOUD_PERIOD / 18000.0) + float2(0.09, 0.21);
     float4 weather = cloudNoiseTex.SampleLevel(sampNoise, uv, 0);
-    float3 p = float3(0.8*q.x + 0.6*q.z, 0.215*q.y, 0.8*q.z - 0.6*q.x);
-    // Slow turnover of the large cells, with faster rising billows in
-    // the detail field. The condensation floor itself stays at the base.
+    // The condensation floor travels with the low-level wind. A longer
+    // ascent bends the upper part of a plume further downwind. Only the
+    // direction affects the tilt, so the whole deck still translates as one.
+    float2 wind = u.p15.zw * rsqrt(max(dot(u.p15.zw, u.p15.zw), 0.25));
+    float h2 = q.y*q.y;
+    float2 column = q.xz - wind*h2*(0.069 + 0.177*weather.g);
+    float3 p = float3(0.8*column.x + 0.6*column.y, 0.168*q.y, 0.8*column.y - 0.6*column.x);
     p.y -= cloudTime() * 0.000040;
-    // Independent weather channels bend the broad eddies and
-    // lift individual condensation floors in the offshore continuation.
-    p += (weather.rgb - 0.5) * float3(0.164, 0.095, 0.164) * u.weather.x;
+    p += (weather.rgb - 0.5) * float3(0.232, 0.098, 0.191);
     float4 cells = cloudShapeTex.SampleLevel(sampNoise, p + float3(0.32, 0.81, 0.46), 0);
-    float water = dot(weather.rgb, float3(0.14, 0.08, 0.05))
-                + dot(cells, float4(0.26, 0.17, 0.26, 0.04));
+    float water = dot(weather.rgb, float3(0.224, 0.146, 0.02))
+                + dot(cells, float4(0.251, 0.173, 0.134, 0.052));
     // The base rises steeply through saturation. Only moist, strong cores
     // survive dilution as entrainment increases toward the inversion.
-    float baseWidth = 0.14 + u.weather.x*(weather.a - 0.4)*0.16;
+    float baseWidth = 0.035 + 0.224*weather.a;
     float base = saturate(1.0 - q.y / baseWidth);
-    water += u.weather.x*(weather.r - 0.5)*0.093;
-    return water - threshold - 0.10*base*base - (0.31 - 0.17*weather.r)*q.y*q.y;
+    return water - threshold - 0.135*base*base - (0.397 - 0.351*weather.r)*h2;
 }
 
 float cloudProfile(float h) {
@@ -77,10 +78,10 @@ float cloudDensity(float3 q, float threshold, float detail) {
     // The perturbation is capped at 0.042, so the skip above is exact.
     float3 p = float3(q.x, q.y*0.24 - cloudTime()*0.00016, q.z);
     float4 b = cloudShapeTex.SampleLevel(sampNoise, p.zxy*4.15 + float3(0.08, 0.35, 0.29), 0);
-    float3 eddy = p.yzx * 20.7 + float3(-0.4*p.z, 0.55*p.z, -0.62*p.x);
+    float3 eddy = p.yzx * 20.7 + float3(-0.4*p.z, 0.55*p.z, -0.62*p.x) + b.gbr*0.27;
     float4 e = cloudShapeTex.SampleLevel(sampNoise, eddy + float3(0.52, 0.74, 0.30), 0);
-    float billows = dot(b - 0.5, float4(0.014, 0.022, 0.094, 0.030));
-    float wisps = dot(e - 0.5, float4(0.0, 0.012, 0.028, 0.024));
+    float billows = dot(b - 0.5, float4(0.041, 0.041, 0.078, 0.022));
+    float wisps = dot(e - 0.5, float4(0.02, 0.016, 0.033, 0.016));
     excess += min(0.042, billows + detail*wisps);
     return smoothstep(0.0, 0.120, excess) * cloudProfile(q.y);
 }

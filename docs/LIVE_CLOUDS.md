@@ -39,6 +39,7 @@ the default for headless captures without `--live`.
 | --- | --- |
 | `sky.clouds`, `sky.cloud.base`, `sky.cloud.top` | Initial coverage and vertical envelope. The atmosphere then evolves them. |
 | `weather.nuclei` | Initial activated droplet concentration in cm⁻³. More droplets at fixed liquid mass have a larger total cross section. |
+| `weather.dropletPhase` | Use the [Mie table](CLOUD_LIGHT.md#droplet-sizes) for liquid droplets. Set 0 to compare with fixed asymmetry. |
 | `weather.timeScale` | Model seconds per scene second. Both 0 and 1 run at real time. |
 | `weather.volume` | Blend between the procedural field at 0 and the local simulated grid at 1. Both ends keep the solver's layer, mean extinction and wind. |
 | `weather.lightSweeps` | [Diffuse light transport](CLOUD_LIGHT.md) across the 3D grid. Default 16, maximum 64. Zero uses the local approximation. |

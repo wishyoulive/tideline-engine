@@ -1,4 +1,5 @@
 #pragma once
+#include "physics/engine/droplet_phase.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -24,7 +25,8 @@ struct TargetPlan {
         // Litter is an RGBA8 mip chain from 1024² through 32². Leave
         // space even when travelling from an empty chart into woodland.
         constexpr uint64_t litter = 4ull * (1024*1024*4-32*32)/3;
-        return fixed + litter + (staged ? 20ull : 12ull) * vw * vh + 12ull * rw * rh +
+        return fixed + litter + sizeof(phys::DropletPhase::Table) +
+               (staged ? 20ull : 12ull) * vw * vh + 12ull * rw * rh +
                16ull * bw * bh + 4ull * shadow * shadow + clouds.bytes();
     }
     uint64_t total(int width, int height) const {

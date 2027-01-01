@@ -24,8 +24,9 @@ area. Downstream cells receive the transmitted flux through their shared
 faces. All outer faces let escaping radiation leave the grid.
 
 The solver uses single-scattering albedo 0.999 for liquid and precipitation
-and 0.995 for ice. It mixes their asymmetry factors (0.85 and 0.80) by
-scattering cross section. For a mixture with asymmetry `g` it folds a
+and 0.995 for ice. It mixes their asymmetry factors by scattering cross
+section. Suspended droplets use the [size-dependent table](#droplet-sizes),
+precipitation uses 0.85 and ice uses 0.80. For a mixture with asymmetry `g` it folds a
 forward fraction `g²` into transmission, preserving absorption and the
 transport cross section. The remaining angular law is a nonnegative
 second-order expansion with asymmetry `g / (1 + g)`.
@@ -40,6 +41,44 @@ limit, 16 by default and 64 at most. The `[cloud-light]` headless diagnostic
 reports direct and diffuse escape, absorption, pending energy and closure
 error, all relative to incident flux. Pending energy includes the next
 order of scattering, so a small closure error alone cannot show convergence.
+
+## Droplet sizes
+
+When the number of activated droplets falls at fixed water content, each
+droplet grows. Both extinction and angular scattering change. The weather
+solver supplies a domain effective radius from the ratio of liquid path
+to optical depth. The [phase table](../src/physics/engine/droplet_phase.cpp)
+uses the same gamma distribution as the weather microphysics. For shape
+`ν = 10`, the radius scale is `r_eff / (ν + 2)`.
+
+At startup the [Mie solver](../src/physics/engine/spectral_rt.cpp) evaluates
+128 logarithmic radius bins between 0.125 and 256 µm in air, at 615, 550
+and 465 nm. Each bin contributes its scattering cross section and complex
+angular amplitudes to 25 distributions spanning effective radii of 1–64 µm.
+Each colour uses its own water and air refractive indices. The lookup
+interpolates 256 angles and the logarithm of the effective radius. The
+100 KiB texture is shared by the sky, planar mirror and aerial views.
+
+The table truncates the narrow forward peak to retain `1 − g²` of each
+band's power. It normalizes this remainder with the solid angles of
+linearly interpolated samples. This preserves the shape of the wider
+scattering features, including enhanced returns near the antisolar
+direction. The directly illuminated liquid contribution needs one lookup
+per ray. The grid solve uses the mean of the original asymmetry factors
+for the three wavelengths. Liquid content and phase fractions vary by
+cell. The size distribution is shared across the patch.
+
+Set `weather.dropletPhase 0` to compare with the two-lobe model and fixed
+liquid asymmetry of 0.85. Both modes use the live extinction. The
+`droplet_phase` CPU test checks the scalar and vectorized Mie recurrences,
+normalization and an independent 320-radius quadrature. On an i7-7700,
+grouping 16 angles per recurrence reduced median table construction time
+from 220 to 97 ms over three builds of the table. Each process generates
+the table once, overlapping the other startup work unless `sim.workers 1`.
+
+The visible-band calculation approximates unpolarised scattering by
+spherical droplets. It cannot resolve a subpixel diffraction pattern,
+and neither the liquid table nor its gamma distribution models ice habits.
 
 ## Rendering and limits
 
@@ -60,9 +99,9 @@ column model. The visual estimate adds no heat or water to that budget.
 
 The CPU test compares the local moment solve to individual collisions,
 checks axial absorption, symmetry, mixed media and determinism. In the
-Vulkan test above the 16-sweep budget left 1.385% pending versus 45.70%
-after one sweep. The reference crossed 0.05% after 33 sweeps. Mean absolute
-display RGB error fell from 0.13454 to 0.00778 on a 0–1 scale on the RX 640.
+Vulkan test above the 16-sweep budget left 1.305% pending versus 45.62%
+after one sweep. The reference crossed 0.05% after 32 sweeps. Mean absolute
+display RGB error fell from 0.13588 to 0.00724 on a 0–1 scale on the RX 640.
 Manual weather, zero volume and zero sunlight each produced identical
 images with the solver enabled and disabled.
 

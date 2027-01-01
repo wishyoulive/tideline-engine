@@ -132,6 +132,7 @@ static void defineParams(bool interactive){
     P.define("weather.airTempC", -100.0, "C", "Air temperature (-100 live, snow below -1, rain above 2)", -100.0, 60.0);
     P.define("weather.live", -1, "1", "Prognostic atmosphere (-1 for interactive only, 0 off, 1 always)", -1, 1);
     P.define("weather.volume", 1, "1", "Resolved 3D cloud extinction contribution", 0, 1);
+    P.define("weather.dropletPhase", 1, "1", "Scatter sunlight by the live distribution of droplet sizes", 0, 1);
     P.define("weather.lightSweeps", phys::CloudLight::defaultSweeps, "1",
              "Diffuse cloud light sweeps per weather update (0 = local approximation)", 0, phys::CloudLight::maxSweeps);
     P.define("weather.nuclei", 100, "cm^-3", "Cloud condensation nuclei at initial activation", 1, 10000);

@@ -1,6 +1,7 @@
 #include "render/renderer.h"
 #include "core/params.h"
 #include "physics/engine/cloud_light.h"
+#include "physics/engine/droplet_phase.h"
 
 namespace tl {
 namespace {
@@ -145,10 +146,16 @@ int Renderer::requestedLightSweeps() const {
                                      0.,double(phys::CloudLight::maxSweeps))));
 }
 
+double Renderer::dropletRadiusM() const {
+    return weatherCoupled() && Params::I().get("weather.dropletPhase",1)>.5 ?
+           air.now.optics.liquidRadiusM : 0.;
+}
+
 void Renderer::uploadAtmosphere(VkCommandBuffer cmd){
     const int sweeps=requestedLightSweeps();
+    const double dropletG=sweeps ? phys::DropletPhase::asymmetry(dropletRadiusM()) : .85;
     const V3 delta=lightDir-lightGridSun;
-    if(!climateDirty && lightGridSweeps==sweeps && (!sweeps || dot(delta,delta)==0)) return;
+    if(!climateDirty && lightGridSweeps==sweeps && lightGridG==dropletG && (!sweeps || dot(delta,delta)==0)) return;
     auto& g=*gpu;
     static_assert(Atmosphere::side==8);
     std::array<F4,2*8*8*8> packed{};
@@ -156,14 +163,15 @@ void Renderer::uploadAtmosphere(VkCommandBuffer cmd){
     if(sweeps){
         constexpr phys::CloudLight::Grid grid{8,8,8,Atmosphere::dx,Atmosphere::dz,Atmosphere::dx};
         const auto b=phys::CloudLight::solve(grid,air.volume,{lightDir.x,lightDir.y,lightDir.z},
-                                            std::span(packed).subspan(air.volume.size()),sweeps);
+                                            std::span(packed).subspan(air.volume.size()),sweeps,.0005,dropletG);
         if(Params::I().get("perf.breakdown",0)>.5 && b.incident>0 && headless){
-            std::fprintf(stderr,"[cloud-light] sweeps=%u direct=%.7f diffuse=%.7f absorbed=%.7f pending=%.7f error=%.4g\n",
+            std::fprintf(stderr,"[cloud-light] sweeps=%u direct=%.7f diffuse=%.7f absorbed=%.7f pending=%.7f error=%.4g g=%.7f\n",
                 b.sweeps,b.directEscape/b.incident,b.diffuseEscape/b.incident,b.absorbed/b.incident,
-                b.remaining/b.incident,b.imbalance()/b.incident);
+                b.remaining/b.incident,b.imbalance()/b.incident,dropletG);
         }
     }
     lightGridSweeps=sweeps;
+    lightGridG=dropletG;
     lightGridSun=lightDir;
     g.writeBuffer(climateStaging,packed.data(),sizeof(packed));
     g.transition(cmd,climateTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,

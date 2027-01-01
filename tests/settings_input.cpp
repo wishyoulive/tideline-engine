@@ -21,6 +21,9 @@ int main(){
     params.define("render.rayTracing", 0, "1", "", 0, 1);
     params.define("render.rayMiB", 64, "MiB", "", 0, 256);
     params.define("shadow.size", 2048, "px", "", 512, 32768);
+    params.define("swash.initialWaves", 1, "1", "", 0, 1);
+    params.define("weather.lightSweeps", 16, "1", "", 0, 64);
+    params.define("weather.dropletPhase", 1, "1", "", 0, 1);
     settingsOpen(gui, true, input);
     auto click = [&](int x, int y){
         input.mouseX = x;
@@ -50,5 +53,14 @@ int main(){
     assert(std::abs(params.get("render.rayMiB")-128)<2);
     click(530, 283);
     assert(params.get("shadow.size") == 4096);
-    std::puts("Window presets, sharpness, ray toggle, budget and discrete shadow size passed.");
+    gui.tab=1;
+    gui.scroll=12*28;
+    // The first fully visible row is 12 with its centre at y=107.
+    click(418,107);
+    assert(params.get("swash.initialWaves")==0);
+    click(528,107+9*28);
+    assert(params.get("weather.lightSweeps")==31);
+    click(418,107+10*28);
+    assert(params.get("weather.dropletPhase")==0);
+    std::puts("Window presets, sharpness, ray toggle, budget, shadow, swell and cloud controls passed.");
 }

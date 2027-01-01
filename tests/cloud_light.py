@@ -50,6 +50,13 @@ def check(exe, folder):
     delta, first_error, error = mae(approx,default), mae(once,reference), mae(default,reference)
     print(f"Light contribution {delta:.6f}, error at one sweep {first_error:.6f}, default {error:.6f}")
     assert delta > .002 and error < first_error and error < .025
+    bulk, fixed = capture(exe, folder, "bulk", None, "set weather.dropletPhase 0")
+    few, coarse = capture(exe, folder, "coarse", None, "set weather.nuclei 10")
+    print(f"Mean cosine at 100, 10 drops per cubic cm {mid['g']:.5f}, {coarse['g']:.5f}, "
+          f"fixed phase RGB change {mae(bulk,default):.5f}")
+    assert fixed["g"] == .85 and .75 < mid["g"] < coarse["g"] < .95
+    assert fixed["direct"] != mid["direct"] and mae(bulk,default) > .001
+    assert mae(few,default) > .003
     # Scalar cloud cover, the far field and the clear sky do not depend
     # on the number of local angular sweeps.
     for label, extra, live in (("manual", "", False), ("outside", "set weather.volume 0", True),

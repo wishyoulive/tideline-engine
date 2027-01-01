@@ -201,6 +201,7 @@ private:
     void uploadCatchment(VkCommandBuffer cmd);
     Img shoreTex[2];             // ping-pong canonical shore state RGBA32F: wetness, dz, compaction, armouring
     Img cloudNoiseTex;           // 512^2 RGBA8 tileable 2D cloud weather/cirrus noise
+    Img dropletPhaseTex;         // Angular response of gamma-distributed liquid droplets
     Atmosphere air;
     bool climateDirty=true;
     double airClock=0,airWater=0,airHeat=0;
@@ -213,7 +214,9 @@ private:
     Img climateTex;
     V3 lightGridSun{};
     int lightGridSweeps=-1;
+    double lightGridG=.85;
     int requestedLightSweeps() const;
+    double dropletRadiusM() const;
     Buf climateStaging;
     Atmosphere::Forcing airForcing() const;
     void resetAtmosphere();

@@ -1,5 +1,15 @@
 #include "cloud_field.slang"
 
+// CPU table of single-scattering phase functions, with the forward delta
+// removed. Uniform in angle and log radius. Read only once per view ray.
+[[vk::binding(36,0)]] Texture2D<float4> dropletPhaseTex;
+float4 dropletPhase(float mu,float radiusUm){
+    float a=acos(clamp(mu,-1.0,1.0))*(255.0/PI);
+    float r=4.0*clamp(log2(radiusUm),0.0,6.0);
+    float2 uv=(float2(a,r)+.5)/float2(256,25);
+    return dropletPhaseTex.SampleLevel(sampClamp,uv,0);
+}
+
 float phaseHG(float cosT, float g) {
     float g2 = g*g;
     float d = max(1.0 + g2 - 2.0*g*cosT, 1e-4);
@@ -10,10 +20,9 @@ float phaseHG(float cosT, float g) {
 // The nonnegative quadratic is the second-order Legendre expansion
 // of the delta-scaled phase function, using a forward axis along the
 // computed flux. A path to the eye travels in the opposite ray direction.
-float diffuseSource(float4 transport,float3 dir,float ice){
+float diffuseSource(float4 transport,float3 dir,float g){
     float4 moment=climateTex.SampleLevel(sampNoise,transport.xyz,0);
     float3 anisotropy=moment.xyz/max(moment.w,1.e-7);
-    float g=lerp(.85,.80,ice);
     float3 forward=anisotropy*(g/(1.+g));
     float mu=-dot(forward,dir);
     float phase=1.+3.*mu+2.5*(3.*mu*mu-dot(forward,forward));
@@ -138,6 +147,9 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
     // Include paths that switch between the forward and backward lobes.
     const float a = 0.72, b = 0.28, back = -0.22;
     float ph = a*phaseHG(cosS, g) + b*phaseHG(cosS, back);
+    float radius = u.skyWeight[3].w;
+    float4 droplet = float4(ph,ph,ph,.85);
+    if (live && radius>0.0) droplet=dropletPhase(cosS,radius);
     float ph2 = a*a*phaseHG(cosS, g*g) + 2.0*a*b*phaseHG(cosS, g*back)
               + b*b*phaseHG(cosS, back*back);
     float ph3 = a*a*a*phaseHG(cosS, g*g*g) + 3.0*a*a*b*phaseHG(cosS, g*g*back)
@@ -147,6 +159,7 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
     float3 sun = u.sunColor.rgb * u.sunDir.w * pow(saturate(u.p8.yzw), column);
     float3 ground = sun * (0.024 * saturate(sd.y));
     float3 accum = 0;
+    float liquidBeam = 0;
     // Resolve a deeper optical tail near the bright solar disc.
     float stopT = cosS > 0.9995 ? 0.00008 : 0.004;
     if (live) stopT += 0.006 * u.weather.x * (1.0 - smoothstep(0.8, 0.995, cosS));
@@ -176,26 +189,32 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
             float powder = 1.0 - exp(-density * sigma * 180.0);
             float scatter = ph * direct + ph2*(t2 - direct) + ph3*(t3 - t2);
             // Beer-Powder term for the unresolved diffuse tail of the phase function.
-            scatter += (0.079 + 0.19 * powder) * t3;
-            float3 ambient = skyAmb * (0.55 + 0.52*q.y + 0.52*t3) + ground;
+            // Scattering beyond the first three orders needs some depth.
+            // A nearly empty edge should not emit a white rim at every angle.
+            scatter += (0.035 + 0.172 * powder) * t3;
+            float3 ambient = skyAmb * (0.53 + 0.52*q.y + 0.43*t3) + ground;
+            float weight = T * (1.0 - exp(-density * sigma * (far-near)));
             if (live) {
                 // Outside the finite weather grid retain the local estimate.
                 // The diffuse solve already contains paths from the sun that
                 // have scattered once or more. Keep only uncollided sunlight
                 // in the direct source to avoid counting energy twice.
                 float2 phases = medium.yz / density;
+                float liquid = saturate(1.0-phases.x-phases.y);
                 float tail = 1.0 / (1.0 + 0.22*tau);
                 float diffuse = 0.63 + 0.54*powder;
                 scatter += 0.129*diffuse*(tail - t3)*(u.weather.x + 0.40*phases.x);
                 if(transport.w>.0 && u.skyWeight[2].w>.0) {
-                    float field=diffuseSource(transport,dir,phases.x);
                     float w0=lerp(.999,.995,phases.x);
+                    float moment=.85*.999 + (.80*.995-.85*.999)*phases.x + (droplet.a-.85)*.999*liquid;
+                    float field=diffuseSource(transport,dir,moment/w0);
                     scatter=lerp(scatter,w0*(ph*direct+field),saturate(transport.w));
+                    liquid*=lerp(1.,w0,saturate(transport.w));
                 }
                 scatter *= 1.0 - 0.42*phases.y;
+                liquidBeam += weight*liquid*direct*(1.0-0.42*phases.y);
                 ambient *= lerp(1.0, 0.94 + 0.21*tail + 0.16*q.y, u.weather.x) * (1.0 - 0.34*phases.y);
             }
-            float weight = T * (1.0 - exp(-density * sigma * (far-near)));
             accum += weight * (sun * scatter + ambient);
             meanPath += t * weight;
             T -= weight;
@@ -203,6 +222,9 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
         }
         near = far;
     }
+    // Replace just the directly illuminated liquid contribution. Ice,
+    // falling water and orders that have already scattered are separate.
+    accum += sun*(liquidBeam*u.weather.x)*(droplet.rgb-ph);
     float horizonFade = cloudHorizonFade(t0);
     float dist = t0 + meanPath / max(1.0 - T, 1e-5);
     float contrast = horizonFade * exp(-dist * (0.000024 + 0.000016*u.p3.z));

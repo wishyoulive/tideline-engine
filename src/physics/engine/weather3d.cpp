@@ -6,7 +6,7 @@
 namespace tl::phys::w3d {
 
 namespace {
-constexpr double cloudShape = 10.0, iceShape = 5.0; // gamma shape, not the exponent
+constexpr double iceShape = 5.0; // gamma shape, not the exponent
 constexpr double nucleusMass = 4.0*kPi*WaterDensity/3.0*1e-18; // 1 um volume radius
 constexpr double rainN0 = 8e6; // Marshall-Palmer intercept [m^-4]
 constexpr double swCloudScale[5] = {1.05,1.0,0.97,0.94,0.90};

@@ -29,6 +29,7 @@ struct CloudLight {
     // transfers light to the rest of the grid. Excludes the direct beam.
     // Flux totals use a unit beam of 1 W/m².
     static Budget solve(Grid grid, std::span<const F4> extinction, Vec3 toSun,
-                        std::span<F4> light, unsigned sweeps=defaultSweeps, double tolerance=0.0005);
+                        std::span<F4> light, unsigned sweeps=defaultSweeps,
+                        double tolerance=0.0005, double dropletG=.85);
 };
 } // namespace tl::phys

@@ -1,6 +1,7 @@
 #include "sim/checkpoint.h"
 #include "sim/river.h"
 #include "physics/engine/incident_waves.h"
+#include "physics/engine/droplet_phase.h"
 #include "world/surface_river.h"
 #include "physics/engine/timestep.h"
 #include "physics/engine/succession.h"
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <cmath>
 #include <chrono>
+#include <future>
 #include <algorithm>
 #include <fstream>
 
@@ -241,7 +243,7 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         fprintf(stderr, "[vk] Render target allocation failed. Try a smaller resolution.\n");
         return false;
     }
-    if(!climateTex.image || !climateStaging.mapped || !swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !surfaceTex.image || !mineralTex.image || !catchmentStaging.mapped || !matTex.image){
+    if(!dropletPhaseTex.image || !climateTex.image || !climateStaging.mapped || !swashTex[0].image || !bedTex[0].image || !foamTex[0].image || !foamAuxTex[0].image || !shoreTex[0].image || !catchmentTex.image || !surfaceTex.image || !mineralTex.image || !catchmentStaging.mapped || !matTex.image){
         fprintf(stderr,"[vk] FATAL: coast texture allocation failed\n"); return false;
     }
     fprintf(stderr,"[dbg] createRenderPasses...\n"); fflush(stderr);
@@ -281,7 +283,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(33, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(34, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(35, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(35, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(36, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     simLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -309,7 +312,8 @@ bool Renderer::init(Gpu& g, World& w, int width, int height, const std::string& 
         .add(7, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
         .add(9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
-        .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
+        .add(32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT)
+        .add(36, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT).b);
 
     swashLayout = g.createSetLayout(DescLayoutBuilder()
         .add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_COMPUTE_BIT)
@@ -470,7 +474,7 @@ void Renderer::destroyImages(){
     auto& g = *gpu;
     destroySizeDependentImages();
     auto di=[&](Img& i){ g.destroyImage(i); };
-    di(climateTex); g.destroyBuffer(climateStaging);
+    di(climateTex); di(dropletPhaseTex); g.destroyBuffer(climateStaging);
     di(heightTex); di(skyLut); di(shadowImg); di(dummy16); di(dummyR32); di(dummy8); di(swashElevTex); di(cloudNoiseTex); di(cloudShapeTex);
     if(fbSunPages) vkDestroyFramebuffer(gpu->device,fbSunPages,nullptr);
     fbSunPages=VK_NULL_HANDLE;
@@ -596,6 +600,12 @@ static Img allocateShadow(Gpu& g, int requested, int& size, int current = 0){
 
 void Renderer::createImages(int width, int height){
     auto& g = *gpu;
+    // Generate the immutable Mie table in parallel with the noise volume.
+    // The worker needs no device state and can defer to a single CPU.
+    using D=phys::DropletPhase;
+    const auto policy=Params::I().get("sim.workers",0)==1 ?
+        std::launch::deferred : std::launch::async|std::launch::deferred;
+    auto droplets=std::async(policy,[]{return &D::table();});
     // heightmap
     heightTex = g.createImage(World::HM, World::HM, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     // sky LUT
@@ -633,6 +643,9 @@ void Renderer::createImages(int width, int height){
     // Worley billows, A=fine detail. Generated once on CPU; sampled per-pixel (texture taps, not
     // noise octaves) by the sky shader so clouds stay crisp at native resolution.
     cloudNoiseTex = g.createImage(512, 512, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    dropletPhaseTex=g.createImage(D::angles,D::radii,VK_FORMAT_R32G32B32A32_SFLOAT,
+                                  VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if(!dropletPhaseTex.image) return;
     std::vector<uint8_t> nz(512u * 512u * 4u);
     {
         auto hashTile = [](int x, int y, uint32_t seed)->float {
@@ -733,8 +746,15 @@ void Renderer::createImages(int width, int height){
     uint8_t zero8[4] = {0,0,0,0};
     Buf stg = g.createBuffer(4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
     memcpy(stg.mapped, zero8, 4);
-    Buf cloudStg = g.createBuffer((VkDeviceSize)512 * 512 * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
-    if(cloudStg.mapped) memcpy(cloudStg.mapped, nz.data(), (size_t)512 * 512 * 4);
+    Buf cloudStg = g.createBuffer(nz.size()+sizeof(D::Table), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, true);
+    if(!cloudStg.mapped){
+        g.destroyBuffer(stg);
+        g.destroyBuffer(cloudStg);
+        g.destroyImage(dropletPhaseTex);
+        return;
+    }
+    g.writeBuffer(cloudStg,nz.data(),nz.size());
+    g.writeBuffer(cloudStg,droplets.get()->data(),sizeof(D::Table),nz.size());
     g.immediateSubmit([&](VkCommandBuffer cmd){
         g.transition(cmd, dummy8, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
         VkBufferImageCopy c{}; c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}; c.imageExtent={1,1,1};
@@ -751,6 +771,11 @@ void Renderer::createImages(int width, int height){
         VkBufferImageCopy cc{}; cc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; cc.imageExtent = {512, 512, 1};
         vkCmdCopyBufferToImage(cmd, cloudStg.handle, cloudNoiseTex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cc);
         g.transition(cmd, cloudNoiseTex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        cc.bufferOffset=nz.size();
+        cc.imageExtent={D::angles,D::radii,1};
+        g.transition(cmd,dropletPhaseTex,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdCopyBufferToImage(cmd,cloudStg.handle,dropletPhaseTex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&cc);
+        g.transition(cmd,dropletPhaseTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
     });
     g.destroyBuffer(stg);
     g.destroyBuffer(cloudStg);
@@ -1447,6 +1472,7 @@ void Renderer::writeDescriptors(){
         writeSsbo(g,ds,34,sunPageTable,sizeof(SunPages::Table));
         auto layer=ds==dsetReflect ? skyMirror.view : skyMain.view;
         writeImg(g,ds,35,layer?layer:dummy16.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g,ds,36,dropletPhaseTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, ds, 17, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, ds, 18, sampNoise);
         writeImg(g, ds, 19, catchmentTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1491,6 +1517,7 @@ void Renderer::writeDescriptors(){
         writeImg(g, set, 4, uiTex.view ? uiTex.view : dummy8.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, set, 5, cloudNoiseTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g,set,32,climateTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        writeImg(g,set,36,dropletPhaseTex.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeImg(g, set, 6, cloudShapeTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         writeSampler(g, set, 7, sampNoise);
         writeImg(g, set, 8, skyLut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -2125,7 +2152,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
         for(int channel=1;channel<4;++channel) d.f[U_P8][channel]*=throughSalt;
         d.f[U_SPECTRUM][3]=float(out.aerosolExtinction);
         d.f[U_SPECTRUM+2][3]=float(requestedLightSweeps());
-        d.f[U_SPECTRUM+3][3]=float(c.liquidRadiusM*1.e6);
+        d.f[U_SPECTRUM+3][3]=float(dropletRadiusM()*1.e6);
         d.f[U_P3][3]=float(c.cloudFraction);
         if(c.cloudTopM>c.cloudBaseM){
             set4(d,U_P15,c.cloudBaseM,c.cloudTopM,out.cloudX,out.cloudZ);
