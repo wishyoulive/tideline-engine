@@ -23,6 +23,7 @@ struct Surface {
     [[vk::location(1)]] float3 section : TEXCOORD1;
     [[vk::location(2)]] float3 flow : TEXCOORD2;
     [[vk::location(3)]] nointerpolation float base : TEXCOORD3;
+    [[vk::location(4)]] nointerpolation float3 sky : TEXCOORD4;
 };
 
 [shader("vertex")]
@@ -34,6 +35,7 @@ Surface river_vs_main(Channel i) {
     o.section = i.section;
     o.flow = i.flow.xyz;
     o.base = i.flow.w;
+    o.sky = skyAmbientUp(skyTex,sampSky);
     return o;
 }
 
@@ -56,8 +58,15 @@ float riverNoise(float2 p, float base, float2 freq, uint seed) {
     float2 f = frac(p);
     float2 q = floor(p) + float2(base*freq.x,0);
     float2 w = f*f*(3.0-2.0*f);
-    return lerp(lerp(hash21(q,seed),hash21(q+float2(1,0),seed),w.x),
-                lerp(hash21(q+float2(0,1),seed),hash21(q+float2(1,1),seed),w.x),w.y);
+    // The station offset is an integral number of lattice cells. Share
+    // the four products across the interpolation taps, keeping the same
+    // floating-point rounding for remote stations at the next cell.
+    const uint2 mul = uint2(0x9E3779B1u,0x85EBCA77u);
+    uint2 lo = uint2(int2(q))*mul;
+    uint2 hi = uint2(int2(q+1.0))*mul;
+    uint y0 = lo.y ^ (seed*0xC2B2AE3Du), y1 = hi.y ^ (seed*0xC2B2AE3Du);
+    return lerp(lerp(hashUf(lo.x^y0),hashUf(hi.x^y0),w.x),
+                lerp(hashUf(lo.x^y1),hashUf(hi.x^y1),w.x),w.y);
 }
 float riverEddies(float2 p, float base) {
     return 2.0*(4.0*riverNoise(p,base,float2(0.5,1.16),177u)
@@ -114,8 +123,7 @@ float4 river_fs_main(Surface i) : SV_Target {
     float3 N = normalize(float3(grade.x-ripple.x,max(grade.y,0.2),grade.z-ripple.y));
     float3 L = normalize(u.sunDir.xyz);
     float3 sun = sunLightRadiance();
-    float3 ambient = skyAmbientUp(skyTex,sampSky);
-    float sh = shadowOnPlane(wp,grade,shadowTex)*cloudShadowTrans(wp,L);
+    float3 ambient = i.sky;
     if (u.p6.w>0.5 && V.y<0.0) {
         float3 diffuse = waterBodyRadiance(reflect(-V,N),sun,ambient);
         float f = fresnelDielectric(saturate(dot(-N,V)),WATER_IOR,1.0);
@@ -126,6 +134,8 @@ float4 river_fs_main(Surface i) : SV_Target {
         return float4(applyUnderwaterFog(diffuse,eye,wp,sun,ambient),1);
     }
 
+    float sh = shadowOnPlane(wp,grade,shadowTex);
+    if (sh>0.0) sh *= cloudShadowTrans(wp,L);
     // Coloured dissolved matter and suspended mineral load increase in
     // shallow fast water. Keep dissolved returns separate from white spray.
     float load = saturate(0.085+0.32*turbulence+0.13*nearBank+0.08*speed+0.12*u.p18.z);

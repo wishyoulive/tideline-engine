@@ -50,7 +50,7 @@ void foamDerive(inout FoamSample f) {
 // so a dry neighbour cannot stretch the pattern or reset old foam's age.
 // RGBA32F filtering is optional on Vulkan, so gather the taps explicitly.
 FoamSample sampleFoamPopulation(Texture2D<float4> foamTex, Texture2D<float4> foamAuxTex,
-                                float2 xz, out float inside) {
+                                float2 xz, out float inside, bool skipEmptyLabels = false) {
     inside = swashInside(xz);
     FoamSample f = zeroFoamSample();
     if (inside < 0.5) return f;
@@ -66,6 +66,14 @@ FoamSample sampleFoamPopulation(Texture2D<float4> foamTex, Texture2D<float4> foa
     float4 q2 = foamTex.Load(int3(a.x,b.y,0));
     float4 q3 = foamTex.Load(int3(b,0));
     float4 q = max(q0*weights.x + q1*weights.y + q2*weights.z + q3*weights.w,0.0);
+    f.Ft = q.x; f.Fr = q.y; f.Gb = q.z; f.Nb = q.w;
+    f.inside = 1.0;
+    // An unblended ocean pixel consumes no surface labels below the
+    // film threshold. Retain column gas, bubble size and exact coverage.
+    if (skipEmptyLabels && q.x+q.y<=1e-7) {
+        foamDerive(f);
+        return f;
+    }
     float4 aux0 = foamAuxTex.Load(int3(a,0));
     float4 aux1 = foamAuxTex.Load(int3(b.x,a.y,0));
     float4 aux2 = foamAuxTex.Load(int3(a.x,b.y,0));
@@ -89,10 +97,8 @@ FoamSample sampleFoamPopulation(Texture2D<float4> foamTex, Texture2D<float4> foa
         float stretch2 = max(dot(U,U),dot(V,V))+abs(dot(U,V));
         f.stretch = sqrt(max(stretch2,1.0));
     }
-    f.Ft = q.x; f.Fr = q.y; f.Gb = q.z; f.Nb = q.w;
     f.dx = label.x; f.dz = label.y; f.age = max(label.z,0.0);
     f.Ns = max(dot(weights,float4(aux0.z,aux1.z,aux2.z,aux3.z)),0.0);
-    f.inside = 1.0;
     foamDerive(f);
     return f;
 }

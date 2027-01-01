@@ -26,6 +26,7 @@ struct VSOut {
     float4 pos : SV_Position;
     [[vk::location(0)]] float3 wp : TEXCOORD0;
     [[vk::location(1)]] float2 simSlope : TEXCOORD1;
+    [[vk::location(2)]] nointerpolation float3 irradiance : TEXCOORD2;
 };
 
 // Continuous bilinear sample of the obstacle-baked swash bed (cell centres at integer texels).
@@ -79,6 +80,8 @@ float oceanVertexHeight(float2 p, float t, float depth, float distCam) {
     // Use the same displaced components, phases and breaking limit as the
     // camera probe, swash inlet and oceanWaveField(). Include only waves
     // resolved by the geometry in the outer logarithmic grid.
+    float attDist = 1.0 - smoothstep(500.0, 2600.0, distCam);
+    if (attDist<=0.0) return 0.0;
     float cell = max(1.0, max(1.0 + 0.070 * (abs(p.x) - 140.0), 0.70 + 0.075 * (-72.0 - p.y)));
     float pix = distCam * (2.0 * u.camRight.w * u.p0.w);
     float chop = 0.55 * clamp(u.wave.hdr[2].w, 0.0, 2.0);
@@ -94,7 +97,6 @@ float oceanVertexHeight(float2 p, float t, float depth, float distCam) {
         sum += a;
         float attMesh = 1.0 - smoothstep(0.19, 0.50, cell * k / TAU);
         float attPix  = 1.0 - smoothstep(0.12, 0.46, pix * k / TAU);
-        float attDist = 1.0 - smoothstep(500.0, 2600.0, distCam);
         float ph = B.x * t - k * dot(A.xy, p - float2(0.0, WAVE_Z0)) + B.y;
         h += a * sin(ph) * (1.0 + chop * cos(ph)) * attMesh * attPix * attDist;
     }
@@ -135,6 +137,9 @@ VSOut ocean_vs_main(VSIn i) {
         wp.y += oceanVertexHeight(p, u.p1.x, depth, distCam);
     wp.y = lerp(wp.y, simSurf, weight);
     o.wp = wp;
+    // These five sky samples only depend on the current sun and sky LUT.
+    // Keep the original irradiance for the bed and its diffuse 1/pi scale.
+    o.irradiance = skyIrradiance(skyTex,sampSky,u.sunDir.xyz);
     o.pos = worldToClip(wp);
     return o;
 }
@@ -262,6 +267,9 @@ float2 windSlope(float2 p, float3 footprint, float t, float depth, float energy,
 float focusedSunlight(float2 bottom, float t, float depth, float pixCaust, float strength) {
     float3 beam = waterSunDir(u.sunDir.xyz);
     float path = depth / beam.y;
+    // Once the beam loses contrast, the ray-map determinant cannot change the bed light.
+    float contrast = noiseAA(pixCaust, 1.3) * (1.0-smoothstep(2.5,6.0,path));
+    if (contrast<=0.0) return 1.0;
     float2 wind = u.wave.hdr[2].xy;
     float2 surface = bottom + path*beam.xz;
     float2 q = float2(dot(surface,float2(wind.y,-wind.x)),dot(surface,wind));
@@ -280,7 +288,6 @@ float focusedSunlight(float2 bottom, float t, float depth, float pixCaust, float
     // Finite beam spread and integrated pixel width bound the gain on a fold.
     float blur = 0.13 + 0.09*path + pixCaust;
     float gain = sqrt((1.0+blur*blur)/(ridge*ridge+blur*blur));
-    float contrast = noiseAA(pixCaust, 1.3) * (1.0-smoothstep(2.5,6.0,path));
     return lerp(1.0,clamp(gain,0.36,2.8),contrast);
 }
 
@@ -343,11 +350,15 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     if (simW > 0.98 && simH <= SWASH_DRY_EPS) discard;
     float wdepth = tide-bed;
     float depthEff = max(0.0, lerp(wdepth,simH,simW));
-    if (depthEff <= 0.0 && dbg < 0.5 && !camUnder) discard;
+    // Below the foam gate both surface coverage and bed opacity are zero.
+    float depthGate = smoothstep(0.004,0.030,depthEff);
+    if (depthGate <= 0.0 && dbg < 0.5 && !camUnder) discard;
+    if (dbg >= 3.5 && dbg < 4.5 && !camUnder)
+        return float4(saturate(wdepth / 3.0), saturate(wdepth / 10.0), 0.0, 1.0);
     float2 grad = 0;
     float crest = 0, foamBreak = 0;
     float4 moment = 0;
-    if (simW < 1.0)
+    if (simW < 1.0 && wdepth > 0.0)
         oceanWaveField(p,t,wdepth,pixFoot,grad,crest,foamBreak,footprint,moment);
     float2 velS = simW * clamp(sw.gb / max(simH, 0.001), -3.0, 3.0);
     float2 hg = i.simSlope * (1.0 - smoothstep(0.25,3.0,pixFoot));
@@ -365,12 +376,12 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     float3 N = normalize(float3(-slopes.x,1.0,-slopes.y));
 
     float popOn = u.p7.w;
-    float depthGate = smoothstep(0.004,0.030,depthEff);
     float whiteCap = 0.0;
     FoamSample foamBlend = zeroFoamSample();
     if (simW > 0.0 && popOn > 0.5) {
         float foamInside;
-        foamBlend = sampleFoamPopulation(foamTex,foamAuxTex,p,foamInside);
+        bool skipEmptyLabels = simW>=1.0 && dbg<0.5;
+        foamBlend = sampleFoamPopulation(foamTex,foamAuxTex,p,foamInside,skipEmptyLabels);
     }
     if (simW < 1.0) {
         FoamSample offshore = oceanWhitecapSample(moment,foamBreak,depthGate,pixFoot);
@@ -379,21 +390,24 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
         else foamBlend = offshore;
     }
 
-    // ---- water optics: shared physical shading with the beach thin-film sheet
-    float3 L = u.sunDir.xyz;
-    float3 sunRadFull = sunLightRadiance();
-    float3 sunRad = sunRadFull;
-    float ndl = saturate(dot(N, L));
-    float sh = shadowOnPlane(wp, float3(0,1,0), shadowTex) * cloudShadowTrans(wp, L);
-    float3 E_sky = skyIrradiance(skyTex, sampSky, L);
-    float3 skyAmb = E_sky / PI;
-    float sedTint = 1.0-exp(-sed*6.0/max(depthEff,0.08));
     float foamRaw = popOn>0.5 ? foamCoverageOf(foamBlend) : lerp(whiteCap,simFoamOpacity(simF),simW);
     float foamCoverage = foamRaw*depthGate;
     float foam = foamCoverage;
     if (dbg > 24.5 && dbg < 27.5) {
         return foamDebugView(dbg, foamBlend.Ft, foamBlend.Fr, foamBlend.Gb, foamBlend.age, foamBlend.dx, foamBlend.dz, foamBlend.a_s, foamBlend.a_b, depthEff, V.y);
     }
+    if (dbg > 2.5 && dbg < 3.5 && !camUnder)
+        return float4(saturate(foam), saturate(foamRaw), saturate(whiteCap), 1.0);
+
+    // ---- water optics: shared physical shading with the beach thin-film sheet
+    float3 L = u.sunDir.xyz;
+    float3 sunRadFull = sunLightRadiance();
+    float3 sunRad = sunRadFull;
+    float sh = shadowOnPlane(wp, float3(0,1,0), shadowTex);
+    if (sh>0.0) sh *= cloudShadowTrans(wp,L);
+    float3 E_sky = i.irradiance;
+    float3 skyAmb = E_sky / PI;
+    float sedTint = 1.0-exp(-sed*6.0/max(depthEff,0.08));
 
     // The submerged camera sees the underside of the interface. Skip the
     // above-water bed, planar reflection and glint calculation in this pass.
@@ -466,7 +480,7 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
             float grain = vnoise2(bottom*31.0,447u);
             sandAlb *= 1.0+(grain-0.5)*0.38*noiseAA(bedFoot,29.0);
         }
-        if (depthEff > 0.02 && depthEff < 6.0 && bedFoot<0.6 && L.y>0.0 && strength>0.0)
+        if (depthEff > 0.02 && depthEff < 6.0 && bedFoot<0.6 && L.y>0.0 && sh>0.0 && strength>0.0)
             focus = lerp(1.0,focusedSunlight(bottom,t,depthEff,bedFoot,strength),
                          (1.0-foamCoverage)*smoothstep(0.02,0.18,depthEff)*bedAA);
     }
@@ -518,10 +532,6 @@ float4 ocean_fs_main(VSOut i) : SV_Target {
     // continuous depth band driven by the bilinear bed (softens the waterline seam beyond the
     // polygon resolution); both layers use the same shadeWaterSurface optics and normals.
     float alpha = max(smoothstep(0.02, 0.34, depthEff), foam * 0.95);
-    if (dbg > 2.5 && dbg < 4.5) {
-        if (dbg < 3.5) return float4(saturate(foam), saturate(foamRaw), saturate(whiteCap), 1.0);
-        return float4(saturate(wdepth / 3.0), saturate(wdepth / 10.0), 0.0, 1.0);
-    }
     // A transparent drape must leave depth untouched. The sky is drawn
     // after the water, including at dry vertices beyond the world heightmap.
     if (alpha <= 0.0) discard;
