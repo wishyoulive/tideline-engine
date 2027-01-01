@@ -412,3 +412,19 @@ used 16 settling and 50 measured frames. The 4K test used six settling
 and 20 measured frames. All 58 main and reflected images matched byte
 for byte across 29 views, including underwater, live rain, offshore
 breaking, legacy foam, the river mouth and an inland channel.
+
+## User-reported RTX 2050 default-viewer result
+
+The user built and ran the Windows binary from source `d9e213c` on the RTX 2050
+that previously ran the fixed 4K viewer at 4–30 fps, and reported: "it actually
+was stable 60 fps this time on default settings". The same binary is included as
+`releases/tideline.exe` (7,995,392 bytes, SHA-256
+`99e1508d3f141de618a94d1d82401cf9c146d0ff6ab8a9bec34e43838ec804c0`).
+
+This is a single user report, not a controlled benchmark. The viewer default fits
+the desktop up to 1600 × 900 and adapts scene resolution toward `render.targetFps`
+60 while the output and UI stay at output size. The report did not record the
+actual output resolution, internal scene resolution, session duration, thermals,
+frame-time percentiles or ray-tracing cost (`render.rayTracing` defaults to 0).
+Native 4K, sustained 4K60, full feature/physics suites, real audio playback and
+other GPUs remain unverified for this build.

@@ -78,8 +78,9 @@ python tools/setup.py
 python build.py
 ```
 
-Windows can also run the [prebuilt executable](releases/tideline.exe). See the
-[build details](releases/README.txt).
+Windows can also run the [prebuilt executable](releases/tideline.exe), refreshed from source
+`d9e213c` (7,995,392 bytes, SHA-256 `99e1508d3f141de618a94d1d82401cf9c146d0ff6ab8a9bec34e43838ec804c0`).
+See the [release notes and build details](releases/README.txt).
 
 ```powershell
 build/tideline.exe --resolution 720p --seed 1729
@@ -188,6 +189,10 @@ version.
 - The viewer fits the desktop up to 1600 × 900 and aims for 60 fps with adaptive scene
   resolution. Output size and the simulation grids stay fixed. See
   [frame budgets and profiling](docs/RENDER_BUDGET.md) for full-resolution settings.
+- The user reported "it actually was stable 60 fps this time on default settings" on the
+  RTX 2050 that previously ran the fixed 4K viewer at 4–30 fps. This is a single user report,
+  not a benchmark: exact output resolution, session length, thermals, native 4K and
+  ray-tracing cost were not recorded. See the [frame budget notes](docs/RENDER_BUDGET.md).
 - [Ray-traced terrain lighting](docs/RAY_LIGHTING.md) adds short sun and sky visibility
   rays over terrain and rocks. Switch it on in F1 Graphics or use `set render.rayTracing 1`.
   Unsupported devices keep the raster path.
@@ -268,12 +273,14 @@ version.
 
 ### Still to do
 
-- [ ] Measure the new defaults on the RTX 2050 that originally ran at 4–30 fps with
-  fixed 4K rendering. Test ray-query speed on a supported discrete GPU and record
-  native and adaptive results separately in [the frame budget](docs/RENDER_BUDGET.md).
+- [ ] Measure the RTX 2050 more rigorously: record exact output resolution, duration,
+  thermals, native 4K and adaptive outputs, and ray-query cost on a supported discrete GPU.
+  The default-viewer user report is in [the frame budget](docs/RENDER_BUDGET.md); native 4K
+  and ray tracing remain unmeasured.
 - [ ] Verify sustained 4K60 and full suites on native Windows with real audio playback and on
-  more GPUs; measure 4320p/shadow-atlas memory limits and thermals, then refresh
-  `releases/tideline.exe` + `releases/README.txt` (release binary is still the older build).
+  more GPUs; measure 4320p/shadow-atlas memory limits and thermals. `releases/tideline.exe`
+  and `releases/README.txt` are refreshed from source `d9e213c`; full verification of that
+  binary is still open.
 - [ ] Re-run the suites and refresh verification numbers in `docs/PHYSICS_REBUILD.md` and
   `docs/SHORELINE.md`.
 - [ ] Test water and vegetation continuity over longer routes and across

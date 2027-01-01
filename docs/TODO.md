@@ -10,13 +10,21 @@
 - [x] **Profile individual passes and change the viewer defaults.** See
   [timings, settings and test commands](RENDER_BUDGET.md). The viewer starts at up
   to 1600 × 900 and targets 60 fps. The screenshot path retains fixed resolution.
-- [ ] **Measure the RTX 2050 again.** The original fixed 4K viewer ran at 4–30 fps.
-  Verify native 4K and adaptive outputs separately on that GPU. Record ray-query cost
-  on a supporting discrete device.
+- [x] **Default-viewer user check on the RTX 2050.** The user reported "it actually was stable
+  60 fps this time on default settings" on the RTX 2050 that previously ran the fixed 4K viewer
+  at 4–30 fps. The viewer default fits the desktop up to 1600 × 900 with adaptive scene
+  resolution targeting 60 fps. This is one non-benchmark user report: exact output resolution,
+  duration, thermals, native 4K and ray-tracing cost were not recorded (see
+  [frame budgets](RENDER_BUDGET.md)).
+- [ ] **Measure the RTX 2050 rigorously and record ray-query cost.** Verify native 4K and
+  adaptive outputs separately on that GPU, recording exact resolution, duration and thermals.
+  Record ray-query cost on a supporting discrete device.
 - [ ] **Native Windows / release verification.** Run the full feature + physics suites on native
   Windows with real audio playback, verify 4K60 (and 4320p / 16K–32K shadow atlas memory + thermals),
-  test more GPUs, then refresh `releases/tideline.exe` + `releases/README.txt` (currently still the
-  older `94c3206` 4.8 MB build; latest source builds 6.11 MB at `a27ea8e`).
+  and test more GPUs. `releases/tideline.exe` + `releases/README.txt` are refreshed from source
+  `d9e213c` (7,995,392 bytes, SHA-256 `99e1508d3f141de618a94d1d82401cf9c146d0ff6ab8a9bec34e43838ec804c0`),
+  but that binary has not been through the full suites, real audio playback or 4K60 verification.
+  The older `94c3206` 4.8 MB and `a27ea8e` 6.11 MB build notes are historical.
 - [ ] **Refresh verification docs.** Re-run suites after the latest pass and update the numbers in
   `docs/PHYSICS_REBUILD.md` / `docs/SHORELINE.md`; the recorded 18 feature + 27 physics suite pass
   counts predate the newest commits.
