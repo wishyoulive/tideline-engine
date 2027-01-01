@@ -125,7 +125,11 @@ For an independent headless [orbital survey](docs/MISSION.md), use
 
 - **Mouse / click** — capture mouse and look around
 - **WASD** moves, **F** switches walk/fly in Sandbox, **Shift** runs, **Space** jumps on land. Deep water triggers swimming. Fly up/down with **Space/Ctrl**.
-- **1–4** — camera presets (Golden shore, Wet sand, Swash close, Dune overlook)
+- **1–4** — sandbox camera presets when the pack is closed (Golden shore, Wet sand, Swash close, Dune overlook)
+- **I** opens the [field pack](docs/FIELD_PACK.md) while walking. Press **1** to craft or upgrade
+  a vessel, **2** to scoop, **3** to drink, **4** to heat at a fire and **5** to empty.
+  At a shelter, **6** stacks timber, **7** retrieves it and **8** collects rain from the fabric.
+  Close the pack with **I** or **Esc**.
 - **E** — harvest nearby reproductive parts. Strong gusts can also detach them.
 - **G** in walk mode — pick up or drop a nearby detached part with the joint-limited hands. Flying releases it.
 - **X** in walk mode — eat a portion of a held edible part. Rest to recover from exertion.
@@ -248,6 +252,10 @@ version.
   and a separate [two-stage orbital survey](docs/MISSION.md).
 - [x] Restored [granite relief and grain contrast](docs/ROCK_DETAIL.md). Four repeatable
   Vulkan captures check the golden-shore boulder in backlight and direct sun.
+- [x] [Wind-driven spray, moving foam and reflective wet sand](docs/SURF_OPTICS.md),
+  [multiple scattering and cloud droplet spectra](docs/CLOUD_LIGHT.md).
+- [x] [Shorebird hunting and flight](docs/SHOREBIRDS.md), [canopy competition and
+  regeneration](docs/SUCCESSION.md), and [camp storage, crafting, drinking and illness](docs/FIELD_PACK.md).
 
 ### Still to do
 
@@ -259,10 +267,10 @@ version.
   `releases/tideline.exe` + `releases/README.txt` (release binary is still the older build).
 - [ ] Re-run the suites and refresh verification numbers in `docs/PHYSICS_REBUILD.md` and
   `docs/SHORELINE.md`.
-- [ ] Extend coupled atmosphere/water/chemistry toward full multiple scattering and droplet
-  spectra, arbitrary-length planetary routes, nested resolutions and more biomes/species.
-- [ ] Broaden crafting, settlement/economy, animal interactions, ecosystem succession, diseases
-  and the whole-universe research backlog.
+- [ ] Extend the local weather, reaction and light solvers to larger domains and test
+  arbitrary-length planetary routes with nested resolutions.
+- [ ] Expand the camp economy to settlements, add more species and continue the
+  long-term research backlog.
 
 See the full [TODO / priority fixes](docs/TODO.md) and [scope and open work](docs/PHYSICS_REBUILD.md)
 for limits by subsystem.

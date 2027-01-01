@@ -42,6 +42,7 @@ bool Renderer::carry(phys::fol::DetachedPart& part, const CameraState& cam, V3 v
         if(length(delta)>1e-5f && rockAudioMesh.intersect(cam.pos,normalize(delta),length(delta)+radius,hit))
             p=cam.pos+normalize(delta)*std::max(0.0f,hit.t-radius);
         p=point(wood.reach(vec(cam.pos),vec(p),radius));
+        if(campWood.size()) p=point(campWood.reach(vec(cam.pos),vec(p),radius));
         for(int j=0;j<3;++j){
             p.y=std::max(p.y,float(surfaceAt(p.x,p.z).bed)+clearance);
             phys::Obstacle block;

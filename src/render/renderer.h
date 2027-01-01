@@ -54,7 +54,11 @@ struct CameraState {
 
 struct UiImage;
 struct Checkpoint;
-namespace phys { struct Player; }
+namespace phys { struct Player; struct PlayerEnvironment; }
+struct CampAccess {
+    int shelter=-1,fire=-1;
+    double timber=0, fuel=0, rainKg=0;
+};
 
 class Renderer {
 public:
@@ -154,6 +158,10 @@ public:
     const RockMotionState& rockMotion() const {return settlement.state();}
     std::span<const phys::RoundBody> movingClasts() const { return clasts; }
     const char* useTool(Checkpoint&, const CameraState&, char action);
+    CampAccess campAccess(const Checkpoint&,const CameraState&,bool rain=false) const;
+    double carriedOrgans() const;
+    const char* useProvision(Checkpoint&,const CameraState&,int action);
+    void advanceCamp(Checkpoint&,const CameraState&,double dt,phys::PlayerEnvironment&,double bodyY);
     void updateFieldwork(Checkpoint&, double dt);
 
     // ---- windowed presentation ----
@@ -376,7 +384,8 @@ private:
     uint32_t terrainIndexCount = 0, oceanIndexCount = 0, rockIndexCount = 0;
     // Procedural cellular foliage
     phys::fol::FoliageSystem foliage;
-    phys::fol::WoodyContact wood;
+    phys::fol::WoodyContact wood,campWood;
+    bool withinReach(const CameraState&,V3 target,double limit) const;
     ForestDraw forest;
     GroundDraw undergrowth;
     std::unique_ptr<phys::RangeWorkers> simWorkers;

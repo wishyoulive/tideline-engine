@@ -67,7 +67,7 @@ Totals imbalance(const State& s) {
     auto t=inventory(s);
     const auto& b=s.budget;
     auto residual=[&](double Totals::*v) {
-        return t.*v-b.initial.*v-b.rain.*v-b.spray.*v-b.sea.*v+b.runoff.*v+b.leached.*v;
+        return t.*v-b.initial.*v-b.rain.*v-b.spray.*v-b.sea.*v+b.runoff.*v+b.leached.*v+b.carried.*v;
     };
     return {residual(&Totals::carbon)-b.air,residual(&Totals::calcium),residual(&Totals::alkalinity),
             residual(&Totals::oxygen)-b.airOxygen+b.respired,residual(&Totals::labile)+b.respired};
@@ -87,11 +87,11 @@ bool CarbonateField::valid(const State& s) noexcept {
        !(s.co2Pa>=0 && s.co2Pa<=1e7) ||
        !(s.grainDiameterM==0 || (s.grainDiameterM>=1e-9 && s.grainDiameterM<=1))) return false;
     const auto& b=s.budget;
-    for(const auto* q:{&b.initial,&b.rain,&b.spray,&b.sea,&b.runoff,&b.leached}) {
+    for(const auto* q:{&b.initial,&b.rain,&b.spray,&b.sea,&b.runoff,&b.leached,&b.carried}) {
         const double magnitude=std::abs(q->carbon)+std::abs(q->calcium)+std::abs(q->alkalinity)+
                                std::abs(q->oxygen)+std::abs(q->labile);
         if(!(magnitude<=1e15) || (s.cells.empty() && magnitude!=0)) return false;
-        if(q!=&b.sea && (q->carbon<0 || q->calcium<0 || q->oxygen<0)) return false;
+        if(q!=&b.sea && q!=&b.carried && (q->carbon<0 || q->calcium<0 || q->oxygen<0)) return false;
         if((!s.oxygenReady && (q->oxygen || q->labile)) || (q!=&b.initial && q->labile) ||
            (q==&b.initial && (q->labile<0 || q->labile>q->carbon)) || (q==&b.spray && q->oxygen))
             return false;
@@ -116,7 +116,7 @@ bool CarbonateField::valid(const State& s) noexcept {
     const auto diff=imbalance(s);
     for(auto v:{&Totals::carbon,&Totals::calcium,&Totals::alkalinity,&Totals::oxygen,&Totals::labile}) {
         double size=std::abs(b.initial.*v)+std::abs(b.rain.*v)+std::abs(b.spray.*v)+
-                    std::abs(b.sea.*v)+std::abs(b.runoff.*v)+std::abs(b.leached.*v);
+                    std::abs(b.sea.*v)+std::abs(b.runoff.*v)+std::abs(b.leached.*v)+std::abs(b.carried.*v);
         if(v==&Totals::carbon) size+=std::abs(b.air);
         if(v==&Totals::oxygen) size+=std::abs(b.airOxygen)+b.respired;
         if(std::abs(diff.*v)>1e-7+1e-9*size) return false;

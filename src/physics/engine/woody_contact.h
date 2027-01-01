@@ -13,7 +13,7 @@ struct FoliageSystem;
 class WoodyContact {
 public:
     static constexpr int material = Obstacle::timber;
-    void rebuild(const FoliageSystem& foliage);
+    void rebuild(const FoliageSystem& foliage,bool structures=false);
     void clear();
     std::size_t size() const { return segments.size(); }
     // Deepest overlap, with ties in source order. Leaves out untouched on a miss.

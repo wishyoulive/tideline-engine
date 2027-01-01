@@ -13,6 +13,7 @@
 #include "ui/ui.h"
 #include "ui/console.h"
 #include "ui/settings.h"
+#include "ui/supplies.h"
 #include "core/resolutions.h"
 #include "world/world.h"
 #include "audio/audio.h"
@@ -500,6 +501,10 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         return ok;
     };
     bool selftestJump = false;
+    bool packOpen=false;
+    Supplies supplies;
+    double packRefresh=0;
+    int packPreset=0;
     std::string walkHint;
     auto hudStatus = [&]() {
         return console.status.empty() && ctl.walkMode && !gui.open && !console.open
@@ -525,6 +530,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         else if(!session.survival) drawHud(ui,hud);
         else if(!console.open && hud.status && *hud.status)
             cv.textShadow(16,std::max(0,ui.h-32),ui.w>=1000 ? 2 : 1,hud.status,247,237,204);
+        if(packOpen && !console.open && !gui.open) drawSupplies(cv,supplies);
         ui.dirty = true;
     };
 
@@ -587,6 +593,13 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(f == 190) key(VK_SPACE, true);
             if(f == 191) key(VK_SPACE, false);
             if(f == 238) key('W', false);
+            if(f == 212){ packPreset=presetIdx; key('I',true); }
+            if(f == 213) key('I',false);
+            if(f == 215) key('1',true);
+            if(f == 216) key('1',false);
+            if(f == 219) pendingShot=st.dir+"/selftest_pack.png";
+            if(f == 222) key(VK_ESCAPE,true);
+            if(f == 223) key(VK_ESCAPE,false);
             if(f == 240) key(VK_F12, true);         // scene with footprints after walking
             if(f == 241) key(VK_F12, false);
             if(f == 246) key(0xC0, true);           // reopen console for fps + quit
@@ -653,6 +666,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
 
         // ---------------- input: settings GUI / console / camera ----------------
         if(in.keyPressed[VK_F1]){
+            packOpen=false;
             if(gui.open){
                 settingsOpen(gui, false, in);
                 in.clearAll();
@@ -664,6 +678,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             }
         }
         if(!gui.open && in.keyPressed[0xC0]){   // `~`
+            packOpen=false;
             bool opening = !console.open;
             consoleOpen(console, opening, in);
             if(opening){
@@ -678,6 +693,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         if(in.keyPressed[VK_F12]) pendingShot = nextShotPath();
 
         const auto precip=renderer.precipitationNow();
+        bool campStepped=false;
         float footImp = 0.0f;
         if(gui.open){
             if(in.keyPressed[VK_ESCAPE]){ settingsOpen(gui, false, in); in.clearAll(); }
@@ -706,7 +722,14 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             if(act.screenshot){ pendingShot = nextShotPath(); }
         } else {
             consoleTick(console, dtReal);
-            if(in.keyPressed[VK_ESCAPE]){
+            if(in.keyPressed['I'] && ctl.walkMode){
+                packOpen=!packOpen;
+                packRefresh=0;
+            }
+            if(in.keyPressed[VK_ESCAPE] && packOpen){
+                packOpen=false;
+                in.keyPressed[VK_ESCAPE]=false;
+            } else if(in.keyPressed[VK_ESCAPE]){
                 if(in.mouseCaptured){ windowSetMouseCaptured(win, false); in.clearAll(); }
                 else {
                     const double nowT = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
@@ -724,7 +747,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     (ctl.walkMode ? "  |  G to lift after landing" : "  |  F walk, then G to lift"));
                 else consoleSetStatus(console, "nothing ripe within reach");
             }
-            for(int k = 0; k < 4; ++k){
+            for(int k = 0; !packOpen && k < 4; ++k){
                 if(!session.survival && in.keyPressed['1' + k] && k < (int)world.presets.size()){
                     applyPreset(k + 1);
                     ctx.presetName = world.presets[(size_t)presetIdx - 1].name.c_str();
@@ -755,10 +778,18 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 ctx.presetName=world.presets[size_t(presetIdx)-1].name.c_str();
                 consoleSetStatus(console,world.surfaceMode() ? world.site.biome : "Entered a new coastal sector");
             }
+            if(packOpen){
+                for(int key=1;key<=8;++key) if(in.keyPressed['0'+key]){
+                    consoleSetStatus(console,renderer.useProvision(session,cam,key));
+                    packRefresh=0;
+                    break;
+                }
+            }
             if(ctl.walkMode || !session.survival){
                 for(char key:std::string_view("QBHLJKNVM")) if(in.keyPressed[int(key)]){
                     consoleSetStatus(console,key=='M' ? renderer.strikeRock(session,cam) :
                                      renderer.useTool(session,cam,key=='V' ? 'R' : key));
+                    packRefresh=0;
                     break;
                 }
             }
@@ -767,10 +798,10 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             auto* held = Player::held(parts);
             V3 start = cam.pos;
             auto startSurface = renderer.surfaceAt(start.x,start.z);
-            double payload=session.work.load();
-            for(auto& part:parts) if(part.held || part.stowed) payload+=part.massKg;
+            const double payload=session.work.load()+renderer.carriedOrgans()+player.vessel.mass();
             float factor = float(player.speedFactor(payload,startSurface.depth));
             ctl.update(in, dtSim, renderer, cam, P, factor);
+            if(!ctl.walkMode) packOpen=false;
             if(!ctl.walkMode && held){
                 Player::release(*held,0,0);
                 held=nullptr;
@@ -788,7 +819,8 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 env.rain = precip.liquid();
                 env.depth = std::max(0.0,surface.elevation()-ctl.walker.feet.y);
                 env.gravity = P.getf("core.gravity",9.81f);
-                session.work.advance(dtSim,cam.pos.x,cam.pos.z,env,player,ctl.walker.feet.y+0.85);
+                renderer.advanceCamp(session,cam,dtSim,env,ctl.walker.feet.y+0.85);
+                campStepped=true;
                 player.advance(dtSim, std::hypot(cam.pos.x-start.x,cam.pos.z-start.z),
                     surface.bed-startSurface.bed, payload, env);
 
@@ -844,6 +876,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                     }
                 }
                 walkHint.clear();
+                if(player.illness.severity>.035) walkHint += "Unwell  |  ";
                 if(player.chill > 0.55) walkHint += "Shivering  |  ";
                 else if(player.wetness > 0.55) walkHint += "Soaked  |  ";
                 if(player.fatigue > 0.46) walkHint += "Out of breath  |  ";
@@ -859,6 +892,7 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 } else walkHint += "E harvest  G lift  Shift run";
                 float hs = std::sqrt(ctl.vel.x * ctl.vel.x + ctl.vel.z * ctl.vel.z);
                 if(held) walkHint += "  T throw  U stow";
+                if(!packOpen) walkHint += "  I pack";
                 if(session.work.sheltered) walkHint += "  Sheltered";
                 if(session.work.warmth>1) walkHint += "  Warm by the fire";
                 if(ctl.walker.swimming) walkHint += "  Swimming";
@@ -1096,14 +1130,21 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
             char sig[256];
             snprintf(sig, sizeof(sig), "%d|%zu|%zu|%d|%zu|%s", (int)console.open, console.input.size(), console.cursor,
                      (int)(console.open && console.blinkOn), console.log.size(), console.status.c_str());
-            bool hudOnly = !console.open;
-            if(session.survival && hudOnly){
+            bool hudOnly = !console.open && !packOpen;
+            bool packChanged=false;
+            if(packOpen && (packRefresh-=dtReal)<=0){
+                const auto next=describeSupplies(session,renderer.campAccess(session,cam,true),renderer.carriedOrgans());
+                packChanged=next!=supplies;
+                supplies=next;
+                packRefresh=.2;
+            }
+            if(session.survival && !console.open){
                 // Survival only draws contextual prompts. Camera movement and
                 // console caret blinking must not trigger a full UI upload.
                 snprintf(hudLine,sizeof(hudLine),"%s",hudStatus());
                 sig[0]=0;
             }
-            if(ui.dirty || settingsShown || lastHudOnly != hudOnly ||
+            if(ui.dirty || settingsShown || packChanged || lastHudOnly != hudOnly ||
                lastHudLine != hudLine || lastConsoleSig != sig || lastConsoleInput != console.input){
                 redrawUi(hudOnly);
                 lastHudLine = hudLine;
@@ -1114,12 +1155,12 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
         settingsShown = gui.open;
         renderer.deferTargetResize = gui.open && gui.dragIndex >= 0;
 
-        if(!ctl.walkMode){
+        if(!campStepped){
             phys::PlayerEnvironment ambient;
             ambient.airTempC=precip.airTempC;
             ambient.rain=precip.liquid();
             ambient.windSpeed=P.get("wind.speed",4.5);
-            session.work.advance(dtSim,cam.pos.x,cam.pos.z,ambient,player,cam.pos.y);
+            renderer.advanceCamp(session,cam,dtSim,ambient,ctl.walkMode ? ctl.walker.feet.y+.85 : cam.pos.y);
         }
         renderer.updateFieldwork(session,dtSim);
         // ---------------- present ----------------
@@ -1280,6 +1321,13 @@ int runInteractive(World& world, int presetIdx, const AppOptions& optIn){
                 st.check(ctl.walkMode, "walk_mode_toggle", "F toggled walk mode");
             }
             if(f>=190 && f<210 && ctl.walker.velocity.y>0.5) selftestJump = true;
+            if(f==213) st.check(packOpen,"pack_open","I opened the walking inventory");
+            if(f==220){
+                st.check(packOpen && ctl.walkMode && player.vessel.level==1 && presetIdx==packPreset,
+                         "pack_craft","1 crafted the bowl and preserved the camera preset");
+                st.check(fileOk(st.dir+"/selftest_pack.png",50000),"screenshot_pack","inventory screenshot saved");
+            }
+            if(f==224) st.check(!packOpen && ctl.walkMode,"pack_close","Escape returned to walking");
             if(f == 239){
                 st.check(selftestJump,"physics_jump","grounded Space press produced upward motion");
                 st.check(renderer.waterProbeCount()>0 || P.get("physics.gpu",1.0)<0.5,

@@ -8,7 +8,7 @@ objects = sorted(p for p in (root / "build/obj").glob("*.o") if p.name != "src_m
 if not objects:
     raise SystemExit("Run python3 build.py first")
 single = ("ray_toggle", "dry_coast", "forest_scene", "spray_deposition", "foam_capacity",
-          "surf_spray", "shorebird_scene")
+          "surf_spray", "shorebird_scene", "provision_scene")
 for case in ("water_contact", "pore_scene", "rock_fall_scene", "branch_scene", "grip_scene", "surface_window",
              "river_surface", *single):
     binary = root / "build" / case

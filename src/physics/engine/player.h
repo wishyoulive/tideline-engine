@@ -2,6 +2,7 @@
 // Walking, handling and metabolism. No device input, camera or rendering state.
 // SI units throughout. Coefficients are gameplay approximations.
 #include "physics/engine/ingestion.h"
+#include "physics/engine/provisions.h"
 #include <algorithm>
 #include <cmath>
 
@@ -27,6 +28,8 @@ struct Player {
     double fatigue = 0, wetness = 0, chill = 0;
     double biteCooldown = 0;
     Digestion digestion;
+    WaterVessel vessel;
+    Illness illness;
 
     double pendingEnergyJ() const { return digestion.pendingJ(stomachFoodKg); }
     double usableWaterKg() const {
@@ -34,7 +37,8 @@ struct Player {
     }
     bool validNutrition() const {
         auto within=[](double x,double limit){return x>=0 && x<=limit;};
-        return within(energyJ,fuelCapacity) && within(waterKg,waterCapacity)
+        return vessel.valid() && illness.valid()
+            && within(energyJ,fuelCapacity) && within(waterKg,waterCapacity)
             && within(stomachFoodKg,stomachCapacity+1e-12)
             && within(stomachWaterKg,stomachCapacity+1e-12-stomachFoodKg)
             && within(stomachSaltKg,stomachWaterKg)
@@ -79,6 +83,22 @@ struct Player {
     }
 
     enum class Bite { Empty, Chewing, Full, Salty, Ate, Spoiled };
+    enum class Sip { Empty, Frozen, Hot, Chewing, Full, Salty, Stale, Drank };
+    Sip drink(){
+        if(!vessel.contents.waterKg) return vessel.contents.iceKg ? Sip::Frozen : Sip::Empty;
+        if(vessel.contents.tempC>52) return Sip::Hot;
+        if(biteCooldown>0) return Sip::Chewing;
+        const double room=stomachCapacity-stomachFoodKg-stomachWaterKg;
+        if(room<.01) return Sip::Full;
+        const auto q=vessel.draw(std::min(room,.22));
+        if(!q.waterKg) return Sip::Empty;
+        stomachWaterKg+=q.mass();
+        stomachSaltKg+=q.saltKg;
+        biteCooldown=.8;
+        illness.expose(q.waterKg*q.untreated*3.);
+        if(q.salinity()>15) return Sip::Salty;
+        return q.untreated>.2 ? Sip::Stale : Sip::Drank;
+    }
     Bite eat(Part& p){
         if(!p.held || p.stowed || !(p.servingKg()>=1e-8 && p.servingKg()<p.massKg) ||
            !(p.dryFoodKg>=0 && p.waterKg>=p.saltKg && p.saltKg>=0 && std::isfinite(p.massKg)))
@@ -94,6 +114,7 @@ struct Player {
         stomachFoodKg += fraction * p.dryFoodKg;
         stomachSaltKg += fraction * p.saltKg;
         digestion.ingest(fol::LeafShape(p.shape),fraction*p.dryFoodKg,p.spoilage);
+        illness.expose(std::max(0.,p.spoilage-.55)*portion*17.);
         bool salty = p.saltKg > 0.015 * p.waterKg;
         p.waterKg *= 1-fraction;
         p.dryFoodKg *= 1-fraction;
@@ -109,7 +130,7 @@ struct Player {
     // Speed recovers with rest. The load matters at every speed, and the
     // additional drag from wading saturates as the water reaches the thighs.
     double speedFactor(double carriedKg, double depth) const {
-        double strain = 0.48*fatigue + 0.15*chill +
+        double strain = 0.48*fatigue + 0.15*chill + 0.28*illness.severity +
             0.2*std::max(0.0,1-usableWaterKg()/0.7) + 0.2*std::max(0.0,1-energyJ/1.2e6);
         double load = bodyKg / (bodyKg + std::max(0.,carriedKg)*1.8);
         return std::max(0.25, (1-strain)*load/(1 + std::clamp(depth,0.0,0.85)));
@@ -155,9 +176,10 @@ private:
         double travel = mass*distance*(2.0 + 0.38*std::min(distance/dt,7.0) + 3*unit(env.depth));
         double climb = mass*std::max(0.0,rise)*std::max(0.,env.gravity)/0.25;
         double effortJ = travel+climb;
-        flux.demandJ=(78+95*0.5*(oldChill+chill))*dt+effortJ;
+        const double symptoms=illness.advance(dt);
+        flux.demandJ=(78+95*0.5*(oldChill+chill))*dt+effortJ+65*symptoms;
         double heat = std::max(0.0,env.airTempC-22);
-        double sweat = (0.00002 + heat*0.000008)*dt + effortJ*0.00000013;
+        double sweat = (0.00002 + heat*0.000008)*dt + effortJ*0.00000013 + .00042*symptoms;
         waterKg+=flux.solventKg;
         flux.sweatKg=std::min(waterKg,sweat);
         waterKg-=flux.sweatKg;

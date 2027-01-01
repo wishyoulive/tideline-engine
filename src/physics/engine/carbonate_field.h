@@ -32,7 +32,7 @@ struct CarbonateField {
         double carbon=0, calcium=0, alkalinity=0, oxygen=0, labile=0;
     };
     struct Budget {
-        Totals initial,rain,spray,sea,runoff,leached;
+        Totals initial,rain,spray,sea,runoff,leached,carried; // carried is a signed export
         double air=0, dissolved=0; // CO₂ uptake and net calcite dissolution, mol
         double reactionJ=0, sensibleJ=0, bathJ=0;
         double airOxygen=0, respired=0; // signed O₂ uptake, aerobic oxidation in mol

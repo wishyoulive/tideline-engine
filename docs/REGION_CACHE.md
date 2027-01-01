@@ -47,13 +47,16 @@ so the input file can be moved after a successful load.
 
 ## Format
 
-The reader accepts versions 1 through 19. Sessions without chemistry retain
+The reader accepts versions 1 through 20. Sessions without chemistry or supplies retain
 the version 17 layout for at most three inactive regions and version 18 for
 longer routes. Version 18 uses an unsigned 64-bit inactive count followed by
 strictly increasing signed 64-bit region IDs. Version 19 uses the same count
 and ordering and adds [dissolved oxygen](OXYGEN.md) to each active chemistry
-block. A single such block anywhere on the route selects version 19, even
-when that region is on disk. The active ID cannot appear in the list.
+block. Version 20 adds [portable supplies](FIELD_PACK.md) to the player record
+and a flag ahead of each region. A set flag introduces the signed totals for
+solvent, salt, dissolved inorganic carbon, alkalinity, calcium and oxygen moved
+by hand. Each file uses the latest layout needed by any of its records, including
+those on disk. The active ID cannot appear in the list.
 Changing residency alone leaves the serialized bytes unchanged.
 
 The available [chart addresses](../src/world/surface_region.h), free disk
@@ -64,7 +67,7 @@ to every region. Engines built before oxygen transport cannot read version 19.
 ## Verification
 
 ```sh
-python3 tests/run_features.py --jobs 1 checkpoint region_cache dissolved_oxygen
+python3 tests/run_features.py --jobs 1 checkpoint region_cache dissolved_oxygen provision_exchange
 ```
 
 The CPU test visits 601 regions, reverses the route and compares the entire

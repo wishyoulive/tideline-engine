@@ -13,6 +13,7 @@ struct Surface {
     int material = 0;
     bool hard = false;
     double surfaceC=20, salinity=0, conductivitySm=0, potentialV=0;
+    bool river=false; // includes brackish reaches resolved by the flow chart
     double elevation() const { return bed + depth; }
 };
 struct Obstacle {

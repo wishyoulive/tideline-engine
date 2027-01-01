@@ -111,7 +111,8 @@ CASES = {
     "hud": ["tests/hud_upload.cpp", "src/ui/ui.cpp"],
     "scenes": ["tests/scene_seed.cpp", *WORLD],
     "player": ["tests/player.cpp", *PLANTS],
-    "nutrition": ["tests/nutrition.cpp"],
+    "nutrition": ["tests/nutrition.cpp", "src/physics/engine/carbonate.cpp"],
+    "provisions": ["tests/provisions.cpp", "src/physics/engine/carbonate.cpp"],
     "foliage": ["tools/physics/foliage_test.cpp", *PLANTS],
     "salt": ["tools/physics/rock_salt_test.cpp"],
     "weather": ["tools/audio/weather_test.cpp", *AUDIO],
@@ -126,6 +127,7 @@ CASES = {
     "coast_remap": ["tests/coast_remap.cpp", *COAST],
 }
 CASES["region_cache"] = ["tests/region_cache.cpp", *CASES["checkpoint"][1:]]
+CASES["provision_exchange"] = ["tests/provision_exchange.cpp", *CASES["checkpoint"][1:]]
 CASES["dissolved_oxygen"] = ["tests/dissolved_oxygen.cpp", *CASES["checkpoint"][1:]]
 
 

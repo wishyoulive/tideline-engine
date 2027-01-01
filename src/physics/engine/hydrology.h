@@ -44,6 +44,7 @@ struct Hydrology {
         double runoff=0, exportedSalt=0, leachedSalt=0;
         double externalJ=0, exportedJ=0, jouleJ=0, groundC=0, sensibleJ=0;
         double airSensibleJ=0; // positive into air, excludes seabed to seawater exchange
+        double carriedKg=0, carriedSaltG=0; // net withdrawal by hand, excluded from runoff
         // Joule heat is an internal transfer. It is already represented in
         // the electrical work included in externalJ.
     } budget;
@@ -97,6 +98,22 @@ struct Hydrology {
         const auto flux=inspectMaterialColumn(columns[i],substrate[i],cells[i],boundary);
         surface[i]={float(columns[i].surfaceC),float(flux.salinity),
                     float(flux.conductivitySm),float(flux.potentialV)};
+    }
+
+    // A hand transfer changes one cell and must preserve the pending
+    // runoff pulse, including pulses on other parts of the coast.
+    void editFilm(int i,const ColumnForcing& f) {
+        const auto& c=cells[i];
+        updateProperties(i,f);
+        image[i]={float(c.snow),float(c.water),float(std::max(0.0,c.salt-solubility*c.water)),
+                  image[i].runoff};
+        dirty=active=true;
+        if(carbonate.enabled()){
+            auto& cell=carbonate.state.cells[i];
+            cell.pH=cell.omega=0;
+            cell.wetTicks=0;
+            if(!c.water) carbonate.dry(i);
+        }
     }
 
     // Called after a checkpoint or an external edit.

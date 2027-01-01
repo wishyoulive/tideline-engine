@@ -22,8 +22,11 @@ phys::SceneQuery Renderer::sceneQuery() {
         auto& renderer=*static_cast<Renderer*>(user);
         RockMesh::Hit hit;
         bool stone=renderer.rockAudioMesh.overlap({float(p.x),float(p.y),float(p.z)},float(radius),hit);
-        phys::Obstacle timber;
-        if(renderer.wood.overlap(p,radius,timber) && (!stone || timber.penetration>hit.t))
+        phys::Obstacle timber,frame;
+        bool tree=renderer.wood.overlap(p,radius,timber);
+        bool camp=renderer.campWood.overlap(p,radius,frame);
+        if(camp && (!tree || frame.penetration>timber.penetration)) timber=frame;
+        if((tree || camp) && (!stone || timber.penetration>hit.t))
             out=timber;
         else if(stone) out={{hit.normal.x,hit.normal.y,hit.normal.z},hit.t,hit.material};
         else return false;
@@ -74,6 +77,7 @@ phys::Surface Renderer::surfaceAt(double x, double z) const {
         const auto& p=Params::I();
         auto r=rivers->water(x,z,s.bed,p.get("ocean.tide",0));
         if(r.depthM>0){
+            s.river=true;
             s.depth=r.depthM;
             s.wetness=1;
             s.current={r.velocityMps*r.dirX,0,r.velocityMps*r.dirZ};

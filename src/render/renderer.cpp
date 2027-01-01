@@ -1134,6 +1134,7 @@ void Renderer::initFoliage(){
     forest.sites.reset({},{});
     // During chart changes the old descriptors have retired with the frame.
     wood.clear();
+    campWood.clear();
     if(P.get("foliage.enabled", 1.0) <= 0.5){
         undergrowth.shutdown(*gpu);
         foliage.clear(); foliageReady = false; return;
@@ -1259,6 +1260,7 @@ void Renderer::stepFoliage(double time, float dt){
     if(!foliageReady || P.get("foliage.enabled", 1.0) <= 0.5){
         if(undergrowth.count()) undergrowth.invalidate();
         if(wood.size()) wood.clear();
+        if(campWood.size()) campWood.clear();
         advanceLooseBodies(dt);
         return;
     }

@@ -133,6 +133,7 @@ struct Record {
     uint64_t bytes=0;
     uint32_t check=0;
     bool chemistry=false; // active carbonate block requires the v19 region layout
+    bool carried=false; // v20 adds a hand-transfer budget before the region
     explicit Record(std::shared_ptr<Store> s):backing(std::move(s)){}
     Record(const Record&)=delete;
     ~Record(){ backing->release(pages); }

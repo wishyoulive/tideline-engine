@@ -21,6 +21,12 @@ namespace {
 // The original checksum is maintained across chunks for save compatibility.
 constexpr uint64_t legacyLimit=2ull<<30;
 constexpr uint32_t regionVersion=19;
+constexpr uint32_t suppliesVersion=20;
+bool carried(const Region& s){
+    const auto& b=s.carbonate.budget.carried;
+    return s.hydroBudget.carriedKg || s.hydroBudget.carriedSaltG ||
+           b.carbon || b.alkalinity || b.calcium || b.oxygen;
+}
 bool surfaceChart(const Checkpoint& s){
     return s.planet && !s.river && surfaceRegionValid(s.sector);
 }
@@ -145,6 +151,14 @@ void coastState(Archive<reading>& a,S& s){
 
 template<bool reading,class R>
 void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
+    if(version>=suppliesVersion){
+        bool present=carried(s);
+        a(present);
+        if(present){
+            auto& b=s.carbonate.budget.carried;
+            a(s.hydroBudget.carriedKg,s.hydroBudget.carriedSaltG,b.carbon,b.alkalinity,b.calcium,b.oxygen);
+        }
+    }
     auto body=[&](auto& b){
         if(version<7) return;
         auto& j=b.waterReaction;
@@ -161,6 +175,7 @@ void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
         a(c.x,c.y,c.z,c.fuel,c.roof);
         a.good &= std::abs(c.x)<1e5 && std::abs(c.z)<1e5 && std::abs(c.y)<1e5 && c.fuel>=0;
         if(!a.good || !c.roof) return;
+        a.good &= c.fuel<=phys::Fieldwork::stockLimit+1e-8;
         if(version>=16){
             std::vector<double> timber;
             if constexpr(!reading) timber=c.frame.snapshot();
@@ -315,6 +330,10 @@ void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
         }
     }
     if(version>=10) carbonateArchive<reading>(a,s.carbonate,!s.groundwater.cells.empty(),version);
+    if(version>=suppliesVersion && s.carbonate.cells.empty()){
+        const auto& b=s.carbonate.budget.carried;
+        a.good &= !b.carbon && !b.alkalinity && !b.calcium && !b.oxygen;
+    }
 }
 
 // These immutable records already passed region validation on eviction.
@@ -351,9 +370,13 @@ bool CheckpointArchive::encode(Archive<reading>& a, C& s) {
            std::any_of(s.sectors.begin(),s.sectors.end(),[](auto& p){return !p.second.carbonate.cells.empty();}) ||
            std::any_of(s.cold.begin(),s.cold.end(),[](auto& p){return p.second->chemistry;}))
             version=regionVersion;
+        if(s.player.vessel.level || s.player.illness.onset || s.player.illness.severity || carried(s) ||
+           std::any_of(s.sectors.begin(),s.sectors.end(),[](auto& p){return carried(p.second);}) ||
+           std::any_of(s.cold.begin(),s.cold.end(),[](auto& p){return p.second->carried;}))
+            version=suppliesVersion;
     }
     a(tag,version);
-    if(tag!=0x45444954 || version<1 || version>regionVersion) return false;
+    if(tag!=0x45444954 || version<1 || version>suppliesVersion) return false;
     if constexpr(reading) if(version<18 && a.remaining>legacyLimit-12) return false;
     a(s.seed,s.planet,s.survival,s.sector,s.latitude,s.longitude,s.time,s.density,
       s.eye.x,s.eye.y,s.eye.z,s.yaw,s.pitch,s.walking,s.wildlife);
@@ -370,6 +393,13 @@ bool CheckpointArchive::encode(Archive<reading>& a, C& s) {
     // mass as starch so an upgrade cannot create or erase pending energy.
     if(version>=12) a(p.digestion.lipidKg,p.digestion.proteinKg,
                       p.digestion.residueKg,p.digestion.saltLoadKg);
+    if(version>=suppliesVersion){
+        auto& v=p.vessel;
+        auto& q=v.contents;
+        auto& t=q.traces;
+        a(v.level,v.heating,q.waterKg,q.saltKg,q.tempC,q.untreated,q.iceKg,
+          t.dic,t.alkalinity,t.calcium,t.oxygen,p.illness.onset,p.illness.severity);
+    }
     a.good &= p.validNutrition();
     if(version>=8){
         a(s.fov);
@@ -422,6 +452,12 @@ bool CheckpointArchive::encode(Archive<reading>& a, C& s) {
                 region(a,hot->second,version,surface);
                 ++hot;
             } else {
+                // A cold v19 record is already byte-compatible after the
+                // empty exchange flag. Keep the page copy streaming.
+                if(version>=suppliesVersion && !cold->second->carried){
+                    bool present=false;
+                    a(present);
+                }
                 if(!copyRecord(a,*cold->second)) return false;
                 ++cold;
             }
@@ -442,7 +478,8 @@ bool Checkpoint::archive(int64_t id,const Region& state){
     region_storage::Output buffer(*record);
     std::ostream out(&buffer);
     Archive<false> a{out,legacyLimit};
-    region(a,state,regionVersion,surfaceChart(*this));
+    record->carried=carried(state);
+    region(a,state,record->carried ? suppliesVersion : regionVersion,surfaceChart(*this));
     if(!a.good || !out.flush()) return false;
     record->check=a.check;
     record->chemistry=!state.carbonate.cells.empty();
@@ -462,7 +499,7 @@ bool Checkpoint::prepareRegion(int64_t destination) try {
         region_storage::Input buffer(record);
         std::istream in(&buffer);
         Archive<true> a{in,record.bytes};
-        region(a,restored,regionVersion,surface);
+        region(a,restored,record.carried ? suppliesVersion : regionVersion,surface);
         if(!a.good || a.remaining || a.check!=record.check) return false;
     }
     // Reserve space for the sector we are about to leave. A hot

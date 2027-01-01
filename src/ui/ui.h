@@ -55,7 +55,7 @@ struct HudInfo {
     V3 camPos{}; float yawDeg = 0, pitchDeg = 0, fovDeg = 56; bool walkMode = false; bool captured = false;
     int W = 0, H = 0; const char* presetName = ""; const char* status = nullptr;
 };
-// Scale = max(1, ui.h/540). Draws:
+// Use a shorter control guide and smaller glyphs in narrow windows.
 //   line 1: "60.1 fps | 1600x900 | Golden shore | fly | ~ console  F12 png  F walk  Esc release"
 //   line 2: "x 12.34  y 2.10  z 15.00  yaw -3.0  pitch -7.5  fov 56.0" (dim)
 //   + crosshair dot when hud.captured, + hud.status line when non-empty.

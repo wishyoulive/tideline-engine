@@ -159,7 +159,9 @@ void uiFontSelfTest(FILE* out) {
 // UiCanvas
 // ---------------------------------------------------------------------------------------------------------------
 
-static int hudScale(const UiImage& im) { return std::max(2, im.h / 450); }
+static int hudScale(const UiImage& im) {
+    return std::min(std::max(2,im.h/450),std::max(1,im.w/428));
+}
 static int hudBlockHeight(int lines, int scale) { return (lines * 8 + 2 * 5 - 2) * scale; }
 
 void UiCanvas::begin(UiImage& im, bool hudTextOnly) {
@@ -279,6 +281,16 @@ void drawHud(UiImage& ui, const HudInfo& hud) {
     snprintf(l1, sizeof l1, "%.1f fps | %dx%d | %s | %s | F1 settings  ~ console  F12 png  F %s  Esc %s",
              (double)hud.fps, hud.W, hud.H, preset, mode, other, esc);
     std::string s1 = l1;
+    const int columns=std::max(0,(ui.w-2*pad)/(6*scale));
+    if(int(s1.size())>columns){
+        snprintf(l1,sizeof l1,"%.1f fps  %dx%d  %s  |  %s  |  F1 settings   ~ console   F %s",
+                 double(hud.fps),hud.W,hud.H,preset,mode,other);
+        s1=l1;
+    }
+    if(int(s1.size())>columns){
+        snprintf(l1,sizeof l1,"%.1f fps  %s  |  F1 settings   F %s",double(hud.fps),mode,other);
+        s1=l1;
+    }
 
     char l2[192];
     snprintf(l2, sizeof l2, "x %.2f  y %.2f  z %.2f  yaw %.1f  pitch %.1f  fov %.1f",
@@ -288,6 +300,10 @@ void drawHud(UiImage& ui, const HudInfo& hud) {
 
     std::string s3;
     if (hud.status && hud.status[0]) s3 = hud.status;
+    for(auto* line:{&s1,&s2,&s3}) if(int(line->size())>columns){
+        line->resize(size_t(columns));
+        if(columns>=4) line->replace(columns-3,3,"...");
+    }
 
     int w1 = cv.textW(scale, s1), w2 = cv.textW(scale, s2), w3 = s3.empty() ? 0 : cv.textW(scale, s3);
     int lines = 2 + (s3.empty() ? 0 : 1);
@@ -297,8 +313,8 @@ void drawHud(UiImage& ui, const HudInfo& hud) {
     blockH = std::min(blockH, ui.h);
 
     // translucent backing plate + left accent bar
-    cv.rect(0, 0, blockW, blockH, 8, 10, 13, 118);
-    cv.rect(0, 0, scale, blockH, 90, 190, 210, 210);
+    cv.rect(0, 0, blockW, blockH, 8, 24, 29, 167);
+    cv.rect(0, 0, scale, blockH, 130, 221, 197, 230);
 
     int ty = pad;
     cv.textShadow(pad, ty, scale, s1, 232, 236, 240, 240);

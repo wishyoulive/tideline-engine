@@ -36,17 +36,17 @@ void WoodyContact::clear() {
     tree.clear();
 }
 
-void WoodyContact::rebuild(const FoliageSystem& foliage) {
+void WoodyContact::rebuild(const FoliageSystem& foliage,bool structures) {
     clear();
     for (const auto& p : foliage.plants) {
-        if ((p.species != Species::CoconutPalm && p.species != Species::CoastalPine) ||
-            p.construction || p.looseOrgan || p.animal) continue;
+        if (p.construction!=structures || p.looseOrgan || p.animal) continue;
+        if (!structures && p.species!=Species::CoconutPalm && p.species!=Species::CoastalPine) continue;
         Bounds b{{}, {}, segments.size(), 0, 0};
         for (std::size_t i = 0; i < p.nodes.size(); ++i) {
             const auto& n = p.nodes[i];
             if ((n.kind != NodeKind::Stem && n.kind != NodeKind::Branch) || n.separated()) continue;
             const double r0 = baseRadius(p, i), r1 = n.radiusTip;
-            if (!(n.length > 0 && r0 >= 0 && r1 >= 0 && std::max(r0, r1) >= .02) ||
+            if (!(n.length > 0 && r0 >= 0 && r1 >= 0 && std::max(r0, r1) >= (structures?.002:.02)) ||
                 !std::isfinite(n.length + r0 + r1)) continue;
             const Vec3 a{n.worldPos[0], n.worldPos[1], n.worldPos[2]};
             const auto* q = n.worldQuat;

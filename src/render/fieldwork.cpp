@@ -14,7 +14,11 @@ using namespace phys::fol;
 
 // Buildings use the existing stem mesh pipeline and shadow passes. A frame is
 // a set of tapered timber sections, each oriented between its endpoints.
-void placeStructure(Plant& p,const Fieldwork::Camp& c) {
+bool placeStructure(Plant& p,const Fieldwork::Camp& c) {
+    const int logs=c.roof ? int(std::ceil(std::clamp(c.fuel,0.,Fieldwork::stockLimit)/2)) : 0;
+    const bool resized=p.nodes.size()!=size_t(8+logs);
+    if(resized) p.nodes.resize(8+logs);
+    bool changed=resized;
     size_t member=0;
     auto beam=[&](rd::Vec3 a,rd::Vec3 b,double r) {
         auto& node=p.nodes[member++];
@@ -26,18 +30,35 @@ void placeStructure(Plant& p,const Fieldwork::Camp& c) {
     };
     if(c.roof) {
         for(const auto& pole:c.frame.pose()) beam(pole.a,pole.b,pole.radius);
+        // Three staggered courses under the low eave. Vary the last
+        // log's radius so the stack has the exact harvested timber volume.
+        constexpr double length=.83,t=CampFrame::taper;
+        const double volume=rd::kPi*length*(1+t+t*t)/3;
+        const double full=std::sqrt(2/(volume*CampFrame::density));
+        for(int i=0;i<logs;++i){
+            int layer=i<5 ? 0 : i<9 ? 1 : 2;
+            int slot=i-(layer==0 ? 0 : layer==1 ? 5 : 9);
+            const double mass=std::min(2.,c.fuel-2*i);
+            const double radius=std::sqrt(mass/(volume*CampFrame::density));
+            const double z=.79-(layer+2*slot)*full;
+            const double y=layer*1.72*full+radius;
+            const double x=-.44+.022*(i%3);
+            if(p.nodes[member].radiusBase!=radius) changed=true;
+            p.nodes[member].massKg=mass;
+            beam({x,y,z},{x+length,y,z},radius);
+        }
     } else for(int k=0;k<8;++k){
         const float a=k*PI/4;
         beam({0.32f*std::cos(a),0.04f,0.32f*std::sin(a)},
              {-0.06f*std::cos(a),0.36f,-0.06f*std::sin(a)},0.046);
     }
     computeTransforms(p);
+    return changed;
 }
 Plant structure(const Fieldwork::Camp& c) {
     Plant p;
     p.construction=true;
     p.x=c.x; p.y=c.y; p.z=c.z;
-    p.nodes.resize(8);
     placeStructure(p,c);
     return p;
 }
@@ -110,6 +131,7 @@ bool Renderer::restoreSession(Checkpoint& s,bool newRegion) {
         foliage=std::move(candidate);
         forest.sites.reconcile(foliage);
         wood.rebuild(foliage);
+        campWood.rebuild(foliage,true);
         foliageReady=true;
     }
     foliageAccum=s.plantTime;
@@ -222,6 +244,7 @@ bool Renderer::restoreSession(Checkpoint& s,bool newRegion) {
 
 void Renderer::updateFieldwork(Checkpoint& s,double dt) {
     stageShelters(s,dt);
+    if(s.work.camps.empty() && campWood.size()) campWood.clear();
     if(s.work.cuts.empty() && s.work.camps.empty()) return;
     if(!s.work.camps.empty() && !catchment.heatWm2.empty()){
         std::fill(catchment.heatWm2.begin(),catchment.heatWm2.end(),0);
@@ -234,14 +257,14 @@ void Renderer::updateFieldwork(Checkpoint& s,double dt) {
         }
     }
     size_t camp=0;
-    bool falling=false;
+    bool falling=false, stockChanged=false;
     for(auto& p:foliage.plants) {
         if(p.animal || p.looseOrgan) continue;
         if(p.construction){
             if(camp<s.work.camps.size()){
                 const auto& c=s.work.camps[camp++];
-                p.ember=float(std::min(1.0,c.fuel*10));
-                if(c.roof) placeStructure(p,c);
+                p.ember=c.roof ? 0.f : float(std::min(1.0,c.fuel*10));
+                if(c.roof) stockChanged|=placeStructure(p,c);
             }
             continue;
         }
@@ -258,6 +281,12 @@ void Renderer::updateFieldwork(Checkpoint& s,double dt) {
         falling=true;
         shadowDirty=true;
     }
+    if(stockChanged){
+        ++foliage.structureVersion;
+        foliage.updateSnapshot();
+        shadowDirty=true;
+    }
+    if(camp && Params::I().get("foliage.enabled",1)>.5) campWood.rebuild(foliage,true);
     if(falling) wood.rebuild(foliage);
 }
 
@@ -398,8 +427,12 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
     const float x=cam.pos.x+1.6f*std::sin(yaw), z=cam.pos.z-1.6f*std::cos(yaw);
     const auto surface=surfaceAt(x,z);
     if(cam.pos.y-surface.bed>3.5 || cam.pos.y<surface.bed) return "Move closer to the ground";
+    const auto access=campAccess(s,cam);
+    auto* stock=access.shelter>=0 ? &work.camps[access.shelter] : nullptr;
+    const auto otherKg=carriedOrgans()+s.player.vessel.mass();
     if(action=='R'){
         for(auto& c:work.camps) if(c.roof && std::hypot(x-c.x,z-c.z)<1.45 && c.frame.repairKg()>0){
+            if(&c!=stock) return "Move closer to the damaged shelter";
             for(unsigned i=0;i<4;++i){
                 const auto foot=CampFrame::foot(i);
                 if(surfaceAt(c.x+foot.x,c.z+foot.z).bed<=c.y-CampFrame::buried)
@@ -410,7 +443,9 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
             shadowDirty=true;
             return "Frame repaired";
         }
-        return work.repair() ? "Tool repaired" : "Need timber and a worn tool";
+        if(!work.repair(stock,creator)) return "Need timber and a worn tool";
+        if(stock) updateFieldwork(s,0);
+        return "Tool repaired";
     }
     if(action=='Q' || action=='B'){
         const int i=int(std::floor(x-World::HM_MIN)), j=int(std::floor(z-World::HM_MIN));
@@ -426,7 +461,7 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         const uint32_t index=j*World::HM+i;
         const double density=std::max(500.0f,world->materialRec(covered?MAT_SAND:surface.material).p[0].x);
         const double force=creator?500:180*work.edge;
-        if(!work.earthwork(index,world->heights[index],density,surface.wetness,action=='B',creator,world->surfaceMode()))
+        if(!work.earthwork(index,world->heights[index],density,surface.wetness,action=='B',creator,world->surfaceMode(),otherKg))
             return action=='B' ? "No sand to deposit" : "Unload sand or repair the tool";
         const double travel=std::abs(work.elevation[index]-world->heights[index]);
         // Each stroke edits one square metre. A deposit falls from shovel
@@ -453,10 +488,12 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         }
         if(!target) return "Face a nearby shrub or tree";
         const float strike=creator?55.f:float(55*work.edge);
-        if(!work.chop(*target,rd::kPi-yaw,creator)) return "Tool worn out";
+        const double before=work.timber;
+        if(!work.chop(*target,rd::kPi-yaw,creator,otherKg)) return "Tool worn out";
         contacts.emit({{float(target->x),float(target->y+0.75),float(target->z)},ContactMaterial::Timber,
                        strike,float(target->height),float(target->turgor)});
-        return work.cuts[target->seed].fraction>=1 ? "Trunk fractured, branches collected" : "Notch cut";
+        if(work.cuts[target->seed].fraction<1) return "Notch cut";
+        return work.timber>before ? "Trunk fractured, branches collected" : "Trunk fractured, pack full";
     }
     if(surface.depth>0.04 || surface.hard) return "Find dry level sand";
     if(action=='N'){
@@ -469,11 +506,15 @@ const char* Renderer::useTool(Checkpoint& s,const CameraState& cam,char action) 
         plantSeed(foliage,foliageWeather,work.planted.back());
     } else {
         const size_t before=work.camps.size();
-        if(action=='J' && !creator && work.timber<CampFrame::standardKg) return "Shelter needs 12 kg of timber";
-        if(!work.build(x,surface.bed,z,action=='J',creator)) return "Need timber or a clear site";
-        if(work.camps.size()==before) return "Fire refuelled";
+        if(action=='J' && !creator && work.available(stock)<CampFrame::standardKg) return "Shelter needs 12 kg of timber";
+        if(!work.build(x,surface.bed,z,action=='J',creator,stock)) return "Need timber or a clear site";
+        if(work.camps.size()==before){
+            updateFieldwork(s,0);
+            return "Fire refuelled";
+        }
         foliage.plants.push_back(structure(work.camps.back()));
         ++foliage.structureVersion;
+        updateFieldwork(s,0);
     }
     foliage.updateSnapshot();
     shadowDirty=true;

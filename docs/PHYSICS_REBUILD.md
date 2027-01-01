@@ -70,15 +70,16 @@ parameter pack for repeatable generation.
 | Stored | Recomputed or restarted |
 | --- | --- |
 | Seed, coastal anchor, sector, game mode, camera pose, time | Camera velocity and contact manifolds |
-| Player reserves, exposure, tool edge, timber, sand, inventory, food condition | Animal pose geometry |
-| Height edits, footprints, cuts, plant tissues, rock strikes, shelters and fuel | Base terrain, render meshes and material texture |
+| Player reserves, exposure, tool edge, timber, sand, inventory, vessel contents and illness | Animal pose geometry |
+| Height edits, footprints, cuts, plant tissues, rock strikes, shelters, timber stores and fuel | Base terrain, render meshes and material texture |
 | Water, sediment, foam, snow, salt, atmosphere, solver clocks, particles, loose objects and crab state | GPU scratch buffers and inactive simulation textures |
 
 The versioned little-endian format uses explicit field widths, sparse maps,
 bounded counts, a corruption checksum and a temporary file before replacement.
-The [region cache](REGION_CACHE.md) streams large routes in a single version
-18 checkpoint. Loading accepts versions 1 through 18. Older builds can still
-read version 17 saves written for up to three inactive regions. Changes in
+The [region cache](REGION_CACHE.md) streams large routes into a single checkpoint.
+Loading accepts versions 1 through 20. Chemistry requires version 19.
+[Portable supplies and hand transfers](FIELD_PACK.md) require version 20.
+Earlier layouts remain available for worlds without those records. Changes in
 overlapping areas belong to the sector where they were made. Sector changes
 rebuild geometry synchronously and can pause the view.
 [Coastal streaming](PLANET_STREAM.md) describes the chart.

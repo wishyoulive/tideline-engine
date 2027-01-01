@@ -614,7 +614,26 @@ int main(int argc, char** argv){
         // Advance the same clock once per step so saving between any two
         // frames cannot change the floating-point order of time additions.
         if(frame>0) tFinal+=frameStep;
-        if(advance && (!session.work.camps.empty() || !session.work.cuts.empty())) renderer.updateFieldwork(session,frameStep);
+        if(advance && (session.survival || session.player.vessel.level ||
+                       !session.work.camps.empty() || !session.work.cuts.empty())){
+            const auto rain=renderer.precipitationNow();
+            const auto ground=renderer.surfaceAt(cam.pos.x,cam.pos.z);
+            phys::PlayerEnvironment env;
+            env.airTempC=rain.airTempC;
+            env.rain=rain.liquid();
+            env.groundC=ground.surfaceC;
+            env.waterC=P.get("ocean.temperatureC",18);
+            env.depth=ground.depth;
+            env.windSpeed=P.get("wind.speed",4.5);
+            env.humidity=P.get("weather.humidity",-1);
+            if(env.humidity<0) env.humidity=renderer.weatherCoupled() ? renderer.atmosphere().now.humidity : .6;
+            renderer.advanceCamp(session,cam,frameStep,env,cam.pos.y-.80);
+            if(session.survival){
+                const double kg=session.work.load()+renderer.carriedOrgans()+session.player.vessel.mass();
+                session.player.advance(frameStep,0,0,kg,env);
+            }
+            renderer.updateFieldwork(session,frameStep);
+        }
         if(!renderer.renderFrame(cam, tFinal, advance ? float(frameStep) : 0, advance)){
             renderer.shutdown();
             gpu.shutdown();

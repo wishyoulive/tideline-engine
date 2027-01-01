@@ -75,10 +75,9 @@
 - Implemented F1 output presets, render scale, contrast recovery, cloud quality, reflections,
   post settings, shadow resolution with VRAM estimates, fallback and live resize.
 - Done: four budgeted light-space shadow clipmaps and receiver-selected 16K/32K paged sun shadows
-  with guttered filtering + clipmap fallback (`SUN_PAGES.md`); optional ray-query TriangleScene
-  infrastructure (not yet wired into active lighting).
-- Remaining: wire the ray-query/TriangleScene path into active lighting with an RT toggle, restore
-  rock close-up detail (see Priority fixes) and profile native Windows 4K60.
+  with guttered filtering + clipmap fallback (`SUN_PAGES.md`), and optional ray queries
+  for direct and diffuse lighting (`RAY_LIGHTING.md`).
+- Remaining measurements include ray-query speed on discrete hardware and native Windows 4K60.
 
 ## DONE — Pass 3 merge/fixes (committed on main)
 - W1 optics/wind WaveUB, W2 shore state/rocks, W3 foam population, W4 acoustics, W5 clouds/terrain/post merged.
@@ -136,8 +135,8 @@ The older milestone notes below are historical. The universe section is a resear
   (`SUN_PAGES.md`, `RENDER_BUDGET.md`); grain-scale mineral/moisture detail; foliage pose delta
   upload; lossless sparse state blocks (`STATE_BLOCK.md`), regional saves and exact coast backend
   resume (`CPU_COAST_ARCHIVE.md`, `COAST_REMAP.md`, `PLANT_ARCHIVE.md`); optional Vulkan ray-query
-  negotiation and budgeted triangle acceleration structures (`TriangleScene`, not yet wired into
-  the active lighting pass); incremental build dependency tracking.
+  negotiation and budgeted triangle acceleration structures for active lighting (`TriangleScene`),
+  and incremental build dependency tracking.
 
 ## Remaining engineering work
 - **Audio.** Contact-work synthesis, plume tracing and solver boundary blending are in.
@@ -186,8 +185,10 @@ The older milestone notes below are historical. The universe section is a resear
   salt/hydration, seed dispersal/recruitment, crab foraging and shelter fabric failure.
 - [Shorebirds](SHOREBIRDS.md) hunt crabs, avoid obstacles and take flight.
   Their territories and food reserves persist on return visits.
-- Open items include crafting tiers, settlement/economy, more wildlife and ecosystem succession
-  beyond the current bounded recruitment.
+- [Field supplies](FIELD_PACK.md) add a carved bowl, canteen, heat transfer, drinking,
+  delayed illness and timber supplies shared by shelter, tool and fire construction.
+- [Forest succession](SUCCESSION.md) now accounts for shade, dieback and local recovery.
+  Settlement production, trade and broader species interactions remain open.
 
 ## DONE — Procedural cellular foliage / vegetation system
 - Engine module `src/physics/engine/foliage.{h,cpp}` (STL-only, no renderer deps):
