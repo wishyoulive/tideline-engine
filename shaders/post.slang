@@ -29,7 +29,7 @@ PostVSOut post_vs_main(uint vid : SV_VertexID) {
 float3 linearToSrgb(float3 c) {
     float3 lo = c * 12.92;
     float3 hi = 1.055 * pow(max(c, float3(1e-6, 1e-6, 1e-6)), float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
-    return lerp(hi, lo, step(c, float3(0.0031308, 0.0031308, 0.0031308)));
+    return select(c <= 0.0031308, lo, hi);
 }
 
 float2 sunScreenUV(float3 sd, out bool front) {
@@ -46,11 +46,74 @@ float2 sunScreenUV(float3 sd, out bool front) {
 // Soft aperture ghost disc used by the subtle lens flare.
 float3 lensGhost(float2 uv, float2 gp, float aspect, float radius, float thickness, float3 tint) {
     float2 d = (uv - gp) * float2(aspect, 1.0);
-    float r = length(d);
+    float d2 = dot(d, d);
+    // At 3 radii the body is zero and the ring falls below exp(-146),
+    // smaller than even a subnormal float. Skip its sqrt and exponential.
+    if (d2 >= 9.0 * radius * radius) return 0.0;
+    float r = sqrt(d2);
     float body = 1.0 - smoothstep(radius * 0.25, radius, r);
     float ringOffset = (r - radius * 0.82) / (radius * 0.18);
     float ring = exp(-ringOffset * ringOffset);
     return tint * (body * body * 0.55 + ring * thickness * 0.35);
+}
+
+float3 lensFlare(float2 uv, float2 sunUV, float aspect, float3 sunTint, float active) {
+    if (u.p14.x <= 0.0 || active <= 0.0) return 0.0;
+    float2 cUV = sunUV - 0.5;
+    float2 asp = float2(aspect, 1.0);
+    float2 d2 = (uv - sunUV) * asp;
+
+    // Horizontal streak through the sun.
+    float streak = exp(-abs(d2.y) * 130.0) * exp(-abs(d2.x) * 2.6);
+    // Aperture ghosts opposite the sun, along the line through the centre.
+    float3 flare = float3(0.0, 0.0, 0.0);
+    flare += lensGhost(uv, 0.5 - cUV * 0.42, aspect, 0.050, 0.5, float3(1.00, 0.62, 0.32)) * 0.26;
+    flare += lensGhost(uv, 0.5 - cUV * 0.78, aspect, 0.026, 0.6, float3(0.42, 0.74, 1.00)) * 0.20;
+    flare += lensGhost(uv, 0.5 - cUV * 1.18, aspect, 0.065, 0.4, float3(0.85, 0.74, 0.46)) * 0.12;
+    flare += lensGhost(uv, 0.5 - cUV * 1.55, aspect, 0.034, 0.6, float3(0.52, 0.64, 1.00)) * 0.13;
+    // Outside this radius both halo Gaussians underflow (offsets > 11).
+    float2 hp = (uv - (0.5 - cUV * 0.55)) * asp;
+    float r2 = dot(hp, hp);
+    if (r2 < 0.45 * 0.45) {
+        float hr = sqrt(r2);
+        float2 offsets = (hr - float2(0.17,0.11)) / float2(0.010,0.03);
+        float halo = dot(exp(-offsets * offsets), float2(0.035,0.020));
+        flare += float3(0.70, 0.82, 1.00) * halo;
+    }
+    flare += sunTint * streak * 0.45;
+    float3 sunCol = sunTint * (flare * u.p14.x * active * 0.070);
+    // Cap flare energy at bright sources.
+    float fmax = max(sunCol.r, max(sunCol.g, sunCol.b));
+    return sunCol * min(1.0, 0.14 / max(fmax, 1e-4));
+}
+
+// Each quality tier passes a fixed count. Unroll the taps to let the GPU
+// overlap texture reads, preserving the sample positions and blend order.
+float3 integrateShafts(Texture2D<float4> source, float2 uv, float2 sunUV, int nTaps) {
+    float2 delta = (sunUV - uv) / float(nTaps);
+    // Integrate the diffuse glow at bin centres. A jittered
+    // endpoint intermittently hit the HDR disc itself, projecting
+    // bright orange speckles onto objects below the sun.
+    float2 suv = uv - delta * 0.5;
+    float3 shaft = float3(0.0, 0.0, 0.0);
+    float wsum = 0.0;
+    [unroll] for (int k = 0; k < nTaps; k++) {
+        suv += delta;
+        // Limit each sample by luminance, preserving its hue.
+        float3 s = source.SampleLevel(sampClamp, suv, 0.0).rgb;
+        float sl = dot(s, float3(0.2126, 0.7152, 0.0722));
+        float m = saturate((sl - 0.12) / 0.88) / (1.0 + 0.7 * sl);
+        float w = 1.0 - float(k) / float(nTaps);
+        shaft += s * m * w;
+        wsum += w;
+    }
+    return shaft / max(wsum, 1e-4);
+}
+
+float3 sunShafts(float2 uv, float2 sunUV, int nTaps) {
+    // Choose the prefiltered bright pass, when present, once per ray.
+    if (u.p4.y > 0.0) return integrateShafts(bloomTex, uv, sunUV, nTaps);
+    return integrateShafts(hdrTex, uv, sunUV, nTaps);
 }
 
 #include "cloud_transport.slang"
@@ -131,55 +194,16 @@ float4 develop(float2 uv) {
             active *= vis * vis;
             float3 sunTint = sunLin / max(sunLum, 0.05);
             float aspect = max(u.camUp.w, 1e-4);
-            float2 cUV = sunUV - 0.5;
-            float2 asp = float2(aspect, 1.0);
-            float2 d2 = (uv - sunUV) * asp;
+            col += lensFlare(uv, sunUV, aspect, sunTint, active);
 
-            // 1) compact anamorphic-ish streak through the sun
-            float streak = exp(-abs(d2.y) * 130.0) * exp(-abs(d2.x) * 2.6);
-            // 2) aperture ghosts on the line through the screen centre (opposite the sun)
-            float3 flare = float3(0.0, 0.0, 0.0);
-            flare += lensGhost(uv, 0.5 - cUV * 0.42, aspect, 0.050, 0.5, float3(1.00, 0.62, 0.32)) * 0.26;
-            flare += lensGhost(uv, 0.5 - cUV * 0.78, aspect, 0.026, 0.6, float3(0.42, 0.74, 1.00)) * 0.20;
-            flare += lensGhost(uv, 0.5 - cUV * 1.18, aspect, 0.065, 0.4, float3(0.85, 0.74, 0.46)) * 0.12;
-            flare += lensGhost(uv, 0.5 - cUV * 1.55, aspect, 0.034, 0.6, float3(0.52, 0.64, 1.00)) * 0.13;
-            // 3) very faint iris halo ring centred between sun and centre
-            float2 hp = (uv - (0.5 - cUV * 0.55)) * asp;
-            float hr = length(hp);
-            float2 offsets = (hr - float2(0.17,0.11)) / float2(0.010,0.03);
-            float halo = dot(exp(-offsets * offsets), float2(0.035,0.020));
-            flare += float3(0.70, 0.82, 1.00) * halo;
-            flare += sunTint * streak * 0.45;
-            float3 sunCol = sunTint * (flare * u.p14.x * active * 0.070);
-            // clamp flare energy so it can never become a blown white shape
-            float fmax = max(sunCol.r, max(sunCol.g, sunCol.b));
-            sunCol *= min(1.0, 0.14 / max(fmax, 1e-4));
-            col += sunCol;
-
-            // 4) subtle screen-space god rays (radial bright-source accumulation toward sun)
+            // Screen-space shafts integrate bright sources towards the sun.
             float gStr = u.p14.y * active;
             if (gStr > 0.001) {
-                int nTaps = (u.p13.x <= 0.5) ? 4 : ((u.p13.x < 1.5) ? 6 : 8);
-                float2 delta = (sunUV - uv) / float(nTaps);
-                // Integrate the diffuse glow at bin centres. A jittered
-                // endpoint intermittently hit the HDR disc itself, projecting
-                // bright orange speckles onto objects below the sun.
-                float2 suv = uv - delta * 0.5;
-                float3 shaft = float3(0.0, 0.0, 0.0);
-                float wsum = 0.0;
-                for (int k = 0; k < nTaps; k++) {
-                    suv += delta;
-                    // Reuse the prefiltered bright pass when present.
-                    // Limit each sample by luminance, preserving its hue.
-                    float3 s = u.p4.y > 0.0 ? bloomTex.SampleLevel(sampClamp, suv, 0.0).rgb
-                                            : hdrTex.SampleLevel(sampClamp, suv, 0.0).rgb;
-                    float sl = dot(s, float3(0.2126, 0.7152, 0.0722));
-                    float m = saturate((sl - 0.12) / 0.88) / (1.0 + 0.7 * sl);
-                    float w = 1.0 - float(k) / float(nTaps);
-                    shaft += s * m * w;
-                    wsum += w;
-                }
-                shaft /= max(wsum, 1e-4);
+                float3 shaft;
+                if (u.p13.x <= 0.5) shaft = sunShafts(uv, sunUV, 4);
+                else if (u.p13.x < 1.5) shaft = sunShafts(uv, sunUV, 6);
+                else shaft = sunShafts(uv, sunUV, 8);
+                float2 asp = float2(aspect, 1.0);
                 float nearSun = exp(-length((uv - sunUV) * asp) * 1.35);
                 col += sunTint * shaft * (gStr * nearSun * 0.022);
             }
@@ -211,11 +235,12 @@ float4 develop(float2 uv) {
     return float4(col, lum);
 }
 
-float4 present(float4 developed, float2 uv) {
+float4 present(float4 developed, PostVSOut i) {
+    // Anchor grain and dither to physical pixels across render scales.
     float3 col = developed.rgb;
     if (u.p4.z > 0.0) {
         uint gseed = uint(floor(u.p1.x * 24.0));
-        float grain = hash21(uv * u.p0.xy, gseed + 5u) - 0.5;
+        float grain = hash21(i.pos.xy, gseed + 5u) - 0.5;
         col += grain * u.p4.z * (1.0 - 0.70 * saturate(developed.a));
     }
     // The screenshot and swapchain can have different transfer functions.
@@ -223,22 +248,22 @@ float4 present(float4 developed, float2 uv) {
     // 8-bit quantisation, at one UI texel per physical output pixel.
     col = linearToSrgb(saturate(col));
     if (presentation.hasUI != 0u) {
-        float4 ui = uiTex.SampleLevel(sampClamp, uv, 0.0);
+        float4 ui = uiTex.Load(int3(int2(i.pos.xy), 0));
         col = lerp(col, ui.rgb, saturate(ui.a));
     }
 
-    // dither to 8-bit
-    float d = (hash21(uv * u.p0.xy, 99u) - 0.5) / 255.0;
+    // Dither before 8-bit quantisation.
+    float d = (hash21(i.pos.xy, 99u) - 0.5) / 255.0;
     col = saturate(col + float3(d, d, d));
     if (presentation.srgbAttachment != 0u) {
-        col = lerp(pow((col + 0.055) / 1.055, 2.4), col / 12.92, step(col, 0.04045));
+        col = select(col <= 0.04045, col * (1.0 / 12.92), pow((col + 0.055) * (1.0 / 1.055), 2.4));
     }
     return float4(col, 1.0);
 }
 
 [shader("fragment")]
 float4 post_fs_main(PostVSOut i) : SV_Target {
-    return present(develop(i.uv), i.uv);
+    return present(develop(i.uv), i);
 }
 
 [shader("fragment")]
@@ -251,31 +276,45 @@ float4 post_scene_main(PostVSOut i) : SV_Target {
 // and renormalise so a constant patch stays constant at every subpixel.
 float4 reconstruct(float2 uv) {
     float2 dim = u.p9.xy;
-    float2 p = uv * dim - 0.5;
-    float2 base = floor(p) + 0.5;
-    float2 f = frac(p);
-    float2 w0 = -0.5 * f * (1.0 - f) * (1.0 - f);
-    float2 w3 = -0.5 * f * f * (1.0 - f);
+    float2 pixel = uv * dim - 0.5;
+    float2 base = floor(pixel) + 0.5;
+    float2 f = frac(pixel);
+
+    // The negative lobes are -outer*(1-f) and -outer*f. The two
+    // central weights sum to 1 + outer on each axis.
+    float2 outer = 0.5 * f * (1.0 - f);
+    float2 mid = 1.0 + outer;
+    float2 invDim = rcp(dim);
     float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    float2 mid = 1.0 - w0 - w3;
-    float2 c = (base + w2 / mid) / dim;
-    float2 l = (base - 1.0) / dim, h = (base + 2.0) / dim;
+    float2 c = (base + w2 / mid) * invDim;
+    float2 l = (base - 1.0) * invDim, h = (base + 2.0) * invDim;
+
+    // The missing corners sum to outer.x*outer.y. Renormalise once
+    // for the full cross and accumulate detail relative to its centre.
+    float2 weight = outer * mid.yx / (1.0 - outer.x * outer.y);
+    float2 wr = weight * f, wl = weight - wr;
     float4 centre = hdrTex.SampleLevel(sampClamp, c, 0);
-    float4 lr = w0.x * hdrTex.SampleLevel(sampClamp, float2(l.x, c.y), 0)
-              + w3.x * hdrTex.SampleLevel(sampClamp, float2(h.x, c.y), 0);
-    float4 tb = w0.y * hdrTex.SampleLevel(sampClamp, float2(c.x, l.y), 0)
-              + w3.y * hdrTex.SampleLevel(sampClamp, float2(c.x, h.y), 0);
-    float4 col = (mid.x * mid.y * centre + mid.x * tb + mid.y * lr)
-               / (mid.x + mid.y - mid.x * mid.y);
+    float4 detail = centre * (weight.x + weight.y)
+                  - wl.x * hdrTex.SampleLevel(sampClamp, float2(l.x, c.y), 0)
+                  - wr.x * hdrTex.SampleLevel(sampClamp, float2(h.x, c.y), 0)
+                  - wl.y * hdrTex.SampleLevel(sampClamp, float2(c.x, l.y), 0)
+                  - wr.y * hdrTex.SampleLevel(sampClamp, float2(c.x, h.y), 0);
     // Bound overshoot at white foam, leaf edges and glints.
     float4 limit = min(0.04, centre * 0.30);
-    return centre + clamp(col - centre, -limit, limit);
+    return centre + clamp(detail, -limit, limit);
 }
 
 [shader("fragment")]
 float4 post_resolve_main(PostVSOut i) : SV_Target {
     float4 c;
-    if (u.p9.z > 1.5) c = reconstruct(i.uv);
-    else c = hdrTex.SampleLevel(sampClamp, i.uv, 0);
-    return present(c, i.uv);
+    if (u.p9.z <= 1.5) {
+        c = hdrTex.SampleLevel(sampClamp, i.uv, 0);
+    } else if (u.p4.z <= 0.0) {
+        // Film grain alone consumes luminance. This branch is uniform
+        // across the frame and lets the filter read and blend RGB only.
+        c = float4(reconstruct(i.uv).rgb, 0.0);
+    } else {
+        c = reconstruct(i.uv);
+    }
+    return present(c, i);
 }

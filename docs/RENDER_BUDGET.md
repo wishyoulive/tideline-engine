@@ -207,6 +207,40 @@ Run `python3 tests/upscale.py` for odd extents, both filters, automatic
 selection, grain, underwater rendering and native pixel equality. The
 test also checks Vulkan diagnostics when validation layers are available.
 
+### Matched measurements of the display shaders
+
+The new cubic filter combines its negative weights and normalises them
+once. With grain off, only RGB needs interpolation. The native path
+specialises sun shafts for each tap count and discards lens contributions
+below the representable range. No extra image memory is required.
+
+These RX 640 timings compare the original shaders at `663163a` with
+the revised ones. The test alternated the two pipelines in both orders
+and used identical source textures. It took the median of 10 to 14
+Vulkan timestamps after settling. The scene was Golden Shore, seed 1337,
+quality 1, with reflections and bloom at 25% per axis.
+
+| Pass | Scene → output | Original ms | Revised ms |
+| --- | --- | ---: | ---: |
+| Native post | 3840 × 2160 → 3840 × 2160 | 11.329 | 9.187 |
+| Full-size post | 1920 × 1080 → 7680 × 4320 | 42.956 | 34.506 |
+| Cubic resolve | 960 × 540 → 3840 × 2160 | 2.285 | 1.964 |
+| Cubic resolve | 1920 × 1080 → 7680 × 4320 | 9.361 | 8.079 |
+| Linear resolve | 960 × 540 → 3840 × 2160 | 1.021 | 0.932 |
+| Linear resolve | 1920 × 1080 → 7680 × 4320 | 4.144 | 3.873 |
+
+The resolve timings cover just the final upscaling step. Across 29
+moving-camera frames, 1,932 of 807,783,741 RGB channel values changed
+by one code value in eight bits. The comparison included odd sizes,
+underwater and forest scenes, both filters, a synthetic UI overlay,
+grain and all three quality levels.
+
+With automatic upscaling and a 60 Hz target the **whole frame** median
+including CPU time went from 17.39 to 17.14 ms at 4K and 23.66 to
+22.21 ms at 8K. Each build ran twice for 32 measured frames after 21
+settling frames. Both used 1080 × 608 internally at 4K and 960 × 540
+at 8K. These short headless runs exclude swapchain presentation.
+
 ## Dry inland charts
 
 With `lod.enabled 1` and `lod.dryCoast 1`, an empty GPU ocean grid on a planetary
