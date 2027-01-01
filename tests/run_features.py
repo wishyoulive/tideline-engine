@@ -14,6 +14,8 @@ from build import up_to_date, write_command
 
 OUT = ROOT / "build" / "features"
 AUDIO = ["src/audio/audio.cpp", "src/audio/acoustics.cpp", "src/core/params.cpp"]
+AIR = ["src/sim/atmosphere.cpp", "src/sim/regional_weather.cpp", "src/sim/marine_aerosol.cpp",
+       "src/physics/engine/weather3d.cpp"]
 MOTION = ["src/physics/engine/scene_motion.cpp", "src/physics/engine/rigid_dem.cpp"]
 WORLD = ["src/world/world.cpp", "src/world/rock_gen.cpp", "src/world/planet_stream.cpp", "src/world/drainage.cpp",
          "src/physics/engine/planet.cpp", "src/world/surface_chart.cpp",
@@ -26,8 +28,7 @@ COAST = ["src/physics/engine/coastal.cpp", "src/physics/engine/physics_engine.cp
 CASES = {
     "checkpoint": ["tests/checkpoint.cpp", "src/sim/checkpoint.cpp", "src/core/params.cpp",
                    "src/physics/engine/mechanics.cpp", "src/physics/engine/fabric.cpp", *PLANTS,
-                   "src/physics/engine/fracture_gas.cpp", "src/sim/atmosphere.cpp", "src/sim/marine_aerosol.cpp",
-                   "src/physics/engine/weather3d.cpp",
+                   "src/physics/engine/fracture_gas.cpp", *AIR,
                    "src/physics/engine/carbonate_field.cpp", "src/physics/engine/carbonate.cpp",
                    "-ffunction-sections", "-Wl,--gc-sections"],
     "targets": ["tests/target_budget.cpp"],
@@ -105,8 +106,9 @@ CASES = {
     "droplet_phase": ["tests/droplet_phase.cpp", "src/physics/engine/droplet_phase.cpp",
                       "src/physics/engine/spectral_rt.cpp"],
     "weather_projection": ["tests/weather_projection.cpp", "src/physics/engine/weather3d.cpp"],
-    "atmosphere": ["tests/atmosphere.cpp", "src/sim/atmosphere.cpp", "src/sim/marine_aerosol.cpp", "src/physics/engine/weather3d.cpp"],
-    "aerosol": ["tests/aerosol.cpp", "src/sim/atmosphere.cpp", "src/sim/marine_aerosol.cpp", "src/physics/engine/weather3d.cpp"],
+    "atmosphere": ["tests/atmosphere.cpp", *AIR],
+    "regional_weather": ["tests/regional_weather.cpp", *AIR],
+    "aerosol": ["tests/aerosol.cpp", *AIR],
     "radiometry": ["tests/radiometry.cpp", "src/render/radiometry.cpp", "src/physics/engine/optics.cpp",
                    "src/physics/engine/spectral_rt.cpp"],
     "carbonate": ["tests/carbonate.cpp", "src/physics/engine/carbonate.cpp"],

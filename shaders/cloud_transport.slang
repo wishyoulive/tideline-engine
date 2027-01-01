@@ -21,7 +21,8 @@ float phaseHG(float cosT, float g) {
 // of the delta-scaled phase function, using a forward axis along the
 // computed flux. A path to the eye travels in the opposite ray direction.
 float diffuseSource(float4 transport,float3 dir,float g){
-    float4 moment=climateTex.SampleLevel(sampNoise,transport.xyz,0);
+    float2 ignored;
+    float4 moment=climateField(transport.xyz,true,ignored);
     float3 anisotropy=moment.xyz/max(moment.w,1.e-7);
     float3 forward=anisotropy*(g/(1.+g));
     float mu=-dot(forward,dir);
@@ -194,15 +195,23 @@ float4 marchVolumetricClouds(float3 dir, float3 sd, float3 skyAmb, out float clo
         float3 uvw = climateOrigin + climateDir*t;
         float3 medium = 0;
         float4 transport=0;
+        float2 beam=0;
         if (live) {
-            medium = climateSample(q, uvw, threshold, detail, true,transport);
+            medium = climateSample(q, uvw, threshold, detail, true,transport,beam);
             density = medium.x;
         } else density = cloudDensity(q, threshold, detail);
         if (density > (live ? 1e-6 : 0.001)) {
             float tau = 0.0;
-            if (sd.y > 0.0)
+            // Use the regional grid's mean direct beam away from the
+            // detailed updrafts. Mix transmissions across the transition.
+            float resolved=live && u.skyWeight[2].w>0. ? beam.y : 0.;
+            if (sd.y > 0.0 && resolved<1.)
                 tau = cloudLightDepth(q, dl, threshold, density, sigma, reach, shadowSteps, uvw, climateSun, volume, proceduralOnly);
             float direct = exp(-tau);
+            if(resolved>0.){
+                direct=lerp(direct,beam.x,resolved);
+                tau=-log(max(direct,1.e-7));
+            }
             float t2 = sqrt(direct), t3 = sqrt(t2);
             float powder = 1.0 - exp(-density * sigma * 180.0);
             float scatter = ph * direct + ph2*(t2 - direct) + ph3*(t3 - t2);

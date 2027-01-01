@@ -55,7 +55,18 @@ void Atmosphere::init(const Site& site,const Forcing& f){
     cosine=unit(f.cosine);
     setup();
     setWind(site.wind,site.heading);
-    auto& a=*grid;
+    initializeAir(*grid,site);
+    if(site.regional){
+        surroundings.reset(new RegionalWeather(*grid));
+        auto distant=site;
+        distant.seed^=0x523cada5u;
+        initializeAir(surroundings->coarse,distant);
+    }
+    spray->initialize(*grid,{f.seaSalinity,f.marineFraction,resolved,windFactor()});
+    describe();
+}
+
+void Atmosphere::initializeAir(Model& a,const Site& site){
     a.initializeReferenceState(relativeHumidity,true);
     // The initial maritime profile is specified by water mixing ratios.
     // Only the initial condition uses the seeded horizontal wave spectrum.
@@ -107,8 +118,6 @@ void Atmosphere::init(const Site& site,const Forcing& f){
         for(int j=0;j<=side;++j) for(int i=0;i<side;++i) a.v[a.vidx(i,j,k)]=targetZ*shear;
     }
     a.computeRadiation();
-    spray->initialize(a,{f.seaSalinity,f.marineFraction,resolved,windFactor()});
-    describe();
 }
 
 void Atmosphere::advectBoundary(double dt,double relaxation){
@@ -128,6 +137,8 @@ void Atmosphere::advectBoundary(double dt,double relaxation){
         for(int j=0;j<side;++j) for(int i=0;i<=side;++i) a.u[a.uidx(i,j,k)]+=du;
         for(int j=0;j<=side;++j) for(int i=0;i<side;++i) a.v[a.vidx(i,j,k)]+=dv;
     }
+    // The enclosing grid already supplies upwind air on every layer.
+    if(surroundings) return;
     // Open inflow at the upwind edge of the otherwise periodic patch.
     // Book the accepted external water and sensible enthalpy separately.
     auto inflow=[&](int i,int j,double speed){
@@ -176,7 +187,8 @@ bool Atmosphere::advance(double dt,const Forcing& f){
         for(size_t k=0;k<a.surfaceT.size();++k)
             if(a.surfaceType[k]) a.surfaceT[k]=std::clamp(f.seaC+273.15,265.,323.);
         std::copy(a.surfacePrecip.begin(),a.surfacePrecip.end(),priorPrecip.begin());
-        a.step(h);
+        if(surroundings) surroundings->advance(a,h,f.seaC);
+        else a.step(h);
         drySalt+=spray->step(a,source,h,priorPrecip);
         sum.marineVapourKg+=a.latHeatCol[col]*h*area/w::Lv0;
         sum.marineSensibleJ+=a.sensHeatCol[col]*h*area;
@@ -218,6 +230,9 @@ void Atmosphere::describe(){
     now.solar=a.swDownSurfCol[col];
     now.longwave=a.lwDownSurfCol[col];
     now.optics=a.meanCloudOptics();
+    // A clear local patch may still have cloud on its horizon. Keep
+    // that deck separate from the local biological and solar forcing.
+    now.sky=surroundings && now.optics.cloudFraction==0 ? surroundings->cloudOptics() : now.optics;
     double sumU=0,sumV=0,weight=0;
     for(int k=0;k<side;++k) for(int j=0;j<side;++j) for(int i=0;i<side;++i){
         auto p=a.cellOptics(i,j,k);
@@ -229,7 +244,7 @@ void Atmosphere::describe(){
     }
     now.cloudX=weight>0 ? sumU/weight : u;
     now.cloudZ=weight>0 ? sumV/weight : v;
-    const auto& cl=now.optics;
+    const auto& cl=now.sky;
     double depth=(cl.cloudTopM-cl.cloudBaseM)*cl.cloudFraction;
     now.extinction=depth>0 ? cl.opticalDepth/depth : 0;
     const auto haze=spray->optics(a);
@@ -266,18 +281,19 @@ std::vector<double> Atmosphere::snapshot() const {
     if(!grid) return {};
     auto data=grid->snapshot();
     std::vector<double> result;
-    result.reserve(data.size()+32+MarineAerosol::stateSize);
-    result.push_back(2.);
+    result.reserve(data.size()+32+MarineAerosol::stateSize+(surroundings?RegionalWeather::stateSize:0));
+    result.push_back(surroundings ? 3. : 2.);
     fields(*this,[&](double v,double,double){ result.push_back(v); });
     result.insert(result.end(),data.begin(),data.end());
     result.push_back(now.drySalt);
     result.push_back(now.wetSalt);
     spray->save(result);
+    if(surroundings) surroundings->save(result);
     return result;
 }
 
 bool Atmosphere::restore(std::span<const double> data){
-    if(data.empty() || (data.front()!=1 && data.front()!=2)) return false;
+    if(data.empty() || (data.front()!=1 && data.front()!=2 && data.front()!=3)) return false;
     size_t n=1;
     bool ok=true;
     Atmosphere tmp;
@@ -290,7 +306,14 @@ bool Atmosphere::restore(std::span<const double> data){
     tmp.setup();
     // Version 1 has no salt or salinity history. Preserve its complete
     // water and radiation state and start with a clean aerosol field.
-    if(data.front()==2){
+    if(data.front()==3){
+        constexpr size_t extra=RegionalWeather::stateSize;
+        if(data.size()-n<extra) return false;
+        tmp.surroundings.reset(new RegionalWeather(*tmp.grid));
+        if(!tmp.surroundings->restore(data.last(extra))) return false;
+        data=data.first(data.size()-extra);
+    }
+    if(data.front()>=2){
         constexpr size_t suffix=MarineAerosol::stateSize+2;
         if(data.size()-n<suffix) return false;
         const auto extra=data.last(suffix);
@@ -307,6 +330,7 @@ bool Atmosphere::restore(std::span<const double> data){
         data=data.first(data.size()-suffix);
     }
     if(!tmp.grid->restore(data.subspan(n))) return false;
+    if(tmp.surroundings) tmp.surroundings->coarse.simTime=tmp.grid->simTime;
     tmp.describe();
     *this=std::move(tmp);
     return true;

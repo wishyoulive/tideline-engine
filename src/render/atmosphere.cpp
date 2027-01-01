@@ -76,6 +76,7 @@ void Renderer::resetAtmosphere(){
     site.heading=p.get("wind.angle",0);
     site.nuclei=1e6*p.get("weather.nuclei",100);
     site.variability=p.get("weather.variability",1);
+    site.regional=p.get("weather.regional",0)>.5;
     air.init(site,airForcing());
     airWater=catchment.budget.evaporation+catchment.aquifer.state.transpiredKg;
     airHeat=catchment.budget.airSensibleJ;
@@ -140,7 +141,7 @@ void Renderer::advanceAtmosphere(double dt){
 
 int Renderer::requestedLightSweeps() const {
     auto& p=Params::I();
-    if(!weatherCoupled() || air.now.optics.cloudFraction<.002 || p.get("weather.volume",1)<=0 ||
+    if(!weatherCoupled() || air.now.sky.cloudFraction<.002 || p.get("weather.volume",1)<=0 ||
        lightDir.y<=0 || sunDirIntensity.w<=0) return 0;
     return int(std::round(std::clamp(p.get("weather.lightSweeps",phys::CloudLight::defaultSweeps),
                                      0.,double(phys::CloudLight::maxSweeps))));
@@ -148,7 +149,7 @@ int Renderer::requestedLightSweeps() const {
 
 double Renderer::dropletRadiusM() const {
     return weatherCoupled() && Params::I().get("weather.dropletPhase",1)>.5 ?
-           air.now.optics.liquidRadiusM : 0.;
+           air.now.sky.liquidRadiusM : 0.;
 }
 
 void Renderer::advanceFrameCatchment(double dt){
@@ -160,32 +161,50 @@ void Renderer::advanceFrameCatchment(double dt){
         advanceCatchment(dt);
         return;
     }
-    // Run one lane per worker so lane zero stays on the render thread.
-    // The pool joins both tasks before runoff or staging data is used.
-    simWorkers->parallelFor(simWorkers->size(),[&](int lane,int){
-        if(lane==0) stageAtmosphere();
-        if(lane==1) advanceCatchment(dt);
-    });
+    stageAtmosphere(dt);
 }
 
-void Renderer::stageAtmosphere(){
+void Renderer::stageAtmosphere(double catchmentDt){
     const int sweeps=requestedLightSweeps();
     const double dropletG=sweeps ? phys::DropletPhase::asymmetry(dropletRadiusM()) : .85;
     const V3 delta=lightDir-lightGridSun;
-    if(!climateDirty && lightGridSweeps==sweeps && lightGridG==dropletG && (!sweeps || dot(delta,delta)==0)) return;
+    if(!climateDirty && lightGridSweeps==sweeps && lightGridG==dropletG && (!sweeps || dot(delta,delta)==0)){
+        if(catchmentDt>=0) advanceCatchment(catchmentDt);
+        return;
+    }
     auto& g=*gpu;
     static_assert(Atmosphere::side==8);
-    std::array<F4,2*8*8*8> packed{};
-    std::copy(air.volume.begin(),air.volume.end(),packed.begin());
-    if(sweeps){
-        constexpr phys::CloudLight::Grid grid{8,8,8,Atmosphere::dx,Atmosphere::dz,Atmosphere::dx};
-        const auto b=phys::CloudLight::solve(grid,air.volume,{lightDir.x,lightDir.y,lightDir.z},
-                                            std::span(packed).subspan(air.volume.size()),sweeps,.0005,dropletG);
-        if(Params::I().get("perf.breakdown",0)>.5 && b.incident>0 && headless){
-            std::fprintf(stderr,"[cloud-light] sweeps=%u direct=%.7f diffuse=%.7f absorbed=%.7f pending=%.7f error=%.4g g=%.7f\n",
-                b.sweeps,b.directEscape/b.incident,b.diffuseEscape/b.incident,b.absorbed/b.incident,
-                b.remaining/b.incident,b.imbalance()/b.incident,dropletG);
-        }
+    using Light=phys::CloudLight;
+    std::array<RegionalWeather::Volume,4> packed{};
+    std::array<Light::Budget,2> budgets{};
+    const int grids=air.region() && weatherCoupled() ? 2 : 1;
+    const int jobs=grids+int(catchmentDt>=0);
+    auto compute=[&](int task){
+        if(task==grids){ advanceCatchment(catchmentDt); return; }
+        const auto dx=task ? RegionalWeather::dx : Atmosphere::dx;
+        const Light::Grid grid{8,8,8,dx,Atmosphere::dz,dx};
+        auto& medium=packed[task*2];
+        medium=task ? air.region()->optics(air.volume) : air.volume;
+        if(!sweeps) return;
+        std::array<float,RegionalWeather::cells> beam{};
+        budgets[task]=Light::solve(grid,medium,{lightDir.x,lightDir.y,lightDir.z},
+                                   packed[task*2+1],sweeps,.0005,dropletG,
+                                   task ? std::span<float>(beam) : std::span<float>());
+        // The regional model has no vertical momentum solve. Reserve
+        // the fourth channel for the angular solver's direct beam.
+        if(task) for(size_t c=0;c<beam.size();++c) medium[c].w=beam[c];
+    };
+    // The atmospheric state is immutable throughout this batch. Each
+    // worker writes a separate pair of volumes or the catchment. Join
+    // before touching Vulkan staging memory or feeding runoff downstream.
+    if(jobs>1 && simWorkers && Params::I().get("sim.workers",0)!=1)
+        simWorkers->chunks(jobs,compute);
+    else for(int i=0;i<jobs;++i) compute(i);
+    if(headless && Params::I().get("perf.breakdown",0)>.5) for(int i=0;i<grids;++i){
+        const auto& b=budgets[i];
+        if(b.incident>0) std::fprintf(stderr,"[%s] sweeps=%u direct=%.7f diffuse=%.7f absorbed=%.7f pending=%.7f error=%.4g g=%.7f\n",
+            i ? "regional-light" : "cloud-light",b.sweeps,b.directEscape/b.incident,b.diffuseEscape/b.incident,
+            b.absorbed/b.incident,b.remaining/b.incident,b.imbalance()/b.incident,dropletG);
     }
     lightGridSweeps=sweeps;
     lightGridG=dropletG;
@@ -206,7 +225,7 @@ void Renderer::uploadAtmosphere(VkCommandBuffer cmd){
         VK_ACCESS_SHADER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     VkBufferImageCopy c{};
     c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
-    c.imageExtent={8,8,16};
+    c.imageExtent={8,8,32};
     vkCmdCopyBufferToImage(cmd,climateStaging.handle,climateTex.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&c);
     g.transition(cmd,climateTex,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,

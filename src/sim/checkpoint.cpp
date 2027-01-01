@@ -353,7 +353,7 @@ void region(Archive<reading>& a, R& s, uint32_t version,bool surface){
         // wider range than ordinary actor positions and local inventories.
         uint32_t n=uint32_t(s.atmosphere.size());
         a(n);
-        if(!a.good || n>16384 || s.atmosphere.size()>16384){ a.good=false; return; }
+        if(!a.good || n>Atmosphere::maxState || s.atmosphere.size()>Atmosphere::maxState){ a.good=false; return; }
         if constexpr(reading) s.atmosphere.resize(n);
         a.raw(s.atmosphere.data(),n*sizeof(double));
         if(n && a.good){

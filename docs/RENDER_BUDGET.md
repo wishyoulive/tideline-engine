@@ -10,6 +10,7 @@ texture estimate, memory budget and chosen dimensions at startup and on changes.
 | `render.upscale` | 3 | At scale 0.8 and below, select 0 for full-size post, 1 linear, 2 cubic or 3 automatic. |
 | `render.targetFps` | 60 viewer, 0 headless | GPU time target. Set 0 for fixed resolution. |
 | `render.cloudScale` | 0 | Auto selects 0.5 with adaptive scaling or 1 otherwise. A fixed value of 0.25–1 scales only cloud radiance and transmission. |
+| `weather.regional` | 0 | Add a [32 km grid](REGIONAL_WEATHER.md) when creating new regions. The wider weather and light fields cost extra on both CPU and GPU. |
 | `render.rayTracing` | 0 | [Local ray-query contact shadows and sky visibility](RAY_LIGHTING.md). |
 | `render.indirect` | 3 | [Diffuse colour and contact shading](LOCAL_LIGHT.md). Choose 0 off, 1 short, 2 detailed or 3 by quality. |
 | `render.rayMiB` | 64 | Working budget for local ray geometry, acceleration data and build buffers. |
@@ -51,6 +52,43 @@ a 60 Hz simulation rate after 72 warmup frames. It included contact, plant and
 sound geometry updates and excluded window presentation, UI and audio mixing.
 Separate 240-step tests of the momentum diffusion changes saved 0.28–0.31 ms
 per atmospheric tick across five wind, moisture and temperature settings.
+
+## Sky lighting cost
+
+The renderer picks a shader for a procedural sky, an 8 km live grid or a
+32 km nested grid. The generic shader also handles the other two cases if
+their specialized pipelines fail to compile. The procedural sky can issue
+three independent shadow probes together at medium quality. It keeps
+the same integration order and sample positions.
+
+On a Radeon RX 640, specializing the procedural pass brought the main sky
+from 38.08 to 25.88 ms at native 3840 × 2160. A second test interleaved
+the old and new probe schedules for ten frames each. Sky time fell from
+26.48 to 25.23 ms on the beach and from 69.48 to 65.28 ms under dense
+cloud. All 24 image comparisons matched byte for byte.
+
+Here are separate costs for the three modes with the new water and forest
+shaders. Times are medians of 24 GPU timestamps in milliseconds on Linux
+RADV, seed 1337, preset 1, 8 warmup frames, full-size sky and half-size
+reflection at 4K. All tests exclude window presentation.
+
+| Mode | Sky | Reflected sky | Whole GPU frame |
+| --- | ---: | ---: | ---: |
+| Manual | 25.43 | 6.20 | 113.82 |
+| Live 8 km | 45.25 | 11.36 | 141.32 |
+| Live 32 km | 72.64 | 16.90 | 177.84 |
+
+The regional option keeps detailed billows at long range. An earlier
+version traced local shadow rays through the entire outer grid at a cost
+of 96.81 ms for the sky alone. The current version reuses the regional
+light solver's direct beam and keeps local detail where the grids overlap.
+For interactive use, try adaptive resolution or a half-size sky first.
+
+```sh
+build/tideline --seed 1337 --preset 1 --width 3840 --height 2160 --warmup 8 --bench 24 --exec "set perf.breakdown 1"
+build/tideline --live --seed 1337 --preset 1 --width 3840 --height 2160 --warmup 8 --bench 24 --exec "set perf.breakdown 1"
+build/tideline --live --seed 1337 --preset 1 --width 3840 --height 2160 --warmup 8 --bench 24 --exec "set perf.breakdown 1; set weather.regional 1"
+```
 
 ## Policy
 

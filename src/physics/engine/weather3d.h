@@ -262,6 +262,16 @@ struct EnergyDiagnostics {
     double total = 0.0;              // kinetic + potentialEffective + internal + latent + precipLatent
 };
 
+// Optional scalar exchange along a periodic flow line. The outward
+// concentration and the returning one can differ when the streamline
+// extends through an enclosing grid. The velocity is signed towards
+// increasing indices. The weight is that stage's share of the time step.
+struct TracerBoundary {
+    using Mix=std::array<double,8>; // theta, vapour, liquid, ice, rain, snow, TKE, drops
+    virtual Mix crossing(bool alongX,int line,int k,double speed,double weight,const Mix& outgoing)=0;
+    virtual ~TracerBoundary()=default;
+};
+
 class WeatherModel3D {
 public:
     explicit WeatherModel3D(const WeatherConfig& cfg);
@@ -314,7 +324,9 @@ public:
     double columnWaterKgM2(int i, int j) const;       // vapour+condensate+precip integrated
     double cloudOpticalDepthSW(int i, int j, int band) const;
     CloudOptics cloudOptics(int i, int j) const;
-    CloudOptics meanCloudOptics() const;
+    // Optional one flag per column. A nested grid counts its exterior
+    // columns only, excluding the cells replaced by the finer model.
+    CloudOptics meanCloudOptics(std::span<const bool> include={}) const;
     // Each channel is the vertical optical depth across this cell.
     struct LayerOptics { double liquid, ice, rain, snow; };
     LayerOptics cellOptics(int i,int j,int k) const {
@@ -341,7 +353,7 @@ public:
     void computeEddyDiffusivities(); // fills km, kh, ke arrays (cell centres)
 
     // ------------------------------------------------ time integration
-    void step(double dt);
+    void step(double dt,TracerBoundary* outer=nullptr);
     double stableTimeStep() const;   // recommended stable dt from current state
     double maxCfl() const;           // max(Courant, wave, diffusion, TKE, fall) number
     double maxAbsDivergence() const;
@@ -451,7 +463,8 @@ private:
         std::vector<double>& rate;
     };
     void computeScalarTendencies(const std::vector<double>& uu, const std::vector<double>& vv,
-                                 const std::vector<double>& ww, const std::array<Tracer,8>& fields) const;
+                                 const std::vector<double>& ww, const std::array<Tracer,8>& fields,
+                                 TracerBoundary* outer) const;
     void project(std::vector<double>& uu, std::vector<double>& vv, std::vector<double>& ww,
                  double dt);
     void solvePoisson(std::vector<double>& x, const std::vector<double>& rhs,
@@ -475,7 +488,7 @@ private:
     int resolvedColumn_=-1;
     double resolvedArea_=0;
     LayerOptics layerOptics(int c) const;
-    CloudOptics summarizeOptics(int first, int end) const;
+    CloudOptics summarizeOptics(int first,int end,std::span<const bool> include={}) const;
     std::vector<double> stateHeader() const;
 
     // radiation helpers

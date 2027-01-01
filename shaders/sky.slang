@@ -27,11 +27,11 @@ SkyVSOut sky_vs_main(uint vid : SV_VertexID) {
     return o;
 }
 
+// Mode zero also handles every volume setting on a device where an
+// optional specialized pipeline failed to compile.
+[[vk::constant_id(0)]] const uint SKY_MODE = 0;
+#define TIDELINE_SKY_PASS
 #include "cloud_transport.slang"
-
-// Omit the finite weather grid from both view and light rays when the
-// published volume weight is zero. The default handles every weight.
-[[vk::constant_id(0)]] const uint PROCEDURAL_SKY = 0;
 
 // A jagged, world-anchored discharge projected onto a vertical plane through
 // the ground strike. The mirrored camera sees the same channel and cloud glow.
@@ -99,7 +99,7 @@ float4 skyRadiance(float3 dir, float3 sunRad) {
         float3 ambient = clearSkyAmbientUp(skyTex, sampSky) * u.p16.w;
         col = shadedHaze(col, ambient, up);
         float deckT;
-        float4 cl = marchVolumetricClouds(dir, sd, ambient, deckT, CLOUD_CUTOFF, PROCEDURAL_SKY != 0);
+        float4 cl = marchVolumetricClouds(dir, sd, ambient, deckT, CLOUD_CUTOFF, SKY_MODE == 1);
         col = col * (1.0 - cl.a) + cl.rgb;
         cloudT *= deckT;
     }

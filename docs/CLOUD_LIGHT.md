@@ -91,6 +91,15 @@ illumination through the detailed cloud edge separately. The optical share
 of local cells determines the crossfade into the distant procedural deck.
 The direct solar disc still uses the fine transmittance along the view ray.
 
+With [regional weather](REGIONAL_WEATHER.md), two workers can solve local
+and regional lighting independently while the catchment advances. The
+shared 8 × 8 × 32 image contains four contiguous 8³ blocks of RGBA32F.
+The first two store local extinction and diffuse moments. The last two
+store their regional counterparts. The regional grid has no vertical
+velocity solve so the fourth extinction channel carries the mean direct
+beam. It lets distant cells use the transport solution for both direct
+and diffuse light. Each grid reports a separate budget.
+
 This is an angular approximation on a coarse, open grid. Diffuse light
 from outside the grid, ground reflection, sky light, the high ice veil
 and subcell variations use separate estimates. The flux diagnostic covers

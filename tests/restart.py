@@ -24,12 +24,14 @@ def compare(a, b):
     return size
 
 
-def check(folder, gpu, live):
+def check(folder, gpu, live, regional=False):
     name = "gpu" if gpu else "cpu"
     if live:
-        name += "-live"
+        name += "-regional" if regional else "-live"
     common = ["--width", "320", "--height", "180", "--validate"]
     weather = "set weather.timeScale 6; set sky.clouds 0.55" if live else "set weather.precipitation 0.3"
+    if regional:
+        weather += "; set weather.regional 1"
     forcing = (f"set physics.gpu {gpu}; set ocean.swell 1.21; set wind.speed 6.7; "
                f"set swash.foam.initGb 0.00003; {weather}")
     initial = ["--seed", "1337", "--warmup", "2", "--preset", "3", "--exec"]
@@ -81,6 +83,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path)
     parser.add_argument("--live", action="store_true", help="Include live weather and its coupling to the coast")
+    parser.add_argument("--regional", action="store_true", help="Add the 32 km weather domain and enable live weather")
     parser.add_argument("--backend", choices=["gpu", "cpu", "both"], default="both")
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
@@ -88,4 +91,4 @@ if __name__ == "__main__":
         out.mkdir(exist_ok=True, parents=True)
         for mode in (1, 0):
             if args.backend in ("both", "gpu" if mode else "cpu"):
-                check(out, mode, args.live)
+                check(out, mode, args.live or args.regional, args.regional)

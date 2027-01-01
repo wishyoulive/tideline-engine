@@ -82,16 +82,26 @@ int main(){
     constexpr S::Grid grid{8,8,8,1000,375,1000};
     constexpr int cells=8*8*8;
     std::array<F4,cells> water{},first{},refined{},again{};
-    auto clear=S::solve(grid,water,{.45,.64,.711},first,12);
+    std::array<float,cells> direct;
+    auto clear=S::solve(grid,water,{.45,.64,.711},first,12,.0005,.85,direct);
     audit(clear,first);
     assert(clear.incident>0 && clear.directEscape>0 && !clear.diffuseEscape && !clear.sweeps);
     for(auto m:first) assert(!m.w);
+    for(float t:direct) assert(t==1.f);
+    assert(!S::solve(grid,water,{0,1,0},first,12,.0005,.85,std::span(direct).first(cells-1)).valid);
+    assert(S::solve(grid,water,{0,-1,0},first,12,.0005,.85,direct).valid);
+    for(float t:direct) assert(t==0.f);
     // A vertical beam is a chain of exact homogeneous slabs. Delta
     // decomposition removes forward events from transport extinction.
     for(auto& c:water) c={.001f,0,0,0};
-    auto beam=S::solve(grid,water,{0,3,0},first,0);
+    auto beam=S::solve(grid,water,{0,3,0},first,0,.0005,.85,direct);
     audit(beam,first);
     double beta=water[0].x*(1.-.999*.85*.85);
+    for(int i=0;i<cells;++i){
+        double tau=beta*grid.dy;
+        double mean=std::exp(-(7-i/64)*tau)*(-std::expm1(-tau))/tau;
+        assert(std::abs(direct[i]-mean)<1.e-7);
+    }
     assert(std::abs(beam.directEscape/beam.incident-std::exp(-beta*3000))<1.e-13);
     assert(!beam.sweeps && beam.absorbed>0 && beam.remaining>0);
     const auto largeDrops=S::solve(grid,water,{0,1,0},again,0,0,.88);

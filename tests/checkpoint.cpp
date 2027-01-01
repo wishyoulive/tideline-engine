@@ -1,4 +1,5 @@
 #include "sim/checkpoint.h"
+#include "sim/atmosphere.h"
 #include "core/pack.h"
 #include <cassert>
 #include <cstdio>
@@ -48,7 +49,34 @@ static void collapsedRoof(){
     c.membrane.nodes.front().pos.y+=0.02;
     assert(!s.save("restored.sav") && resume.load("restored.sav"));
 }
+static void regionalStorm(){
+    Atmosphere air,replay;
+    Atmosphere::Site site;
+    site.regional=true;
+    site.cover=.51;
+    air.init(site,{});
+    assert(air.advance(.1,{}));
+    Checkpoint s,loaded;
+    s.planet=true;
+    s.sector=surfaceRegionTag;
+    s.earthworks.volume[s.sector][2821]=-.25;
+    s.atmosphere=air.snapshot();
+    for(int i=1;i<6;++i){
+        assert(s.prepareRegion(surfaceRegionTag+i));
+        s.enterRegion(surfaceRegionTag+i);
+    }
+    assert(s.save("storm.sav") && loaded.load("storm.sav"));
+    assert(loaded.prepareRegion(surfaceRegionTag));
+    loaded.enterRegion(surfaceRegionTag);
+    assert(loaded.atmosphere==air.snapshot() && replay.restore(loaded.atmosphere));
+    assert(air.advance(.1,{}) && replay.advance(.1,{}) && air.snapshot()==replay.snapshot());
+    loaded.atmosphere.pop_back();
+    assert(!loaded.save("storm.sav"));
+    std::remove("storm.sav");
+}
+
 int main(){
+    regionalStorm();
     collapsedRoof();
     {
         Checkpoint high,readback;

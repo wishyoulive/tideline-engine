@@ -516,7 +516,11 @@ void Renderer::shutdown(){
     pipeRiver=VK_NULL_HANDLE;
     gpu->destroyBuffer(riverVB);
     gpu->destroyBuffer(riverIB);
-    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeSkyProcedural,pipeLayerProcedural,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeBounce,pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,pipeFusedCoast,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
+    for(auto p:{pipeGrip,pipeWeave,pipeSky,pipeSkyLayer,pipeSkyResolve,pipeSkyProcedural,pipeLayerProcedural,
+                pipeSkyLocal,pipeLayerLocal,pipeTerrain,pipeTerrainAir,pipeTerrainMirror,pipeRock,pipeDepth,
+                pipeTerrainDepth,pipeOcean,pipeOceanCover,pipeParticles,pipePost,pipePostScene,pipeBounce,
+                pipeResolve,pipeBloomPre,pipeBloomH,pipeBloomV,pipeSkyGen,pipeSim,pipeSwash,pipeShore,
+                pipeFusedCoast,pipeCoastTiles,pipeDisplay,pipeFoliage,pipeFoliageDepth})
         if(p) vkDestroyPipeline(gpu->device,p,nullptr);
     for(auto rp:{shadowRP,reflRP,mainRP,ldrRP,postSceneRP}) if(rp) vkDestroyRenderPass(gpu->device,rp,nullptr);
     for(auto fb:{fbShadow,fbRefl,fbMain,fbLdr,fbPostScene,fbBounce,fbSkyMain,fbSkyMirror}) if(fb) vkDestroyFramebuffer(gpu->device,fb,nullptr);
@@ -736,9 +740,9 @@ void Renderer::createImages(int width, int height){
     footprintStamps = 0;
     // 3D tileable cloud shape/detail volume (64^3 RGBA8): R=base fbm, G=mid fbm/billow,
     // B=inverted 3D Worley puffs, A=high-frequency erosion detail. Generated once on CPU.
-    climateTex=g.createImage3D(8,8,16,VK_FORMAT_R32G32B32A32_SFLOAT,
+    climateTex=g.createImage3D(8,8,32,VK_FORMAT_R32G32B32A32_SFLOAT,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
-    climateStaging=g.createBuffer(2*sizeof(air.volume),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
+    climateStaging=g.createBuffer(4*sizeof(air.volume),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VMA_MEMORY_USAGE_CPU_TO_GPU,true);
     if(!climateTex.image || !climateStaging.mapped) return;
     climateDirty=true;
     g.immediateSubmit([&](VkCommandBuffer cmd){uploadAtmosphere(cmd);});
@@ -1698,13 +1702,15 @@ void Renderer::createPipelines(){
     };
     pipeSky=makeSky(false,nullptr);
     pipeSkyLayer=makeSky(true,nullptr);
-    // Keep the full shader available for live weather and as a fallback
-    // if either optional pipeline cannot be created on this device.
-    const uint32_t procedural=1;
-    VkSpecializationMapEntry skyKey{0,0,sizeof(procedural)};
-    VkSpecializationInfo skySpec{1,&skyKey,sizeof(procedural),&procedural};
+    // Keep the full shader for regional weather and as a fallback.
+    uint32_t mode=1;
+    VkSpecializationMapEntry skyKey{0,0,sizeof(mode)};
+    VkSpecializationInfo skySpec{1,&skyKey,sizeof(mode),&mode};
     pipeSkyProcedural=makeSky(false,&skySpec);
     pipeLayerProcedural=makeSky(true,&skySpec);
+    mode=2;
+    pipeSkyLocal=makeSky(false,&skySpec);
+    pipeLayerLocal=makeSky(true,&skySpec);
     pipeSkyResolve=g.makeGraphics(mainRP,scenePipeLayout,sSkyVS,"sky_vs_main",sSkyResolve,"sky_resolve_main",b0,a0,
                               VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,0,true,false,VK_COMPARE_OP_LESS_OR_EQUAL,VK_CULL_MODE_NONE,1,true);
     // Same SPIR-V and attributes for all passes. Bake the camera class into the
@@ -2197,7 +2203,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
             (float)P.get("render.sharpness", 0.35));
     if(weatherCoupled()){
         const auto& out=air.now;
-        const auto& c=out.optics;
+        const auto& c=P.get("weather.volume",1)>0 ? out.sky : out.optics;
         // Marine extinction is almost grey across the visible bands.
         // Limit slant length near the horizon for a spherical planet.
         const double cosine=std::max(0.f,d.f[U_SUNDIR][1]);
@@ -2207,6 +2213,7 @@ void Renderer::setCommon(UboData& d, const CameraState& cam, double time, float 
         d.f[U_SPECTRUM][3]=float(out.aerosolExtinction);
         d.f[U_SPECTRUM+2][3]=float(requestedLightSweeps());
         d.f[U_SPECTRUM+3][3]=float(dropletRadiusM()*1.e6);
+        d.f[U_SPECTRUM+9][3]=air.region() ? 1.f : 0.f;
         d.f[U_P3][3]=float(c.cloudFraction);
         if(c.cloudTopM>c.cloudBaseM){
             set4(d,U_P15,c.cloudBaseM,c.cloudTopM,out.cloudX,out.cloudZ);
@@ -2316,6 +2323,7 @@ void Renderer::updateUboBuffers(const CameraState& cam, double time, float dt){
     frame.f[U_SPECTRUM+6][3]=float(bounce);
     hasClouds=frame.f[U_P3][3]>=0.002f;
     proceduralSky=frame.f[U_WEATHER][0]==0.f;
+    localSky=!proceduralSky && frame.f[U_SPECTRUM+9][3]==0.f;
     setRows(frame, U_CLIP0, clipMain);
     g.writeBuffer(uboMain, &frame, sizeof(frame));
     g.writeBuffer(uboSim, &frame, sizeof(frame));
@@ -2754,6 +2762,13 @@ void Renderer::computeBloomAndPost(VkCommandBuffer cmd, bool swapchainTarget){
     tsWrite(cmd, 6);
 }
 
+VkPipeline Renderer::skyPipeline(bool layer) const {
+    VkPipeline choice=VK_NULL_HANDLE;
+    if(proceduralSky) choice=layer ? pipeLayerProcedural : pipeSkyProcedural;
+    else if(localSky) choice=layer ? pipeLayerLocal : pipeSkyLocal;
+    return choice ? choice : (layer ? pipeSkyLayer : pipeSky);
+}
+
 bool Renderer::renderSkyLayer(VkCommandBuffer cmd,bool mirror){
     auto& image=mirror ? skyMirror : skyMain;
     if(!image.view || !hasClouds || (!mirror && lastCamUnder)) return false;
@@ -2769,7 +2784,7 @@ bool Renderer::renderSkyLayer(VkCommandBuffer cmd,bool mirror){
     VkViewport vp{0,0,float(image.w),float(image.h),0,1};
     vkCmdSetViewport(cmd,0,1,&vp);
     vkCmdSetScissor(cmd,0,1,&begin.renderArea);
-    const auto sky=proceduralSky && pipeLayerProcedural ? pipeLayerProcedural : pipeSkyLayer;
+    const auto sky=skyPipeline(true);
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,sky);
     vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,scenePipeLayout,0,1,&ds,0,nullptr);
     vkCmdDraw(cmd,3,1,0,0);
@@ -2990,7 +3005,7 @@ void Renderer::cmdScene(VkCommandBuffer cmd, const CameraState& cam, double time
     const bool fixedTerrain = params.get("render.terrainVariants",1)>0.5 &&
                               params.get("debug.view",0)==0 && params.get("debug.surface",0)==0;
     const bool reflect=!skyOnly && (!inland || riverIndexCount) && params.get("refl.enabled",1)>0;
-    const auto sky=proceduralSky && pipeSkyProcedural ? pipeSkyProcedural : pipeSky;
+    const auto sky=skyPipeline(false);
     const bool layeredMirror=reflect && renderSkyLayer(cmd,true);
     mark(cmd,MirrorLayer);
     // ---- reflection pass (planar mirror): sky + terrain + rocks with mirrored clip matrix

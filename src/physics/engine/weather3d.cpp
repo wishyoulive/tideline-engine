@@ -1194,7 +1194,8 @@ void WeatherModel3D::applyDiffusionTendencyScalar(const std::vector<double>& s,
 // 9. Conservative MUSCL scalar advection
 // ============================================================================
 void WeatherModel3D::computeScalarTendencies(const std::vector<double>& uu, const std::vector<double>& vv,
-                                             const std::vector<double>& ww, const std::array<Tracer,8>& fields) const {
+                                             const std::vector<double>& ww, const std::array<Tracer,8>& fields,
+                                             TracerBoundary* outer) const {
     // One velocity and one dry-air density per face transport every scalar.
     // Keep the van Leer limiter separate for each field. An absent phase
     // has exactly zero transport and diffusion (including disabled droplets).
@@ -1202,16 +1203,19 @@ void WeatherModel3D::computeScalarTendencies(const std::vector<double>& uu, cons
     int count=0;
     for(const auto& f:fields){
         f.rate.assign(f.field.size(),0.);
-        if(!std::all_of(f.field.begin(),f.field.end(),[](double q){return q==0;}))
+        // An absent phase can enter from a neighbouring weather cell.
+        if(!f.field.empty() && (outer || !std::all_of(f.field.begin(),f.field.end(),[](double q){return q==0;})))
             active[count++]=&f;
     }
     if(!count) return;
 
     // Carry the previous face along each line. Both neighbours use exactly
     // the same flux, including the wrapped face. No 3D scratch grids.
-    using Flux=std::array<double,8>;
+    using Flux=TracerBoundary::Mix;
     auto sweep=[&](int n,bool periodic,double spacing,int base,int stride,const double* velocity,
-                   auto fluid,bool vertical){
+                   auto fluid,int axis,int line,int level){
+        const bool vertical=axis==2;
+        const bool open=outer && !vertical && periodic;
         auto face=[&](int right){
             Flux out{};
             const int left=right ? right-1 : n-1;
@@ -1220,8 +1224,8 @@ void WeatherModel3D::computeScalarTendencies(const std::vector<double>& uu, cons
             const int up=speed>0 ? left : right;
             const int down=speed>0 ? right : left;
             int prev=speed>0 ? up-1 : up+1;
-            if(prev<0) prev=periodic ? n-1 : up;
-            if(prev>=n) prev=periodic ? 0 : up;
+            if(prev<0) prev=periodic && !open ? n-1 : up;
+            if(prev>=n) prev=periodic && !open ? 0 : up;
             if(!fluid(prev)) prev=up;
             const int u=base+up*stride, d=base+down*stride, p=base+prev*stride;
             const double mass=0.5*(rho0Cell[u]+rho0Cell[d])*speed;
@@ -1233,8 +1237,22 @@ void WeatherModel3D::computeScalarTendencies(const std::vector<double>& uu, cons
             }
             return out;
         };
-        const Flux boundary=periodic ? face(0) : Flux{};
-        Flux incoming=boundary;
+        Flux boundary{},incoming{};
+        if(open && fluid(0) && fluid(n-1)){
+            // First-order donor states at a resolution change. Use one
+            // dry mass flux through both ends and preserve the interior
+            // limited reconstruction. Both Heun stages contribute equally.
+            const double speed=velocity[0];
+            const int donor=base+(speed>0 ? n-1 : 0)*stride;
+            Flux exit{};
+            for(int m=0;m<count;++m) exit[m]=active[m]->field[donor];
+            const Flux entry=outer->crossing(axis==0,line,level,speed,.5,exit);
+            const double mass=speed*rho0Cell[donor];
+            for(int m=0;m<count;++m){
+                incoming[m]=mass*(speed>0 ? entry[m] : exit[m]);
+                boundary[m]=mass*(speed>0 ? exit[m] : entry[m]);
+            }
+        }else if(periodic) incoming=boundary=face(0);
         for(int t=0;t<n;++t){
             const Flux outgoing=t+1<n ? face(t+1) : boundary;
             const int c=base+t*stride;
@@ -1248,13 +1266,13 @@ void WeatherModel3D::computeScalarTendencies(const std::vector<double>& uu, cons
     };
     for(int k=0;k<nz_;++k) for(int j=0;j<ny_;++j)
         sweep(nx_,cfg_.periodicX,dx_,cidx(0,j,k),1,&uu[uidx(0,j,k)],
-              [&](int i){ return k>=kbot[colidx(i,j)]; },false);
+              [&](int i){ return k>=kbot[colidx(i,j)]; },0,j,k);
     for(int k=0;k<nz_;++k) for(int i=0;i<nx_;++i)
         sweep(ny_,cfg_.periodicY,dy_,cidx(i,0,k),nx_,&vv[vidx(i,0,k)],
-              [&](int j){ return k>=kbot[colidx(i,j)]; },false);
+              [&](int j){ return k>=kbot[colidx(i,j)]; },1,i,k);
     for(int j=0;j<ny_;++j) for(int i=0;i<nx_;++i)
         sweep(nz_,false,dz_,cidx(i,j,0),nx_*ny_,&ww[widx(i,j,0)],
-              [&](int k){ return k>=kbot[colidx(i,j)]; },true);
+              [&](int k){ return k>=kbot[colidx(i,j)]; },2,0,0);
 
     for(int m=0;m<count;++m){
         const auto& f=*active[m];
@@ -1824,7 +1842,7 @@ void WeatherModel3D::project(std::vector<double>& uu, std::vector<double>& vv, s
 // ============================================================================
 // 11. Time integration (Heun RK2 + projection, operator-split physics)
 // ============================================================================
-void WeatherModel3D::step(double dt) {
+void WeatherModel3D::step(double dt,TracerBoundary* outer) {
     if (!(dt>0) || !std::isfinite(dt)) return;
     const size_t ncell = cfg_.cells();
     // Ensure the initial velocity field is solenoidal (handles user-supplied initial
@@ -1849,7 +1867,7 @@ void WeatherModel3D::step(double dt) {
     // Diffusivities and the Deardorff source are lagged across both stages.
     for(int stage=0;stage<2;++stage){
         computeMomentumTendency(u1,v1,w1,th1,qv1,qc1,qi1,qr1,qs1,km,kh,tke1,du,dv,dw,dtke,stage==0);
-        computeScalarTendencies(u1,v1,w1,tracers);
+        computeScalarTendencies(u1,v1,w1,tracers,outer);
         for(size_t c=0;c<u1.size();++c) u1[c]+=dt*du[c];
         for(size_t c=0;c<v1.size();++c) v1[c]+=dt*dv[c];
         for(size_t c=0;c<w1.size();++c) w1[c]+=dt*dw[c];
@@ -2758,11 +2776,14 @@ WeatherModel3D::LayerOptics WeatherModel3D::layerOptics(int c) const {
     return o;
 }
 
-CloudOptics WeatherModel3D::summarizeOptics(int first,int end) const {
+CloudOptics WeatherModel3D::summarizeOptics(int first,int end,std::span<const bool> include) const {
     CloudOptics result{};
-    if(end<=first) return result;
+    if(end<=first || (!include.empty() && include.size()!=size_t(nx_*ny_))) return result;
+    int columns=0;
     double liquid=0, ice=0, rain=0, snow=0;
     for(int col=first;col<end;++col) {
+        if(!include.empty() && !include[col]) continue;
+        ++columns;
         int lower=nz_, upper=-1;
         for(int k=kbot[col];k<nz_;++k) {
             const int c=k*(nx_*ny_)+col;
@@ -2787,6 +2808,7 @@ CloudOptics WeatherModel3D::summarizeOptics(int first,int end) const {
             result.cloudFraction+=1;
         }
     }
+    if(!columns) return {};
     if(result.cloudFraction>0){
         result.cloudBaseM/=result.cloudFraction;
         result.cloudTopM/=result.cloudFraction;
@@ -2794,7 +2816,7 @@ CloudOptics WeatherModel3D::summarizeOptics(int first,int end) const {
     result.liquidRadiusM=radiusOf(result.liquidPathKgM2,WaterDensity,liquid);
     result.iceRadiusM=radiusOf(result.icePathKgM2,IceDensity,ice);
     result.rainRadiusM=radiusOf(result.rainPathKgM2,WaterDensity,rain);
-    const double inv=1.0/(end-first);
+    const double inv=1.0/columns;
     result.cloudFraction*=inv;
     result.opticalDepth=(liquid+ice)*inv;
     result.precipOpticalDepth=(rain+snow)*inv;
@@ -2813,8 +2835,8 @@ CloudOptics WeatherModel3D::cloudOptics(int i,int j) const {
     return summarizeOptics(col,col+1);
 }
 
-CloudOptics WeatherModel3D::meanCloudOptics() const {
-    return summarizeOptics(0,nx_*ny_);
+CloudOptics WeatherModel3D::meanCloudOptics(std::span<const bool> include) const {
+    return summarizeOptics(0,nx_*ny_,include);
 }
 
 double WeatherModel3D::cloudOpticalDepthSW(int i, int j, int band) const {

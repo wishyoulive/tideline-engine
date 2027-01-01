@@ -134,6 +134,7 @@ static void defineParams(bool interactive){
     P.define("weather.airTempC", -100.0, "C", "Air temperature (-100 live, snow below -1, rain above 2)", -100.0, 60.0);
     P.define("weather.live", -1, "1", "Prognostic atmosphere (-1 for interactive only, 0 off, 1 always)", -1, 1);
     P.define("weather.volume", 1, "1", "Resolved 3D cloud extinction contribution", 0, 1);
+    P.define("weather.regional",0,"1","Create a 32 km weather domain around the local 8 km grid in new regions",0,1);
     P.define("weather.dropletPhase", 1, "1", "Scatter sunlight by the live distribution of droplet sizes", 0, 1);
     P.define("weather.lightSweeps", phys::CloudLight::defaultSweeps, "1",
              "Diffuse cloud light sweeps per weather update (0 = local approximation)", 0, phys::CloudLight::maxSweeps);
@@ -667,6 +668,13 @@ int main(int argc, char** argv){
         fprintf(stderr,"[atmosphere] t=%.3f cover=%.6g base_m=%.2f top_m=%.2f tau=%.6g radius_um=%.5g solar_wm2=%.5g air_c=%.5g humidity=%.5g rain_mm=%.9g snow_mm=%.9g evap_kg=%.8g sensible_j=%.8g\n",
                 a.elapsed(),c.cloudFraction,c.cloudBaseM,c.cloudTopM,c.opticalDepth,c.liquidRadiusM*1e6,
                 a.now.solar,a.now.airC,a.now.humidity,a.sum.liquidKgM2,a.sum.snowKgM2,a.sum.localVapourKg,a.sum.localSensibleJ);
+        if(const auto* region=a.region()){
+            const auto b=region->budget();
+            const auto deck=region->cloudOptics();
+            fprintf(stderr,"[regional] t=%.3f cover=%.6g tau=%.6g airborne_kg=%.10g precip_kg=%.10g surface_kg=%.10g into_local_kg=%.10g into_local_j=%.10g\n",
+                    a.elapsed(),deck.cloudFraction,deck.opticalDepth,b.airKg,b.precipKg,
+                    b.fromSurfaceKg,b.intoFineKg,b.intoFineJ);
+        }
         const auto salt=a.aerosolBudget();
         fprintf(stderr,"[aerosol] salt_ug_m3=%.8g extinction_m1=%.8g tau=%.8g emitted_kg=%.8g dry_kg=%.8g wet_kg=%.8g error_kg=%.6g\n",
                 a.now.saltUgM3,a.now.aerosolExtinction,a.now.aerosolOpticalDepth,

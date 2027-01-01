@@ -258,6 +258,9 @@ version.
   Vulkan captures check the golden-shore boulder in backlight and direct sun.
 - [x] [Wind-driven spray, moving foam and reflective wet sand](docs/SURF_OPTICS.md),
   [multiple scattering and cloud droplet spectra](docs/CLOUD_LIGHT.md).
+- [x] [Two-way regional weather and lighting](docs/REGIONAL_WEATHER.md) around
+  the active coast. Start with `--live --exec "set weather.regional 1"` to
+  enable the 32 km grid. The 8 km grid remains the default.
 - [x] [Shorebird hunting and flight](docs/SHOREBIRDS.md), [canopy competition and
   regeneration](docs/SUCCESSION.md), and [camp storage, crafting, drinking and illness](docs/FIELD_PACK.md).
 
@@ -271,8 +274,8 @@ version.
   `releases/tideline.exe` + `releases/README.txt` (release binary is still the older build).
 - [ ] Re-run the suites and refresh verification numbers in `docs/PHYSICS_REBUILD.md` and
   `docs/SHORELINE.md`.
-- [ ] Extend the local weather, reaction and light solvers to larger domains and test
-  arbitrary-length planetary routes with nested resolutions.
+- [ ] Extend reactive transport across the weather grids. Test water and
+  vegetation continuity over longer routes and across terrain resolutions.
 - [ ] Expand the camp economy to settlements, add more species and continue the
   long-term research backlog.
 

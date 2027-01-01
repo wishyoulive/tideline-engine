@@ -88,10 +88,17 @@ float cloudDensity(float3 q, float threshold, float detail) {
 
 // The atmospheric grid holds liquid, ice and precipitation extinction
 // (inverse metres), and the vertical air velocity in metres per second.
-// Texture axes are world x, world z, altitude. The first eight layers
-// contain weather, the next eight hold the diffuse radiation moments.
-// Both bricks are finite. Never interpolate across the common face.
+// Texture axes are world x, world z, altitude. Each 8-layer weather
+// volume is followed by its angular moments. Fine and coarse volumes
+// share their physical centre and vertical coordinates.
 [[vk::binding(32,0)]] Texture3D<float4> climateTex;
+
+float regionalWeather() {
+#ifdef TIDELINE_SKY_PASS
+    if (SKY_MODE == 2) return 0.;
+#endif
+    return u.skyWeight[9].w;
+}
 
 float3 climateCoord(float3 wp) {
     float2 xz = wp.xz - u.p15.zw * u.weather.w;
@@ -102,42 +109,64 @@ float3 climateDelta(float3 direction) {
     return float3(direction.xz*(1.0/8000.0), direction.y*(1.0/3000.0));
 }
 
+float4 climateField(float3 lookup,bool light,out float2 beam) {
+    // Interpolate between the resolutions over the last kilometre of
+    // the local volume. Keep every tap inside its own texture brick.
+    float2 d=abs(lookup.xy-.5);
+    float weight=regionalWeather()*smoothstep(.3125,.4375,max(d.x,d.y));
+    float h=clamp(lookup.z,.0625,.9375)*.25+(light ? .25 : 0.);
+    float2 regional=(lookup.xy-.5)*.25+.5;
+    float3 uvw=float3(clamp(lookup.xy,.0625,.9375),h);
+    float3 outerUVW=float3(clamp(regional,.0625,.9375),h+.5);
+    float4 local=climateTex.SampleLevel(sampNoise,weight>=1. ? outerUVW : uvw,0);
+    beam=float2(local.w,weight);
+    if(weight<=0.) return local;
+    if(weight>=1.) {
+        if(!light) local.w=0.;
+        return local;
+    }
+    float4 outer=climateTex.SampleLevel(sampNoise,outerUVW,0);
+    beam=float2(outer.w,weight);
+    // Regional vertical motion is unresolved. The weather brick stores
+    // the cell-mean sunlight in its place. The angular brick stores power.
+    if(!light) outer.w=0.;
+    return lerp(local,outer,weight);
+}
+
+float3 distantExtinction(float3 q, float threshold, float detail, bool fine) {
+    float value = fine ? cloudDensity(q, threshold, detail) : cloudBulkDensity(q, threshold);
+    float bulk = log(1.0 + 112.0*u.p16.x) * (1.0/112.0);
+    return float3(value * lerp(u.p16.x, bulk, u.weather.x), 0, 0);
+}
+
 // Total, ice and precipitation extinction. The light probes need only
 // the first component and can discard the phase calculation entirely.
 float3 climateSample(float3 q, float3 uvw, float threshold, float detail, bool fine,
-                     out float4 transport) {
+                     out float4 transport,out float2 beam) {
     transport=0;
+    beam=0;
     // Rounded footprint. Warping the interior transition with the same eddies
     // as the condensate keeps an edge from cutting arcs into distant clouds.
     float2 d = 2.0*uvw.xy - 1.0;
+    d *= lerp(1.0,.25,regionalWeather());
     d *= d;
     float radius4 = dot(d, d);
-    float blend = 0.0;
-    float4 a = 0;
-    float3 p = 0;
+    if (radius4 >= 0.94) return distantExtinction(q, threshold, detail, fine);
     float time = cloudTime();
-    if (radius4 < 0.94) {
-        p = float3(0.8*q.x + 0.6*q.z, 0.129*q.y - time*0.000037, 0.8*q.z - 0.6*q.x);
-        p = p*1.6 + float3(0.32, 0.81, 0.46);
-        a = cloudShapeTex.SampleLevel(sampNoise, p, 0) - 0.5;
-        radius4 += (a.r + a.b)*radius4*(0.94 - radius4);
-        blend = u.weather.x * (1.0 - smoothstep(0.11, 0.94, radius4));
-    }
+    float3 p = float3(0.8*q.x + 0.6*q.z, 0.129*q.y - time*0.000037, 0.8*q.z - 0.6*q.x);
+    p = p*1.6 + float3(0.32, 0.81, 0.46);
+    float4 a = cloudShapeTex.SampleLevel(sampNoise, p, 0) - 0.5;
+    radius4 += (a.r + a.b)*radius4*(0.94 - radius4);
+    float blend = u.weather.x * (1.0 - smoothstep(lerp(.11,.52,regionalWeather()), 0.94, radius4));
     float3 farField = 0;
-    if (blend < 1.0) {
-        float value = fine ? cloudDensity(q, threshold, detail) : cloudBulkDensity(q, threshold);
-        float bulk = log(1.0 + 112.0*u.p16.x) * (1.0/112.0);
-        farField.x = value * lerp(u.p16.x, bulk, u.weather.x);
-    }
+    if (blend < 1.0) farField = distantExtinction(q, threshold, detail, fine);
     if (blend <= 0.0) return farField;
     float3 lookup = uvw + a.rbg*float3(0.126, 0.126, 0.077);
     // A small curl on cell boundaries avoids straight vertical cutoffs.
     lookup += a.w * float3(0.021, -0.017, 0.012);
-    // The shared noise sampler repeats. Keep all taps between cell centres.
-    lookup=clamp(lookup,0.0625,0.9375);
-    lookup.z*=.5;
-    float4 water = climateTex.SampleLevel(sampNoise, lookup, 0);
-    transport=float4(lookup+float3(0,0,.5),blend);
+    float4 water=climateField(lookup,false,beam);
+    beam.y*=blend;
+    transport=float4(lookup,blend);
     float cloud = max(water.x + water.y, 0.0);
     float3 resolved = float3(water.z, 0.0, water.z);
     if (cloud > 0.0) {
@@ -186,7 +215,8 @@ float3 climateSample(float3 q, float3 uvw, float threshold, float detail, bool f
 
 float3 climateExtinction(float3 q, float3 uvw, float threshold, float detail, bool fine) {
     float4 ignored;
-    return climateSample(q,uvw,threshold,detail,fine,ignored);
+    float2 beam;
+    return climateSample(q,uvw,threshold,detail,fine,ignored,beam);
 }
 
 // Under a weather deck some of the beam that illuminates distant marine

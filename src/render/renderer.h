@@ -196,7 +196,9 @@ private:
     VkFramebuffer fbSkyMain=VK_NULL_HANDLE,fbSkyMirror=VK_NULL_HANDLE;
     VkPipeline pipeSkyLayer=VK_NULL_HANDLE, pipeSkyResolve=VK_NULL_HANDLE;
     VkPipeline pipeSkyProcedural=VK_NULL_HANDLE, pipeLayerProcedural=VK_NULL_HANDLE;
-    bool hasClouds=false, proceduralSky=false;
+    VkPipeline pipeSkyLocal=VK_NULL_HANDLE, pipeLayerLocal=VK_NULL_HANDLE;
+    VkPipeline skyPipeline(bool layer) const;
+    bool hasClouds=false, proceduralSky=false, localSky=false;
     bool renderSkyLayer(VkCommandBuffer cmd, bool mirror);
     Img swashTex[2], bedTex[2];   // ping-pong RGBA32F: state (h,qx,qy,F) and bed (wet,sed,stranded,0)
     Img foamTex[2], foamAuxTex[2]; // ping-pong RGBA32F foam population (Ft,Fr,Gb,Nb) + aux (dx,dz,Ns,age)
@@ -235,7 +237,7 @@ private:
     Atmosphere::Forcing airForcing() const;
     void resetAtmosphere();
     void advanceAtmosphere(double dt);
-    void stageAtmosphere();
+    void stageAtmosphere(double catchmentDt=-1);
     void uploadAtmosphere(VkCommandBuffer cmd);
     Img cloudShapeTex;           // 64^3 RGBA8 tileable 3D cloud shape/billow/detail volume
     Buf terrainVB, terrainIB, oceanVB, oceanIB, rockVB, rockIB;

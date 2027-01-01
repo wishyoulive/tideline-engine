@@ -132,12 +132,14 @@ bool sane(double v){return std::isfinite(v) && v>=0;}
 } // namespace
 
 CloudLight::Budget CloudLight::solve(Grid grid,std::span<const F4> extinction,Vec3 toSun,
-                                     std::span<F4> light,unsigned sweeps,double tolerance,double dropletG){
+                                     std::span<F4> light,unsigned sweeps,double tolerance,double dropletG,
+                                     std::span<float> transmission){
     const auto [nx,ny,nz,dx,dy,dz]=grid;
     const auto count=light.size();
     if(nx<=0 || ny<=0 || nz<=0 || !sane(dx) || !sane(dy) || !sane(dz) ||
        std::min({dx,dy,dz})<1.e-6 || std::max({dx,dy,dz})>1.e8 ||
        count!=extinction.size() || count>16777216 || count==0 ||
+       (!transmission.empty() && transmission.size()!=count) ||
        count%nx || count/nx%nz || count/nx/nz!=size_t(ny) ||
        !sane(tolerance) || sweeps>maxSweeps || !sane(dropletG) || dropletG>=1.) return {};
     const double length=std::hypot(toSun.x,toSun.y,toSun.z);
@@ -151,6 +153,7 @@ CloudLight::Budget CloudLight::solve(Grid grid,std::span<const F4> extinction,Ve
     result.valid=true;
     if(toSun.y<=0){
         std::fill(light.begin(),light.end(),F4{});
+        std::fill(transmission.begin(),transmission.end(),0.f);
         return result;
     }
 
@@ -217,7 +220,9 @@ CloudLight::Budget CloudLight::solve(Grid grid,std::span<const F4> extinction,Ve
                     absorbed+=(hit+local*(1-path.escape))*(1-m.albedo);
                     remaining+=scattered;
                 }
-                if constexpr(!solar){
+                if constexpr(solar){
+                    if(!transmission.empty()) transmission[index]=float(mean*invArea);
+                }else{
                     const double energy=mean*invArea;
                     J.power+=energy;
                     if constexpr(axis<3) component<axis>(J.flux)+=energy*component<axis>(v);
